@@ -760,7 +760,15 @@ export function analizarRecorrido(e: EntradaAnalisis): ResultadoAnalisis {
     if (ps[i].ts - ps[i - 1].ts > 60_000) continue
     velMax = Math.max(velMax, Math.min(vel[i], vel[i - 1]))
   }
-  const enMovimiento = segmentos.filter((s) => s.estado === 'manejando').reduce((s, x) => s + (x.hasta - x.desde), 0)
+  // Promedio en movimiento: la velocidad de los puntos andando (> 4 km/h), pesada por el tiempo.
+  let tMov = 0
+  let vMov = 0
+  for (let i = 1; i < ps.length; i++) {
+    const dt = ps[i].ts - ps[i - 1].ts
+    if (dt > 60_000 || vel[i] < 1.1) continue
+    tMov += dt
+    vMov += vel[i] * dt
+  }
 
   // ── Lo que está pasando ahora.
   const ultimaNoPlan = noPlanificadas.at(-1)
@@ -781,7 +789,7 @@ export function analizarRecorrido(e: EntradaAnalisis): ResultadoAnalisis {
     ultimaPosicion: ultimo,
     metros: Math.round(metros),
     velMaxKmh: Math.round(velMax * 3.6),
-    velPromKmh: enMovimiento > 60_000 ? Math.round(((metros / (enMovimiento / 1000)) * 3.6) * 10) / 10 : 0,
+    velPromKmh: tMov > 30_000 ? Math.round((vMov / tMov) * 3.6 * 10) / 10 : 0,
     citacion: { llegada: llegadaCitacion, puntualidadMin: llegadaCitacion != null ? r1(minutos(llegadaCitacion - citacion)) : null },
     detenido,
     desvio: desvioActual,

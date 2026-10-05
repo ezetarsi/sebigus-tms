@@ -88,6 +88,8 @@ async function simular(codigo: string) {
         dist = d
         mejor = i
       }
+      // La primera vez que pasa cerca (la ruta puede volver a pasar por ahí más tarde).
+      if (dist < 60 && d > dist + 100) break
     }
     desde = mejor
     return { parada: p, metros: acum[mejor] }
