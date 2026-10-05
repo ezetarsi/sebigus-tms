@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">Rutas Sebigus</string>
+    <string name="title_activity_main">Rutas Sebigus</string>
+    <string name="package_name">ar.com.sebigus.tms</string>
+    <string name="custom_url_scheme">ar.com.sebigus.tms</string>
+</resources>
