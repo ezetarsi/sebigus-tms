@@ -168,6 +168,7 @@ export function Costos() {
               type="button"
               role="switch"
               aria-checked={f.retiros}
+              aria-label="Incluir retiros"
               onClick={() => cambiar({ retiros: !f.retiros })}
               className={cn('relative h-5 w-9 rounded-full transition', f.retiros ? 'bg-magenta' : 'bg-superficie-2 ring-1 ring-borde')}
             >
