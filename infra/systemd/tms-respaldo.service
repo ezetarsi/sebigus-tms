@@ -1,0 +1,18 @@
+# /etc/systemd/system/tms-respaldo.service — lo dispara tms-respaldo.timer cada hora.
+[Unit]
+Description=TMS Sebigus - respaldo de la base (pg_dump) y espejo de las fotos de los remitos
+RequiresMountsFor=/mnt/datos
+After=postgresql.service
+
+[Service]
+Type=oneshot
+User=tms
+Group=tms
+ExecStart=/opt/tms/respaldo.sh
+Nice=10
+IOSchedulingClass=idle
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ReadWritePaths=/mnt/datos/tms/respaldos

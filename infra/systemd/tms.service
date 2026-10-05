@@ -1,0 +1,47 @@
+# /etc/systemd/system/tms.service — TMS Sebigus (https://tms.sebigus.com.ar) en 127.0.0.1:8099 detrás de nginx.
+# Lo instala infra/servidor/preparar.sh; la versión de la app la cambia scripts/deploy.sh. Ver docs/deploy.md.
+[Unit]
+Description=TMS Sebigus (ruteo, camiones, tiempos y costos de cada envio)
+After=network-online.target postgresql.service
+Wants=network-online.target
+# Los datos y las fotos de los remitos van en el disco de datos de 1 TB (/mnt/datos), no en el del sistema (30 GB,
+# ya al 74 %). Sin ese disco montado no arranca (si no, arrancaría escribiendo en el disco del sistema).
+RequiresMountsFor=/mnt/datos
+
+[Service]
+Type=simple
+User=tms
+Group=tms
+WorkingDirectory=/opt/tms/app
+# Secretos y ajustes (DATABASE_URL, ODOO_*, TMS_API_KEY…) en /opt/tms/.env, permisos 600. Se cambian con
+# /opt/tms/cargar-variable.sh (nunca a mano con el valor en la línea de comandos).
+EnvironmentFile=-/opt/tms/.env
+Environment=NODE_ENV=production
+Environment=PORT=8099
+# Sólo loopback: nginx es la única puerta.
+Environment=HOST=127.0.0.1
+Environment=DATA_DIR=/mnt/datos/tms/data
+Environment=ARCHIVOS_DIR=/mnt/datos/tms/archivos
+Environment=STATIC_DIR=/opt/tms/app/dist
+Environment=PUBLIC_URL=https://tms.sebigus.com.ar
+Environment=COOKIE_SECURE=true
+ExecStart=/opt/tms/node/bin/node dist-server/index.js
+Restart=on-failure
+RestartSec=5
+# El servidor cierra prolijo (termina lo que está escribiendo en Odoo) y tiene 20 s de margen propio.
+TimeoutStopSec=30
+# Techo de memoria para no competir con Odoo.
+MemoryMax=2G
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectControlGroups=true
+RestrictSUIDSGID=true
+# Lo único que escribe: la carpeta de datos (servidor.pid, credenciales-iniciales.txt) y las fotos de los remitos.
+ReadWritePaths=/mnt/datos/tms/data /mnt/datos/tms/archivos
+
+[Install]
+WantedBy=multi-user.target
