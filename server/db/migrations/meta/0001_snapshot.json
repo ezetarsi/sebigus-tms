@@ -1,5 +1,5 @@
 {
-  "id": "361a7fb3-3c2b-46ff-90a4-04d68ebcbe6b",
+  "id": "f7cc3119-7653-4843-bc93-a4740580044c",
   "prevId": "702dcc5a-c330-420c-b39f-31910fde47cc",
   "version": "7",
   "dialect": "postgresql",
@@ -189,6 +189,18 @@
           "primaryKey": false,
           "notNull": true,
           "default": false
+        },
+        "geo_normalizada": {
+          "name": "geo_normalizada",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "geo_motivo": {
+          "name": "geo_motivo",
+          "type": "text",
+          "primaryKey": false,
+          "notNull": false
         },
         "zona": {
           "name": "zona",
@@ -1563,6 +1575,18 @@
         "odoo_hoja_ruta_id": {
           "name": "odoo_hoja_ruta_id",
           "type": "integer",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "listo_despacho": {
+          "name": "listo_despacho",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": false
+        },
+        "bultos_preparados": {
+          "name": "bultos_preparados",
+          "type": "double precision",
           "primaryKey": false,
           "notNull": false
         },

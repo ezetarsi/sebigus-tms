@@ -28,7 +28,11 @@ CREATE TABLE "odoo_hojas_ruta_lineas" (
 );
 --> statement-breakpoint
 DROP INDEX "jornadas_plan_vehiculo_idx";--> statement-breakpoint
+ALTER TABLE "destinos" ADD COLUMN "geo_normalizada" text;--> statement-breakpoint
+ALTER TABLE "destinos" ADD COLUMN "geo_motivo" text;--> statement-breakpoint
 ALTER TABLE "jornadas" ADD COLUMN "odoo" jsonb;--> statement-breakpoint
+ALTER TABLE "pedidos" ADD COLUMN "listo_despacho" timestamp with time zone;--> statement-breakpoint
+ALTER TABLE "pedidos" ADD COLUMN "bultos_preparados" double precision;--> statement-breakpoint
 ALTER TABLE "transportistas" ADD COLUMN "manuales" jsonb DEFAULT '[]'::jsonb NOT NULL;--> statement-breakpoint
 ALTER TABLE "vehiculos" ADD COLUMN "manuales" jsonb DEFAULT '[]'::jsonb NOT NULL;--> statement-breakpoint
 ALTER TABLE "odoo_hojas_ruta" ADD CONSTRAINT "odoo_hojas_ruta_jornada_id_jornadas_id_fk" FOREIGN KEY ("jornada_id") REFERENCES "public"."jornadas"("id") ON DELETE cascade ON UPDATE no action;--> statement-breakpoint
