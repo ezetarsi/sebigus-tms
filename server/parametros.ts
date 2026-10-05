@@ -46,12 +46,14 @@ export const PARAMETROS_POR_DEFECTO: Parametros = {
   pctHoraExtra: 10,
   redondeoExtra: { tipo: 'hora_cercana', toleranciaMin: 10 },
   cargaMin: 45,
-  cargaMinPorBulto: 0,
+  // Calibrado con las horas reales de 22 camiones-día (docs/benchmark.md): la carga crece con los bultos.
+  cargaMinPorBulto: 0.32,
   vueltasMax: 2,
   atencionBaseMin: 10,
   atencionPorBultoMin: 0.25,
   atencionExpresoMin: 25,
-  capacidadBultos: 400,
+  // La vuelta más cargada que se vio en Odoo fueron 190 bultos (no hay capacidades cargadas: confirmar por vehículo en Flota).
+  capacidadBultos: 200,
   costoRegresoOperario: 15_000,
   costoKm: 0,
   trafico: [
