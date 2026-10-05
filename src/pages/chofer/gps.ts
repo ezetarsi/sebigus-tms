@@ -36,6 +36,8 @@ export function useGps(activo: boolean, sesion: { token: string; jornadaId: numb
   const enviando = useRef(false)
   const ultimoEnvio = useRef(0)
   const token = sesion?.token ?? null
+  /** Si el permiso estaba denegado, se vuelve a intentar cada tanto (el chofer puede prenderlo después). */
+  const [intento, setIntento] = useState(0)
   const jornadaId = sesion?.jornadaId ?? null
 
   // ── App Android: el servicio nativo
@@ -87,6 +89,7 @@ export function useGps(activo: boolean, sesion: { token: string; jornadaId: numb
         enviando.current = false
       }
     }
+    let reintento: ReturnType<typeof setTimeout> | null = null
     const id = navigator.geolocation.watchPosition(
       (pos) => {
         const p: PosicionChofer = {
@@ -113,6 +116,7 @@ export function useGps(activo: boolean, sesion: { token: string; jornadaId: numb
       (err) => {
         gpsOk.current = false
         setEstado((e) => ({ ...e, error: err.code === err.PERMISSION_DENIED ? 'Activá la ubicación para que logística vea por dónde vas.' : 'Buscando señal de GPS…' }))
+        if (err.code === err.PERMISSION_DENIED) reintento = setTimeout(() => setIntento((n) => n + 1), 10_000)
       },
       { enableHighAccuracy: true, maximumAge: 2_000, timeout: 30_000 },
     )
@@ -120,10 +124,11 @@ export function useGps(activo: boolean, sesion: { token: string; jornadaId: numb
     return () => {
       navigator.geolocation.clearWatch(id)
       clearInterval(t)
+      if (reintento) clearTimeout(reintento)
       const resto = buffer.current.splice(0)
       if (resto.length) void cola.agregarPosiciones(resto)
     }
-  }, [activo, token])
+  }, [activo, token, intento])
 
   // ── Navegador: latido cada 60 s (y al ir o volver de segundo plano)
   useEffect(() => {
