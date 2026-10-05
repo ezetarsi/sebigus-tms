@@ -12,6 +12,8 @@ export type EventoPlan =
   /** Alguien cambió el plan: recargarlo si `version` es mayor a la que tengo. */
   | { tipo: 'plan-actualizado'; datos: { planId: number; fecha: string; version: number; por: string } }
   | { tipo: 'plan-optimizando'; datos: { planId: number; por: string } }
+  /** Terminó de dibujarse por calle alguna vuelta: pedir /api/planes/:fecha/geometria. */
+  | { tipo: 'plan-geometria'; datos: { planId: number; fecha: string; version: number } }
 
 export type EventoVivo =
   | { tipo: 'posicion'; datos: { jornadaId: number; lat: number; lng: number; ts: string; velocidad: number | null; rumbo: number | null; precision: number | null } }
