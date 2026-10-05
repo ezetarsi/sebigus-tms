@@ -414,11 +414,12 @@ export function analizarRecorrido(e: EntradaAnalisis): ResultadoAnalisis {
     const salida = sigue ? null : salidaDe(c)
     for (const id of ids) visitas.push({ paradaId: id, llegada: ps[c.i0].ts, salida, minutos: r1(minutos((salida ?? e.ahora) - ps[c.i0].ts)) })
   }
-  // Una visita por parada: la más larga (si volvió, la otra queda como hito aparte).
+  // Una visita por parada: la primera que terminó (si no terminó ninguna, la que está en curso). Así una
+  // parada pegada a otra no cambia de horario cuando el camión se queda en la de al lado.
   const visitaDe = new Map<number, VisitaAuto>()
   for (const v of visitas) {
     const ya = visitaDe.get(v.paradaId)
-    if (!ya || v.minutos > ya.minutos) visitaDe.set(v.paradaId, v)
+    if (!ya || (ya.salida == null && v.salida != null)) visitaDe.set(v.paradaId, v)
   }
 
   // ── Depósito: llegada a la citación, carga, salida de cada vuelta y regreso entre vueltas.

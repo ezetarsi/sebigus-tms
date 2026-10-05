@@ -41,6 +41,12 @@ const TEXTO_HITO: Partial<Record<HitoSeguimiento['tipo'], string>> = {
   app_cerrada: 'App cerrada',
 }
 
+function avisoDeHito(id: number, h: Pick<HitoSeguimiento, 'tipo' | 'clave' | 'ts' | 'paradaId'>, d: DetalleJornada | undefined): Aviso {
+  const parada = h.paradaId != null ? d?.paradas.find((p) => p.id === h.paradaId)?.nombre : null
+  const texto = `${TEXTO_HITO[h.tipo] ?? h.tipo}${parada ? ` ${h.tipo.endsWith('_parada') ? '' : '· '}${parada}` : ''}`
+  return { clave: `hito:${id}:${h.clave}`, jornadaId: id, nivel: 'info', texto, ts: new Date(h.ts).toISOString(), clase: 'hito' }
+}
+
 /** Latencias medidas (ms): punto en el teléfono → evento en esta pantalla. */
 export const latencias: number[] = []
 
@@ -64,6 +70,13 @@ export function useEnVivo(fecha: string) {
       const d = await get<DetalleJornada>(`/api/vivo/jornadas/${id}`)
       recordarNombres(d)
       setDetalles((m) => new Map(m).set(id, d))
+      // Lo que ya detectó el GPS hoy, al feed (si no estaba).
+      const avisos = d.hitos.filter((h) => TEXTO_HITO[h.tipo]).map((h) => avisoDeHito(id, { ...h, ts: Date.parse(h.ts) }, d))
+      setFeed((f) => {
+        const ya = new Set(f.map((a) => a.clave))
+        const nuevos = avisos.filter((a) => !ya.has(a.clave))
+        return nuevos.length ? [...f, ...nuevos].sort((a, b) => Date.parse(b.ts) - Date.parse(a.ts)).slice(0, 150) : f
+      })
     } catch {
       /* con la próxima actualización */
     }
@@ -161,10 +174,8 @@ export function useEnVivo(fecha: string) {
       cambiarJornada(id, (j) => (j.seguimiento ? { ...j, seguimiento: { ...j.seguimiento, ultimoLatido: { ...l, ts: Date.parse(l.ts) }, ultimaSenal: Math.max(j.seguimiento.ultimaSenal ?? 0, Date.parse(l.ts)) } } : j))
     } else if (e.tipo === 'hito') {
       const { hito } = e.datos as { hito: HitoSeguimiento }
-      const d = detallesRef.current.get(id)
-      const parada = hito.paradaId != null ? d?.paradas.find((p) => p.id === hito.paradaId)?.nombre : null
-      const texto = `${TEXTO_HITO[hito.tipo] ?? hito.tipo}${parada ? ` ${hito.tipo.endsWith('_parada') ? '' : '· '}${parada}` : ''}`
-      setFeed((f) => [{ clave: `hito:${id}:${hito.clave}`, jornadaId: id, nivel: 'info' as NivelAlerta, texto, ts: new Date(hito.ts).toISOString(), clase: 'hito' as const }, ...f].slice(0, 150))
+      const aviso = avisoDeHito(id, hito, detallesRef.current.get(id))
+      setFeed((f) => (f.some((x) => x.clave === aviso.clave) ? f : [aviso, ...f].slice(0, 150)))
       void cargarDetalle(id)
     } else if (e.tipo === 'parada' || e.tipo === 'jornada') {
       programarRecarga()
@@ -192,7 +203,7 @@ export function useEnVivo(fecha: string) {
 /** Mete el resumen del seguimiento en la jornada y recalcula lo que depende de él (próxima, fin, extra). */
 function conSeguimiento(j: JornadaVivo, s: ResumenLiviano): JornadaVivo {
   const eta = j.estado === 'terminada' ? null : s.eta
-  const actual = s.paradaActualId != null ? { id: s.paradaActualId, nombre: j.actual?.id === s.paradaActualId ? j.actual.nombre : (j.proximaVivo?.id === s.paradaActualId ? j.proximaVivo.nombre : (j.actual?.nombre ?? '')) } : j.actual
+  const actual = s.paradaActualId != null ? { id: s.paradaActualId, nombre: j.actual?.id === s.paradaActualId ? j.actual.nombre : nombreDe(j, s.paradaActualId) } : s.estado === 'en_cliente' ? j.actual : null
   const sig = eta?.paradas.find((p) => p.id !== actual?.id) ?? null
   let proximaVivo: ProximaVivo | null = j.proximaVivo
   if (sig) {
@@ -218,7 +229,7 @@ export function recordarNombres(d: DetalleJornada) {
   for (const p of d.paradas) nombres.set(p.id, p.nombre)
 }
 function nombreDe(j: JornadaVivo, id: number): string {
-  return nombres.get(id) ?? (j.proxima?.id === id ? j.proxima.nombre : '…')
+  return nombres.get(id) ?? (j.proxima?.id === id ? j.proxima.nombre : j.proximaVivo?.id === id ? j.proximaVivo.nombre : '…')
 }
 
 /** Reloj que avanza solo (para "hace 4 s" y las cuentas regresivas). */

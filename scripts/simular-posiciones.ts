@@ -12,7 +12,7 @@
  *   --velocidad   cuántas veces más rápido que un camión a 30 km/h (2 = 60 km/h)
  *   --pausa       segundos quieto en cada parada (más de 60 para que el GPS cuente la llegada)
  *   --escenario   código:qué, para ver las alertas: parar (parada no planificada de 4 min),
- *                 desvio (se va 700 m de la ruta 3 min), corte (2 min sin señal: junta los puntos y
+ *                 desvio (se va 1,5 km de la ruta 3 min), corte (3 min sin señal: junta los puntos y
  *                 los manda todos juntos), rapido (30 s a 110 km/h), gps (apaga el GPS 3 min)
  */
 import type { MiJornada } from '../shared/chofer'
@@ -148,16 +148,16 @@ async function simular(codigo: string) {
           await dormir(cada * 1000)
         }
       } else if (escenario === 'desvio') {
-        console.log(`${tag} se desvía 700 m de la ruta por 3 min`)
-        const lejos = { lat: pos.lat + 700 / 110_540, lng: pos.lng }
+        console.log(`${tag} se desvía 1,5 km de la ruta por 3 min`)
+        const lejos = { lat: pos.lat + 1500 / 110_540, lng: pos.lng }
         for (let k = 0; k < (3 * 60) / cada; k++) {
           const f = Math.min(1, k / 6)
           await enviar({ lat: pos.lat + (lejos.lat - pos.lat) * f, lng: pos.lng + ((k % 10) - 5) * 0.0004 }, 0, vel)
           await dormir(cada * 1000)
         }
       } else if (escenario === 'corte') {
-        console.log(`${tag} se queda sin señal 2 min (junta los puntos)`)
-        enCorte = { hasta: Date.now() + 2 * 60_000, puntos: [] }
+        console.log(`${tag} se queda sin señal 3 min (junta los puntos)`)
+        enCorte = { hasta: Date.now() + 3 * 60_000, puntos: [] }
       } else if (escenario === 'rapido') {
         console.log(`${tag} va a 110 km/h 30 s`)
         for (let k = 0; k < 30 / cada; k++) {
