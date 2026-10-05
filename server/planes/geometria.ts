@@ -3,9 +3,9 @@
  * está, la web dibuja líneas rectas punteadas. Cuando termina un lote se guarda en
  * jornadas.geometria (si la jornada no cambió en el medio) y se avisa por el bus (`plan-geometria`).
  */
-import { asc, eq, inArray } from 'drizzle-orm'
+import { and, asc, eq, inArray } from 'drizzle-orm'
 import { claveVuelta, vuelveAlDeposito } from '../../shared/planes/armar'
-import type { GeometriaVuelta } from '../../shared/planes/tipos'
+import type { GeometriaVuelta, PedidoGeometria } from '../../shared/planes/tipos'
 import type { Contexto } from '../contexto'
 import { depositos, destinos, jornadas, paradas, planes } from '../db/schema'
 import type { LatLng } from '../geo/tipos'
@@ -81,7 +81,11 @@ async function vueltasGuardadas(ctx: Contexto, planId: number): Promise<{ deposi
   if (!plan) return { deposito: null, jornadas: [] }
   const [dep] = plan.depositoId ? await db.select().from(depositos).where(eq(depositos.id, plan.depositoId)) : await db.select().from(depositos).limit(1)
   if (!dep) return { deposito: null, jornadas: [] }
-  const js = await db.select({ id: jornadas.id, finModo: jornadas.finModo }).from(jornadas).where(eq(jornadas.planId, planId)).orderBy(asc(jornadas.id))
+  const js = await db
+    .select({ id: jornadas.id, finModo: jornadas.finModo })
+    .from(jornadas)
+    .where(and(eq(jornadas.planId, planId), eq(jornadas.origen, 'tms')))
+    .orderBy(asc(jornadas.id))
   if (!js.length) return { deposito: dep, jornadas: [] }
   const ps = await db
     .select({ jornadaId: paradas.jornadaId, vuelta: paradas.vuelta, destinoId: paradas.destinoId, lat: destinos.lat, lng: destinos.lng })
@@ -180,4 +184,26 @@ export function geometriaVigente(ctx: Contexto, vueltas: LatLng[][]): Coords[] |
   const d = dibujante(ctx)
   const coords = vueltas.map((ps) => d.tiene(ps))
   return coords.every((c) => !!c) ? (coords as Coords[]) : null
+}
+
+/**
+ * El recorrido por calle de una secuencia cualquiera (la que se ve en pantalla aunque todavía no se
+ * haya guardado, o la de una propuesta). Espera el dibujo; null si algún destino no tiene punto.
+ */
+export async function dibujarSecuencia(ctx: Contexto, fecha: string, pedido: PedidoGeometria): Promise<GeometriaVuelta | null> {
+  const db = ctx.database.db
+  if (!pedido.destinoIds.length) return null
+  const [plan] = await db.select({ depositoId: planes.depositoId }).from(planes).where(eq(planes.fecha, fecha))
+  const [dep] = plan?.depositoId ? await db.select().from(depositos).where(eq(depositos.id, plan.depositoId)) : await db.select().from(depositos).orderBy(asc(depositos.id)).limit(1)
+  if (!dep) return null
+  const filas = await db.select({ id: destinos.id, lat: destinos.lat, lng: destinos.lng }).from(destinos).where(inArray(destinos.id, pedido.destinoIds))
+  const porId = new Map(filas.map((f) => [f.id, f]))
+  const ds = pedido.destinoIds.map((id) => porId.get(id))
+  if (ds.some((d) => !d || d.lat == null || d.lng == null)) return null
+  const puntos: LatLng[] = [{ lat: dep.lat, lng: dep.lng }, ...ds.map((d) => ({ lat: d!.lat!, lng: d!.lng! }))]
+  if (pedido.vuelve) puntos.push({ lat: dep.lat, lng: dep.lng })
+  const d = dibujante(ctx)
+  if (!d.tiene(puntos)) await d.pedir([puntos])
+  const coords = d.tiene(puntos)
+  return coords?.length ? { clave: claveVuelta(pedido.destinoIds, pedido.vuelve), coords } : null
 }

@@ -48,8 +48,10 @@ export type DestinoPlan = {
   cargaMasVieja: string | null
   /** Fecha de carga más nueva (ISO), para el filtro de "últimos días". */
   cargaMasNueva: string | null
-  /** 1 normal, 2 importante, 3 urgente (por antigüedad o por el remito). */
+  /** 1 normal, 2 importante, 3 urgente (por antigüedad, por el remito o porque no se entregó). */
   prioridad: 1 | 2 | 3
+  /** Remitos que salieron otro día y no se entregaron (vuelven a ofrecerse). */
+  noEntregados: number
 }
 
 export type PedidoPlan = {
@@ -68,6 +70,10 @@ export type PedidoPlan = {
   importe: number | null
   observaciones: string | null
   paradaId: number | null
+  /** 'pendiente', 'planificado' o 'no_entregado' (salió otro día y no se pudo entregar). */
+  estado: string
+  /** Si es un reintento: cuándo salió y por qué no se entregó. */
+  noEntregado: { fecha: string | null; motivo: string | null; nota: string | null } | null
 }
 
 export type ParadaDia = {
@@ -115,6 +121,23 @@ export type JornadaDia = {
   plan: JornadaPlan | null
 }
 
+/**
+ * Una citación histórica de Odoo de esa fecha (la importa Costos como jornada de origen Odoo): se
+ * muestra sólo como referencia, atenuada y sin editar.
+ */
+export type JornadaReferencia = {
+  id: number
+  vehiculo: string
+  patente: string | null
+  transportista: string | null
+  odooCitacionId: number | null
+  inicioMin: number
+  /** Hora real de llegada/liberación según Odoo, si la hay. */
+  finMin: number | null
+  /** Lo que se pagó (servicio + extra), si se sabe. */
+  costo: number | null
+}
+
 export type VehiculoDisponible = {
   id: number
   nombre: string
@@ -134,10 +157,15 @@ export type PlanDia = {
     version: number
     confirmado: string | null
     confirmadoPor: string | null
+    /** El día sólo tenía la historia de Odoo (plan creado por la importación): se planifica como borrador. */
+    historico: boolean
   }
   deposito: { id: number; nombre: string; direccion: string; lat: number; lng: number }
   parametros: ParametrosPlan
+  /** Jornadas del TMS (origen 'tms'). */
   jornadas: JornadaDia[]
+  /** Citaciones de Odoo de esa fecha, sólo para mirar. */
+  referencia: JornadaReferencia[]
   paradas: ParadaDia[]
   /** Todos los destinos del plan: los asignados y los que tienen remitos pendientes. */
   destinos: DestinoPlan[]
@@ -175,6 +203,9 @@ export type MatrizPlan = {
 
 /** Recorrido por calle de una vuelta (clave = claveVuelta). */
 export type GeometriaVuelta = { clave: string; coords: [number, number][] }
+
+/** Pedido de dibujo por calle de una secuencia cualquiera (lo que está en pantalla, aunque no se haya guardado). */
+export type PedidoGeometria = { destinoIds: number[]; vuelve: boolean }
 
 // ───────────────────────────── Sugerido ─────────────────────────────
 

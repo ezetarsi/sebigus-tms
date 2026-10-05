@@ -3,13 +3,14 @@
  * vehículo y transportista), paradas, destinos con sus remitos y los vehículos que se pueden sumar.
  * Si el plan de esa fecha no existe, se crea en borrador.
  */
-import { and, asc, eq, inArray, isNotNull, isNull, or } from 'drizzle-orm'
+import { and, asc, eq, inArray, isNotNull, isNull, lt, or } from 'drizzle-orm'
 import type { JornadaOpt, JornadaPlan } from '../../shared/optimizador/tipos'
 import { asignacionDeParadas } from '../../shared/planes/armar'
 import type { DestinoPlan, JornadaDia, ParadaDia, PedidoPlan, PlanDia } from '../../shared/planes/tipos'
 import type { Executor } from '../db/client'
 import { depositos, destinos, jornadas, paradas, pedidos, planes, transportistas, usuarios, vehiculos } from '../db/schema'
 import { atencionEstimada, leerParametros, type Parametros } from '../parametros'
+import { instanteBA } from '../../shared/tiempo'
 
 export class ErrorPlan extends Error {
   constructor(
@@ -73,6 +74,16 @@ export function prioridadDestino(prioridadRemitos: number, cargaMasVieja: string
   return p as 1 | 2 | 3
 }
 
+/** Paradas de planes de días anteriores (para volver a ofrecer lo que no se entregó). */
+export function paradasAnteriores(db: Executor, fecha: string) {
+  return db
+    .select({ id: paradas.id })
+    .from(paradas)
+    .innerJoin(jornadas, eq(jornadas.id, paradas.jornadaId))
+    .innerJoin(planes, eq(planes.id, jornadas.planId))
+    .where(lt(planes.fecha, fecha))
+}
+
 export async function obtenerPlan(db: Executor, fecha: string, usuarioId: number | null): Promise<FilaPlan> {
   const [ya] = await db.select().from(planes).where(eq(planes.fecha, fecha))
   if (ya) return ya
@@ -88,18 +99,30 @@ export async function obtenerPlan(db: Executor, fecha: string, usuarioId: number
 
 export type DiaInterno = {
   dto: PlanDia
+  /** El plan, con el estado efectivo para el TMS (un día que sólo tenía historia de Odoo es borrador). */
   plan: FilaPlan
+  /** Jornadas del TMS (las de Odoo son sólo referencia y no se tocan). */
   jornadas: FilaJornada[]
   parametros: Parametros
+  /** El plan lo creó la importación de la historia de Odoo y todavía no tiene jornadas del TMS. */
+  historico: boolean
+}
+
+/**
+ * Si el TMS escribe en un día que sólo tenía historia de Odoo, el plan pasa a ser un borrador propio
+ * (las jornadas de Odoo quedan como estaban).
+ */
+export async function adoptarHistorico(db: Executor, dia: Pick<DiaInterno, 'historico' | 'plan'>): Promise<void> {
+  if (dia.historico) await db.update(planes).set({ estado: 'borrador' }).where(and(eq(planes.id, dia.plan.id), eq(planes.estado, 'cerrado')))
 }
 
 export async function cargarDia(db: Executor, fecha: string, usuarioId: number | null = null): Promise<DiaInterno> {
   if (!RX_FECHA.test(fecha) || Number.isNaN(Date.parse(fecha))) throw new ErrorPlan(400, 'La fecha no es válida (aaaa-mm-dd).')
-  const plan = await obtenerPlan(db, fecha, usuarioId)
+  const filaPlan = await obtenerPlan(db, fecha, usuarioId)
   const parametros = await leerParametros(db)
 
-  const [dep] = plan.depositoId
-    ? await db.select().from(depositos).where(eq(depositos.id, plan.depositoId))
+  const [dep] = filaPlan.depositoId
+    ? await db.select().from(depositos).where(eq(depositos.id, filaPlan.depositoId))
     : await db.select().from(depositos).orderBy(asc(depositos.id)).limit(1)
   if (!dep) throw new ErrorPlan(422, 'No hay depósito cargado: configuralo primero.')
 
@@ -108,14 +131,27 @@ export async function cargarDia(db: Executor, fecha: string, usuarioId: number |
     .from(jornadas)
     .innerJoin(vehiculos, eq(vehiculos.id, jornadas.vehiculoId))
     .leftJoin(transportistas, eq(transportistas.id, vehiculos.transportistaId))
-    .where(eq(jornadas.planId, plan.id))
+    .where(and(eq(jornadas.planId, filaPlan.id), eq(jornadas.origen, 'tms')))
     .orderBy(asc(jornadas.id))
   const jornadaIds = filasJ.map((f) => f.j.id)
+
+  // La historia de Odoo de ese día (la importa Costos): sólo referencia.
+  const filasRef = await db
+    .select({ j: jornadas, v: vehiculos, t: transportistas })
+    .from(jornadas)
+    .innerJoin(vehiculos, eq(vehiculos.id, jornadas.vehiculoId))
+    .leftJoin(transportistas, eq(transportistas.id, vehiculos.transportistaId))
+    .where(and(eq(jornadas.planId, filaPlan.id), eq(jornadas.origen, 'odoo')))
+    .orderBy(asc(jornadas.inicioMin), asc(jornadas.id))
+  // Un plan cerrado sin jornadas del TMS es el que creó la importación: para el TMS es un borrador.
+  const historico = filaPlan.estado === 'cerrado' && filasJ.length === 0
+  const plan: FilaPlan = historico ? { ...filaPlan, estado: 'borrador' } : filaPlan
 
   const filasP = jornadaIds.length
     ? await db.select().from(paradas).where(inArray(paradas.jornadaId, jornadaIds)).orderBy(asc(paradas.jornadaId), asc(paradas.vuelta), asc(paradas.orden))
     : []
   const paradaIds = filasP.map((p) => p.id)
+  const propias = new Set(paradaIds)
   const paradaDeDestino = new Map(filasP.map((p) => [p.destinoId, p.id]))
   const editable = plan.estado === 'borrador'
 
@@ -126,12 +162,27 @@ export async function cargarDia(db: Executor, fecha: string, usuarioId: number |
       or(
         paradaIds.length ? inArray(pedidos.paradaId, paradaIds) : undefined,
         and(isNull(pedidos.paradaId), eq(pedidos.estado, 'pendiente'), isNotNull(pedidos.destinoId)),
+        // Lo que salió otro día antes y no se entregó vuelve a ofrecerse.
+        and(eq(pedidos.estado, 'no_entregado'), isNotNull(pedidos.destinoId), or(isNull(pedidos.paradaId), inArray(pedidos.paradaId, paradasAnteriores(db, fecha)))),
       ),
     )
     .orderBy(asc(pedidos.fechaCarga), asc(pedidos.id))
   // Con el plan confirmado, un remito nuevo de un destino asignado no se suma solo: queda pendiente
   // (y fuera de este plan) hasta que vuelva a borrador.
-  const pedidosPlan = filasPed.filter((p) => p.paradaId != null || editable || !paradaDeDestino.has(p.destinoId!))
+  const pedidosPlan = filasPed.filter((p) => (p.paradaId != null && propias.has(p.paradaId)) || editable || !paradaDeDestino.has(p.destinoId!))
+
+  // De los reintentos: cuándo salieron y por qué no se entregaron.
+  const idsViejas = [...new Set(pedidosPlan.filter((p) => p.estado === 'no_entregado' && p.paradaId != null && !propias.has(p.paradaId)).map((p) => p.paradaId!))]
+  const viejas = idsViejas.length
+    ? await db
+        .select({ id: paradas.id, motivo: paradas.motivo, nota: paradas.nota, fecha: planes.fecha })
+        .from(paradas)
+        .innerJoin(jornadas, eq(jornadas.id, paradas.jornadaId))
+        .innerJoin(planes, eq(planes.id, jornadas.planId))
+        .where(inArray(paradas.id, idsViejas))
+    : []
+  const vieja = new Map(viejas.map((v) => [v.id, v]))
+  const esReintento = (p: (typeof pedidosPlan)[number]) => p.estado === 'no_entregado' && (p.paradaId == null || !propias.has(p.paradaId))
 
   const destinoIds = [...new Set([...pedidosPlan.map((p) => p.destinoId!), ...filasP.map((p) => p.destinoId)])]
   const filasD = destinoIds.length ? await db.select().from(destinos).where(inArray(destinos.id, destinoIds)) : []
@@ -170,7 +221,8 @@ export async function cargarDia(db: Executor, fecha: string, usuarioId: number |
         importe: ps.reduce((s, p) => s + (p.importe ?? 0), 0),
         cargaMasVieja,
         cargaMasNueva: fechas[fechas.length - 1] ?? null,
-        prioridad: prioridadDestino(Math.max(1, ...ps.map((p) => p.prioridad)), cargaMasVieja, fecha),
+        prioridad: ps.some(esReintento) ? 3 : prioridadDestino(Math.max(1, ...ps.map((p) => p.prioridad)), cargaMasVieja, fecha),
+        noEntregados: ps.filter(esReintento).length,
       }
     })
     .sort((a, b) => b.bultos - a.bultos || a.nombre.localeCompare(b.nombre))
@@ -204,6 +256,10 @@ export async function cargarDia(db: Executor, fecha: string, usuarioId: number |
     importe: p.importe,
     observaciones: p.observaciones,
     paradaId: p.paradaId,
+    estado: p.estado,
+    noEntregado: esReintento(p)
+      ? { fecha: vieja.get(p.paradaId ?? -1)?.fecha ?? null, motivo: vieja.get(p.paradaId ?? -1)?.motivo ?? null, nota: vieja.get(p.paradaId ?? -1)?.nota ?? null }
+      : null,
   }))
 
   const jornadasDto: JornadaDia[] = filasJ.map(({ j, v, t }) => ({
@@ -258,6 +314,7 @@ export async function cargarDia(db: Executor, fecha: string, usuarioId: number |
       version: plan.version,
       confirmado: plan.confirmado?.toISOString() ?? null,
       confirmadoPor,
+      historico,
     },
     deposito: { id: dep.id, nombre: dep.nombre, direccion: dep.direccion, lat: dep.lat, lng: dep.lng },
     parametros: {
@@ -272,6 +329,16 @@ export async function cargarDia(db: Executor, fecha: string, usuarioId: number |
       optimizarMs: parametros.optimizarMs,
     },
     jornadas: jornadasDto,
+    referencia: filasRef.map(({ j, v, t }) => ({
+      id: j.id,
+      vehiculo: v.nombre,
+      patente: v.patente,
+      transportista: t?.nombre ?? null,
+      odooCitacionId: j.odooCitacionId,
+      inicioMin: j.inicioMin,
+      finMin: j.finReal ? Math.round((j.finReal.getTime() - instanteBA(fecha, 0).getTime()) / 60_000) : null,
+      costo: j.costoRealServicio != null || j.costoRealExtra != null ? (j.costoRealServicio ?? 0) + (j.costoRealExtra ?? 0) : null,
+    })),
     paradas: paradasDto,
     destinos: destinosDto,
     pedidos: pedidosDto,
@@ -286,7 +353,7 @@ export async function cargarDia(db: Executor, fecha: string, usuarioId: number |
     })),
     arranco: filasJ.some((f) => f.j.estado === 'en_curso' || f.j.estado === 'terminada'),
   }
-  return { dto, plan, jornadas: filasJ.map((f) => f.j), parametros }
+  return { dto, plan, jornadas: filasJ.map((f) => f.j), parametros, historico }
 }
 
 /** La asignación guardada (de las paradas), en el formato de la API. */

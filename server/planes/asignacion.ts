@@ -14,7 +14,7 @@ import { jornadas, paradas, pedidos } from '../db/schema'
 import type { LatLng } from '../geo/tipos'
 import { evaluar, matrizDelPlan, planificables } from './calculo'
 import { anotar, exigirBorrador, publicarPlan, subirVersion, type Autor } from './comun'
-import { cargarDia, ErrorPlan } from './dia'
+import { cargarDia, ErrorPlan, paradasAnteriores } from './dia'
 import { dibujarPlan, geometriaVigente } from './geometria'
 
 const item = z.object({ destinoId: z.number().int().positive(), fija: z.boolean().optional(), ordenFijo: z.boolean().optional() })
@@ -124,7 +124,9 @@ export async function escribirAsignacion(
       update pedidos set parada_id = v.parada_id, estado = 'planificado', actualizado = now()
       from (values ${valores(deseadas.map((d) => sql`(${d.destinoId}::int, ${ids.get(clave(d.jornadaId, d.destinoId))}::int)`))}) as v(destino_id, parada_id)
       where pedidos.destino_id = v.destino_id
-        and ((pedidos.parada_id is null and pedidos.estado = 'pendiente') or pedidos.parada_id = v.parada_id)`)
+        and ((pedidos.parada_id is null and pedidos.estado in ('pendiente', 'no_entregado'))
+          or pedidos.parada_id = v.parada_id
+          or (pedidos.estado = 'no_entregado' and pedidos.parada_id in (${paradasAnteriores(tx, dto.plan.fecha)})))`)
   }
 
   // ETAs y plan de cada jornada (con los id de las paradas).

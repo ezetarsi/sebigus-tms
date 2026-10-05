@@ -17,7 +17,7 @@ export async function hojaJornada(db: Executor, fecha: string, jornadaId: number
     .innerJoin(vehiculos, eq(vehiculos.id, jornadas.vehiculoId))
     .leftJoin(transportistas, eq(transportistas.id, vehiculos.transportistaId))
     .where(eq(jornadas.id, jornadaId))
-  if (!fila || fila.p.fecha !== fecha) throw new ErrorPlan(404, 'Ese camión no está en el plan de este día.')
+  if (!fila || fila.p.fecha !== fecha || fila.j.origen !== 'tms') throw new ErrorPlan(404, 'Ese camión no está en el plan de este día.')
   const { j, p, v, t } = fila
   const [dep] = p.depositoId ? await db.select().from(depositos).where(eq(depositos.id, p.depositoId)) : await db.select().from(depositos).limit(1)
 

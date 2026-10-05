@@ -35,6 +35,7 @@ function destino(id: number, extra: Partial<DestinoPlan> = {}): DestinoPlan {
     cargaMasVieja: null,
     cargaMasNueva: null,
     prioridad: 1,
+    noEntregados: 0,
     ...extra,
   }
 }
@@ -91,10 +92,11 @@ function jornada(id: number): JornadaDia {
 
 const destinos = [destino(1), destino(2), destino(3), destino(4), destino(5, { lat: null, lng: null }), destino(6, { remitos: 0, bultos: 0 })]
 const dto = {
-  plan: { id: 1, fecha: '2026-10-06', estado: 'borrador', version: 1, confirmado: null, confirmadoPor: null },
+  plan: { id: 1, fecha: '2026-10-06', estado: 'borrador', version: 1, confirmado: null, confirmadoPor: null, historico: false },
   deposito: { id: 1, nombre: 'PLS', direccion: '', lat: -34.67, lng: -58.42 },
   parametros: { inicioMin: 420, pagasMin: 480, extraMaxMin: 0, capacidadBultos: 400, costoServicio: 676_141, pctHoraExtra: 10, vueltasMax: 2, trafico: [], optimizarMs: 500 },
   jornadas: [jornada(10), jornada(20)],
+  referencia: [],
   paradas: [],
   destinos,
   pedidos: [],

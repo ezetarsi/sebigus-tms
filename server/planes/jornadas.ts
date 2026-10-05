@@ -12,7 +12,7 @@ import { COLORES_JORNADA } from '../odoo/sincronizar'
 import type { CitacionOdoo } from '../odoo/tipos'
 import type { Parametros } from '../parametros'
 import { anotar, exigirBorrador, publicarPlan, subirVersion, type Autor } from './comun'
-import { cargarDia, ErrorPlan } from './dia'
+import { adoptarHistorico, cargarDia, ErrorPlan } from './dia'
 
 type Vehiculo = typeof vehiculos.$inferSelect
 
@@ -58,12 +58,14 @@ async function vehiculoDeReparto(db: Executor, id: number): Promise<Vehiculo> {
 
 export async function agregarJornada(ctx: Contexto, fecha: string, vehiculoId: number, autor: Autor): Promise<void> {
   const db = ctx.database.db
-  const { plan, jornadas: js, parametros } = await cargarDia(db, fecha, autor.usuario.id)
+  const dia = await cargarDia(db, fecha, autor.usuario.id)
+  const { plan, jornadas: js, parametros } = dia
   exigirBorrador(plan)
   const v = await vehiculoDeReparto(db, vehiculoId)
   if (js.some((j) => j.vehiculoId === v.id)) throw new ErrorPlan(409, `${v.nombre} ya está en el plan de este día.`)
   const version = await db.transaction(async (tx) => {
     const nueva = await subirVersion(tx, plan.id)
+    await adoptarHistorico(tx, dia)
     const [j] = await tx
       .insert(jornadas)
       .values({ ...valoresJornada(parametros, v, colorLibre(js.map((x) => x.color), v.color)), planId: plan.id })
@@ -170,7 +172,8 @@ export type ResultadoCitaciones = {
  */
 export async function traerCitaciones(ctx: Contexto, fecha: string, autor: Autor, desdeFecha?: string): Promise<ResultadoCitaciones> {
   const db = ctx.database.db
-  const { plan, jornadas: js, parametros } = await cargarDia(db, fecha, autor.usuario.id)
+  const dia = await cargarDia(db, fecha, autor.usuario.id)
+  const { plan, jornadas: js, parametros } = dia
   exigirBorrador(plan)
   let lectura
   try {
@@ -231,6 +234,7 @@ export async function traerCitaciones(ctx: Contexto, fecha: string, autor: Autor
   if (!nuevas.length) return resultado
   const version = await db.transaction(async (tx) => {
     const nueva = await subirVersion(tx, plan.id)
+    await adoptarHistorico(tx, dia)
     await tx.insert(jornadas).values(nuevas)
     await anotar(tx, autor, 'jornada.citaciones', plan.id, { fecha: buscada, creadas: nuevas.length })
     return nueva

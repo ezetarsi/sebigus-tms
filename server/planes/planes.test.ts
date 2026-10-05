@@ -12,7 +12,7 @@ import { Bus, type EventoBus } from '../bus'
 import { loadConfig } from '../config'
 import type { AppEnv, Contexto } from '../contexto'
 import { openDatabase, type Database } from '../db/client'
-import { depositos, destinos, pedidos, transportistas, vehiculos } from '../db/schema'
+import { depositos, destinos, jornadas, paradas, pedidos, planes, transportistas, vehiculos } from '../db/schema'
 import { MotorDistancia } from '../geo/motores'
 import { silentLogger } from '../log'
 import type { CitacionOdoo, LecturaOdoo, OdooTms } from '../odoo/tipos'
@@ -437,5 +437,101 @@ describe('citaciones de Odoo', () => {
     expect(copia.json.resultado.creadas).toBe(1)
     const d8 = (await api<PlanDia>('GET', '/api/planes/2026-10-08')).json
     expect(d8.jornadas[0].odooCitacionId).toBeNull()
+  })
+})
+
+describe('historia de Odoo en la misma tabla', () => {
+  it('un día que sólo tiene citaciones importadas de Odoo se planifica como borrador y las muestra de referencia', async () => {
+    const db = database.db
+    const [p] = await db.insert(planes).values({ fecha: '2026-09-30', estado: 'cerrado' }).returning()
+    const [ref] = await db
+      .insert(jornadas)
+      .values({
+        planId: p.id,
+        vehiculoId: ids.v2,
+        color: '#888888',
+        origen: 'odoo',
+        estado: 'terminada',
+        odooCitacionId: 777,
+        inicioMin: 420,
+        redondeo: { tipo: 'exacto' },
+        finReal: new Date('2026-09-30T18:30:00Z'),
+        costoRealServicio: 676_141,
+        costoRealExtra: 67_614,
+      })
+      .returning()
+    let d = (await api<PlanDia>('GET', '/api/planes/2026-09-30')).json
+    expect(d.plan.estado).toBe('borrador')
+    expect(d.plan.historico).toBe(true)
+    expect(d.jornadas).toEqual([])
+    expect(d.referencia).toHaveLength(1)
+    expect(d.referencia[0]).toMatchObject({ vehiculo: 'Camión Bento 122', odooCitacionId: 777, inicioMin: 420, finMin: 15 * 60 + 30, costo: 676_141 + 67_614 })
+    // Ese vehículo no figura como ya usado en el plan del TMS.
+    expect(d.vehiculos.find((v) => v.id === ids.v2)!.enPlan).toBe(false)
+    // La jornada de Odoo no tiene hoja ni se puede tocar.
+    expect((await api('GET', `/api/planes/2026-09-30/jornadas/${ref.id}/hoja`)).status).toBe(404)
+    expect((await api('DELETE', `/api/planes/2026-09-30/jornadas/${ref.id}`)).status).toBe(404)
+    // Se suma un camión del TMS: el plan pasa a ser un borrador propio.
+    const r = await api<PlanDia>('POST', '/api/planes/2026-09-30/jornadas', { vehiculoId: ids.v1 })
+    expect(r.status).toBe(200)
+    d = r.json
+    expect(d.plan.historico).toBe(false)
+    expect(d.plan.estado).toBe('borrador')
+    expect(d.jornadas.map((j) => j.vehiculo.id)).toEqual([ids.v1])
+    expect(d.referencia).toHaveLength(1)
+    const [enBase] = await db.select().from(planes).where(eq(planes.id, p.id))
+    expect(enBase.estado).toBe('borrador')
+    const [intacta] = await db.select().from(jornadas).where(eq(jornadas.id, ref.id))
+    expect(intacta).toMatchObject({ origen: 'odoo', estado: 'terminada' })
+  })
+})
+
+describe('lo que no se entregó vuelve a ofrecerse', () => {
+  it('un remito no entregado ayer aparece al día siguiente, con su motivo, y se puede reasignar', async () => {
+    const db = database.db
+    const [d] = await db.insert(destinos).values({ clave: 'dir:reintento', nombre: 'Reintento SA', direccion: 'Calle 99', lat: -34.63, lng: -58.41 }).returning()
+    const [p] = await db.insert(planes).values({ fecha: '2026-10-01', estado: 'en_curso' }).returning()
+    const [j] = await db.insert(jornadas).values({ planId: p.id, vehiculoId: ids.v1, color: '#df1484', estado: 'terminada', redondeo: { tipo: 'exacto' } }).returning()
+    const [pa] = await db.insert(paradas).values({ jornadaId: j.id, destinoId: d.id, orden: 1, estado: 'no_entregada', motivo: 'cerrado', nota: 'Persiana baja' }).returning()
+    const [ped] = await db.insert(pedidos).values({ nombre: 'R/NE', destinoId: d.id, bultos: 12, estado: 'no_entregado', paradaId: pa.id }).returning()
+
+    // Antes de ese día no se ofrece (todavía no había salido).
+    const antes = (await api<PlanDia>('GET', '/api/planes/2026-09-29')).json
+    expect(antes.destinos.some((x) => x.id === d.id)).toBe(false)
+
+    let dia = (await api<PlanDia>('GET', '/api/planes/2026-10-02')).json
+    const dd = dia.destinos.find((x) => x.id === d.id)!
+    expect(dd).toMatchObject({ noEntregados: 1, prioridad: 3, bultos: 12, remitos: 1 })
+    const pp = dia.pedidos.find((x) => x.id === ped.id)!
+    expect(pp.estado).toBe('no_entregado')
+    expect(pp.noEntregado).toEqual({ fecha: '2026-10-01', motivo: 'cerrado', nota: 'Persiana baja' })
+
+    dia = (await api<PlanDia>('POST', '/api/planes/2026-10-02/jornadas', { vehiculoId: ids.v2 })).json
+    const r = await api<RespuestaAsignacion>('PUT', '/api/planes/2026-10-02/asignacion', {
+      version: dia.plan.version,
+      jornadas: [{ jornadaId: dia.jornadas[0].id, vueltas: [[{ destinoId: d.id }]] }],
+    })
+    expect(r.status).toBe(200)
+    const [ahora] = await db.select().from(pedidos).where(eq(pedidos.id, ped.id))
+    expect(ahora.estado).toBe('planificado')
+    expect(ahora.paradaId).toBe(r.json.paradas[0].id)
+    // La parada vieja conserva lo que pasó.
+    const [vieja] = await db.select().from(paradas).where(eq(paradas.id, pa.id))
+    expect(vieja).toMatchObject({ estado: 'no_entregada', motivo: 'cerrado' })
+    // En el plan nuevo ya no es un reintento pendiente: es una parada más.
+    dia = (await api<PlanDia>('GET', '/api/planes/2026-10-02')).json
+    expect(dia.pedidos.find((x) => x.id === ped.id)!.noEntregado).toBeNull()
+  })
+})
+
+describe('dibujo por calle a pedido', () => {
+  it('devuelve el recorrido de una secuencia sin guardar', async () => {
+    const r = await api<{ clave: string; coords: [number, number][] }>('POST', `/api/planes/${FECHA}/geometria`, { destinoIds: [ids.d[1], ids.d[0]], vuelve: true })
+    expect(r.status).toBe(200)
+    expect(r.json.clave).toBe(`v:${ids.d[1]},${ids.d[0]}`)
+    // Con el motor por distancia: depósito → 2 paradas → depósito.
+    expect(r.json.coords).toHaveLength(4)
+    const sin = await api('POST', `/api/planes/${FECHA}/geometria`, { destinoIds: [ids.sinPunto], vuelve: false })
+    expect(sin.json).toBeNull()
   })
 })

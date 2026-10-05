@@ -5,6 +5,7 @@
  *   GET    /api/planes/:fecha                      plan del día (se crea si no existe)
  *   GET    /api/planes/:fecha/matriz               matriz depósito + destinos (para recalcular en la web)
  *   GET    /api/planes/:fecha/geometria            dibujo por calle de las vueltas guardadas
+ *   POST   /api/planes/:fecha/geometria            { destinoIds, vuelve } dibujo por calle de una secuencia cualquiera
  *   PUT    /api/planes/:fecha/asignacion           guarda la asignación completa { version, jornadas }
  *   POST   /api/planes/:fecha/sugerir              propuesta del optimizador (no guarda)
  *   GET    /api/planes/:fecha/validar              errores y avisos antes de confirmar
@@ -26,7 +27,7 @@ import { matrizDelPlan } from './calculo'
 import type { Autor } from './comun'
 import { confirmarPlan, validar, volverABorrador } from './confirmar'
 import { cargarDia, ErrorPlan } from './dia'
-import { geometriaDelPlan } from './geometria'
+import { dibujarSecuencia, geometriaDelPlan } from './geometria'
 import { hojaJornada } from './hojas'
 import { agregarJornada, editarJornada, esquemaEditarJornada, quitarJornada, traerCitaciones } from './jornadas'
 import { sugerir } from './sugerir'
@@ -82,6 +83,15 @@ export function registrarPlanes(app: Hono<AppEnv>, ctx: Contexto): void {
     ruta(async (c) => {
       const d = await dia(c)
       return c.json(await geometriaDelPlan(ctx, d.plan.id))
+    }),
+  )
+
+  app.post(
+    '/api/planes/:fecha/geometria',
+    requiereUsuario,
+    ruta(async (c) => {
+      const b = await cuerpo(c, z.object({ destinoIds: z.array(z.number().int().positive()).min(1).max(300), vuelve: z.boolean() }))
+      return c.json(await dibujarSecuencia(ctx, c.req.param('fecha')!, b))
     }),
   )
 

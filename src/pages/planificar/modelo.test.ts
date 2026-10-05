@@ -165,6 +165,7 @@ describe('filtros de pendientes', () => {
     cargaMasVieja: '2026-10-05T12:00:00.000Z',
     cargaMasNueva: '2026-10-05T12:00:00.000Z',
     prioridad: 1,
+    noEntregados: 0,
     ...extra,
   })
   const destinos = [
@@ -190,5 +191,12 @@ describe('filtros de pendientes', () => {
     expect(filtrar(destinos, { ...todo, texto: 'martignone' }, '2026-10-06', indice).map((x) => x.id)).toEqual([3])
     expect(filtrar(destinos, { ...todo, texto: 'RI/00480' }, '2026-10-06', indice).map((x) => x.id)).toEqual([3])
     expect(filtrar(destinos, { ...todo, orden: 'antiguedad' }, '2026-10-06', indice)[0].id).toBe(2)
+  })
+
+  it('lo no entregado se ofrece aunque sea viejo, va arriba y tiene su filtro', () => {
+    const conReintento = [...destinos, d(4, { bultos: 3, noEntregados: 2, cargaMasVieja: '2026-09-20T12:00:00.000Z', cargaMasNueva: '2026-09-20T12:00:00.000Z' })]
+    const r = filtrar(conReintento, FILTROS_INICIALES, '2026-10-06', indice)
+    expect(r.map((x) => x.id)).toEqual([4, 3, 1])
+    expect(filtrar(conReintento, { ...FILTROS_INICIALES, noEntregados: true }, '2026-10-06', indice).map((x) => x.id)).toEqual([4])
   })
 })

@@ -267,9 +267,11 @@ export type Filtros = {
   tipo: 'todos' | 'expresos' | 'clientes'
   bultosMin: number
   orden: 'bultos' | 'antiguedad' | 'nombre'
+  /** Sólo lo que salió otro día y no se entregó (para volver a asignarlo). */
+  noEntregados: boolean
 }
 
-export const FILTROS_INICIALES: Filtros = { texto: '', recientes: true, tipo: 'todos', bultosMin: 0, orden: 'bultos' }
+export const FILTROS_INICIALES: Filtros = { texto: '', recientes: true, tipo: 'todos', bultosMin: 0, orden: 'bultos', noEntregados: false }
 
 /** La fecha (aaaa-mm-dd) que queda `n` días hábiles atrás contando la del plan (n = 3 → hoy y los 2 hábiles anteriores). */
 export function desdeDiasHabiles(fecha: string, n: number): string {
@@ -308,7 +310,9 @@ export function filtrar(destinos: DestinoPlan[], f: Filtros, fecha: string, indi
   const limite = f.recientes ? desdeDiasHabiles(fecha, 3) : null
   const palabras = normalizar(f.texto).split(/\s+/).filter(Boolean)
   const lista = destinos.filter((d) => {
-    if (limite && d.cargaMasNueva && diaBA(d.cargaMasNueva) < limite) return false
+    if (f.noEntregados && !d.noEntregados) return false
+    // Lo que no se entregó se ofrece siempre, aunque se haya cargado hace días.
+    if (limite && !d.noEntregados && d.cargaMasNueva && diaBA(d.cargaMasNueva) < limite) return false
     if (f.tipo === 'expresos' && !d.esExpreso) return false
     if (f.tipo === 'clientes' && d.esExpreso) return false
     if (d.bultos < f.bultosMin) return false
@@ -322,7 +326,8 @@ export function filtrar(destinos: DestinoPlan[], f: Filtros, fecha: string, indi
   if (f.orden === 'nombre') lista.sort(porNombre)
   else if (f.orden === 'antiguedad') lista.sort((a, b) => (a.cargaMasVieja ?? '9').localeCompare(b.cargaMasVieja ?? '9') || b.bultos - a.bultos)
   else lista.sort((a, b) => b.bultos - a.bultos || porNombre(a, b))
-  return lista
+  // Los reintentos (no entregados) arriba de todo.
+  return lista.sort((a, b) => Number(b.noEntregados > 0) - Number(a.noEntregados > 0))
 }
 
 /** Días corridos desde la carga más vieja hasta la fecha del plan. */
