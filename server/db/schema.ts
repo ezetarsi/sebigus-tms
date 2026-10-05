@@ -22,6 +22,7 @@ import {
   timestamp,
   uniqueIndex,
 } from 'drizzle-orm/pg-core'
+import type { JornadaReal } from '../../shared/chofer'
 import type { FinModo, JornadaPlan, RedondeoExtra, Ventana } from '../../shared/optimizador/tipos'
 
 const ts = (name: string) => timestamp(name, { withTimezone: true, mode: 'date' })
@@ -281,6 +282,8 @@ export const jornadas = pgTable(
     geometria: jsonb('geometria').$type<[number, number][][]>(),
     inicioReal: ts('inicio_real'),
     finReal: ts('fin_real'),
+    /** Lo que pasó de verdad (tiempo pago, extra con el redondeo, entregas): lo recalcula la app del chofer. */
+    real: jsonb('real').$type<JornadaReal>(),
     /** Lo que se pagó de verdad (lo cierra el analista o viene de la citación de Odoo). */
     costoRealServicio: doublePrecision('costo_real_servicio'),
     costoRealExtra: doublePrecision('costo_real_extra'),
@@ -349,7 +352,8 @@ export const posiciones = pgTable(
     rumbo: doublePrecision('rumbo'),
     bateria: doublePrecision('bateria'),
   },
-  (t) => [index('posiciones_jornada_ts_idx').on(t.jornadaId, t.ts)],
+  // Única: el mismo punto mandado dos veces (reintentos sin señal, la app y el servicio nativo) entra una sola vez.
+  (t) => [uniqueIndex('posiciones_jornada_ts_idx').on(t.jornadaId, t.ts)],
 )
 
 export type TipoGasto = 'peaje' | 'combustible' | 'uber' | 'estacionamiento' | 'otro'
@@ -371,6 +375,27 @@ export const gastos = pgTable(
     porChofer: boolean('por_chofer').notNull().default(false),
   },
   (t) => [index('gastos_jornada_idx').on(t.jornadaId)],
+)
+
+/**
+ * Lo que mandó la app del chofer, con el id que generó el dispositivo: si llega dos veces (reintentos,
+ * cola sin señal) se aplica una sola vez y se responde lo mismo. `ts` es la hora del dispositivo.
+ */
+export const operacionesChofer = pgTable(
+  'operaciones_chofer',
+  {
+    id: text('id').primaryKey(),
+    jornadaId: integer('jornada_id')
+      .notNull()
+      .references(() => jornadas.id, { onDelete: 'cascade' }),
+    tipo: text('tipo').notNull(),
+    paradaId: integer('parada_id'),
+    ts: ts('ts').notNull(),
+    recibido: ts('recibido').notNull().defaultNow(),
+    datos: jsonb('datos'),
+    resultado: jsonb('resultado'),
+  },
+  (t) => [index('operaciones_chofer_jornada_idx').on(t.jornadaId, t.ts)],
 )
 
 /** Bitácora de todo lo que pasa (quién, qué, cuándo). */

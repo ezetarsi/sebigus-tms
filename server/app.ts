@@ -3,6 +3,7 @@
  */
 import { Hono } from 'hono'
 import { cargarIdentidad, registrarAuth } from './auth'
+import { corsChofer } from './chofer/cors'
 import type { AppEnv, Contexto } from './contexto'
 import { MODULOS } from './modulos'
 import { registerStatic } from './static'
@@ -18,6 +19,8 @@ export function crearApp(ctx: Contexto): Hono<AppEnv> {
     if (c.req.path.startsWith('/api/')) c.header('Cache-Control', 'no-store')
   })
 
+  // La app Android (https://localhost) habla con la API: CORS sólo para /api/chofer/* y antes que todo.
+  app.use('/api/chofer/*', corsChofer())
   app.use('/api/*', cargarIdentidad(ctx))
   registrarAuth(app, ctx)
   for (const registrar of MODULOS) registrar(app, ctx)

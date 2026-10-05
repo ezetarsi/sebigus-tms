@@ -8,6 +8,13 @@
       "when": 1791229891631,
       "tag": "0000_inicial",
       "breakpoints": true
+    },
+    {
+      "idx": 1,
+      "version": "7",
+      "when": 1791231025318,
+      "tag": "0001_chofer",
+      "breakpoints": true
     }
   ]
 }
