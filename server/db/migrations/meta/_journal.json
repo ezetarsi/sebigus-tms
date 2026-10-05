@@ -15,6 +15,13 @@
       "when": 1791231025318,
       "tag": "0001_chofer",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1791235309133,
+      "tag": "0002_seguimiento",
+      "breakpoints": true
     }
   ]
 }
