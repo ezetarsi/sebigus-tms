@@ -174,3 +174,22 @@ h3,
     transition-duration: 0.001ms !important;
   }
 }
+
+/* El pin del destino elegido en Destinos (se arrastra para corregir el punto). */
+.pin-destino {
+  filter: drop-shadow(0 6px 10px rgb(0 0 0 / 0.45));
+  transition: color 0.2s;
+}
+/* La animación va en el svg: el transform del contenedor es el que usa MapLibre para ubicarlo. */
+.pin-destino svg {
+  animation: pin-cae 0.35s cubic-bezier(0.2, 1.4, 0.4, 1);
+}
+.pin-destino:active {
+  cursor: grabbing !important;
+}
+@keyframes pin-cae {
+  from {
+    transform: translateY(-14px);
+    opacity: 0;
+  }
+}

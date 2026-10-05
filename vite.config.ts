@@ -1,5 +1,6 @@
+import fs from 'node:fs'
 import { fileURLToPath, URL } from 'node:url'
-import { defineConfig } from 'vite'
+import { defineConfig, searchForWorkspaceRoot } from 'vite'
 import react from '@vitejs/plugin-react'
 import tailwindcss from '@tailwindcss/vite'
 
@@ -22,6 +23,9 @@ export default defineConfig({
     proxy: {
       '/api': { target: `http://127.0.0.1:${API_PORT}`, changeOrigin: false },
     },
+    // En un worktree, node_modules es un junction al del repo principal: sin esto Vite no sirve las
+    // fuentes (403) porque quedan fuera de la carpeta del proyecto.
+    fs: { allow: [searchForWorkspaceRoot(process.cwd()), fs.realpathSync('node_modules')] },
     watch: { ignored: ['**/android/**', '**/dist-android/**', '**/data/**'] },
   },
   build: { outDir: 'dist', chunkSizeWarningLimit: 2000 },

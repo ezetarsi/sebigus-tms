@@ -31,17 +31,32 @@ export function registrarPedidos(app: Hono<AppEnv>, ctx: Contexto): void {
 
   app.get('/api/destinos', requiereUsuario, async (c) => {
     const soloRevisar = c.req.query('revisar') === '1'
-    const filas = await db
-      .select({
-        destino: destinos,
-        pendientes: sql<number>`(select count(*)::int from ${pedidos} where ${pedidos.destinoId} = ${destinos.id} and ${pedidos.estado} in ('pendiente','planificado'))`,
-        entregas: sql<number>`(select count(*)::int from ${pedidos} where ${pedidos.destinoId} = ${destinos.id})`,
-        bultosPendientes: sql<number>`(select coalesce(sum(${pedidos.bultos}), 0)::float from ${pedidos} where ${pedidos.destinoId} = ${destinos.id} and ${pedidos.estado} in ('pendiente','planificado'))`,
-      })
-      .from(destinos)
-      .where(soloRevisar ? eq(destinos.geoRevisar, true) : undefined)
-      .orderBy(asc(destinos.nombre))
-    return c.json(filas)
+    // Los totales van en una consulta agrupada aparte: una subconsulta con ${destinos.id} adentro
+    // sale sin el nombre de la tabla ("id") y termina comparando con pedidos.id (todas las filas
+    // daban lo mismo).
+    const [lista, totales] = await Promise.all([
+      db
+        .select()
+        .from(destinos)
+        .where(soloRevisar ? eq(destinos.geoRevisar, true) : undefined)
+        .orderBy(asc(destinos.nombre)),
+      db
+        .select({
+          destinoId: pedidos.destinoId,
+          pendientes: sql<number>`count(*) filter (where ${pedidos.estado} in ('pendiente','planificado'))::int`,
+          entregas: sql<number>`count(*)::int`,
+          bultosPendientes: sql<number>`coalesce(sum(${pedidos.bultos}) filter (where ${pedidos.estado} in ('pendiente','planificado')), 0)::float`,
+        })
+        .from(pedidos)
+        .groupBy(pedidos.destinoId),
+    ])
+    const porDestino = new Map(totales.map((t) => [t.destinoId, t]))
+    return c.json(
+      lista.map((destino) => {
+        const t = porDestino.get(destino.id)
+        return { destino, pendientes: t?.pendientes ?? 0, entregas: t?.entregas ?? 0, bultosPendientes: Math.round((t?.bultosPendientes ?? 0) * 100) / 100 }
+      }),
+    )
   })
 
   /** El analista corrige el punto (pin), la ventana de recepción, la atención o las notas. */
