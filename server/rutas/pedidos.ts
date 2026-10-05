@@ -1,13 +1,13 @@
 /**
  * Pedidos (remitos de Odoo) y destinos: lo que hay para entregar, agrupado por punto de entrega.
  */
-import { and, asc, eq, inArray, sql } from 'drizzle-orm'
+import { asc, eq, inArray, sql } from 'drizzle-orm'
 import type { Hono } from 'hono'
 import { z } from 'zod'
 import { requiereRol, requiereUsuario } from '../auth'
 import type { AppEnv, Contexto } from '../contexto'
 import { destinos, eventos, pedidos, type EstadoPedido } from '../db/schema'
-import { ubicarPendientes } from '../geo/ubicar'
+import { reubicarDestino, ubicarPendientes } from '../geo/ubicar'
 
 const ventana = z.object({ desde: z.number().int().min(0).max(1440), hasta: z.number().int().min(0).max(1440) }).refine((v) => v.hasta > v.desde, 'La ventana termina antes de empezar')
 
@@ -36,6 +36,7 @@ export function registrarPedidos(app: Hono<AppEnv>, ctx: Contexto): void {
         destino: destinos,
         pendientes: sql<number>`(select count(*)::int from ${pedidos} where ${pedidos.destinoId} = ${destinos.id} and ${pedidos.estado} in ('pendiente','planificado'))`,
         entregas: sql<number>`(select count(*)::int from ${pedidos} where ${pedidos.destinoId} = ${destinos.id})`,
+        bultosPendientes: sql<number>`(select coalesce(sum(${pedidos.bultos}), 0)::float from ${pedidos} where ${pedidos.destinoId} = ${destinos.id} and ${pedidos.estado} in ('pendiente','planificado'))`,
       })
       .from(destinos)
       .where(soloRevisar ? eq(destinos.geoRevisar, true) : undefined)
@@ -57,11 +58,13 @@ export function registrarPedidos(app: Hono<AppEnv>, ctx: Contexto): void {
         esExpreso: z.boolean().optional(),
         telefono: z.string().max(60).nullable().optional(),
         notas: z.string().max(2000).nullable().optional(),
+        /** Cómo se llama el punto elegido (al tomar un candidato de la búsqueda). */
+        geoNormalizada: z.string().max(300).nullable().optional(),
       })
       .safeParse(await c.req.json().catch(() => null))
     if (!body.success) return c.json({ error: 'Datos inválidos', detalle: body.error.issues }, 400)
     const cambios: Partial<typeof destinos.$inferInsert> = { ...body.data, actualizado: new Date() }
-    if (body.data.lat != null && body.data.lng != null) Object.assign(cambios, { geoFuente: 'manual', geoPrecision: 'manual', geoRevisar: false })
+    if (body.data.lat != null && body.data.lng != null) Object.assign(cambios, { geoFuente: 'manual', geoPrecision: 'manual', geoRevisar: false, geoMotivo: null })
     const [d] = await db.update(destinos).set(cambios).where(eq(destinos.id, id)).returning()
     if (!d) return c.json({ error: 'No existe ese destino' }, 404)
     await db.insert(eventos).values({ usuarioId: c.get('usuario')!.id, tipo: 'destino.editado', entidad: 'destino', entidadId: String(id), datos: body.data })
@@ -69,14 +72,12 @@ export function registrarPedidos(app: Hono<AppEnv>, ctx: Contexto): void {
     return c.json(d)
   })
 
-  /** Vuelve a geocodificar un destino (borra el punto que no sea manual) o todos los que faltan. */
+  /** Vuelve a geocodificar un destino (sin caché; un pin manual no se toca) o ubica todos los que faltan. */
   app.post('/api/destinos/ubicar', requiereRol('analista'), async (c) => {
     const body = z.object({ id: z.number().int().optional() }).safeParse(await c.req.json().catch(() => ({})))
     if (body.success && body.data.id) {
-      await db
-        .update(destinos)
-        .set({ lat: null, lng: null, geoFuente: null, geoPrecision: null })
-        .where(and(eq(destinos.id, body.data.id), sql`coalesce(${destinos.geoFuente}, '') <> 'manual'`))
+      const d = await reubicarDestino(ctx, body.data.id)
+      return c.json({ ubicados: d?.lat != null ? 1 : 0, destino: d })
     }
     const n = await ubicarPendientes(ctx)
     return c.json({ ubicados: n })

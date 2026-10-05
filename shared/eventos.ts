@@ -22,3 +22,5 @@ export type EventoPedidos =
   | { tipo: 'sincronizado'; datos: unknown }
   | { tipo: 'destino-ubicado'; datos: { id: number; lat: number; lng: number; revisar: boolean } }
   | { tipo: 'destino-editado'; datos: unknown }
+  /** El WMS avisó que estos pedidos están (o ya no están) listos para despachar. */
+  | { tipo: 'remitos-listos'; datos: { ids: number[]; listo: boolean } }
