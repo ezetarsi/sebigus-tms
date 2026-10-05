@@ -1,0 +1,219 @@
+/**
+ * Odoo → TMS: trae transportistas, vehículos, destinos y remitos. Idempotente (upserts por id de
+ * Odoo). Lo que el TMS ya planificó (pedido con parada) no lo pisa con el "pendiente" de Odoo.
+ *
+ * El punto de entrega es `direccion_entrega` del remito: para los clientes del interior ya es la
+ * dirección del EXPRESO que se lo lleva (no la del cliente). Varios remitos con la misma dirección
+ * son un mismo destino y, al rutear, una sola parada.
+ */
+import { and, eq, inArray, isNull, sql } from 'drizzle-orm'
+import type { Db } from '../db/client'
+import { destinos, pedidos, sincronizaciones, transportistas, vehiculos, type EstadoPedido } from '../db/schema'
+import type { Logger } from '../log'
+import { normalizarClave, partirDireccion } from '../geo/geocodificador'
+import type { ContactoOdoo, LecturaOdoo, OdooTms, RemitoOdoo } from './tipos'
+
+export type ResumenSync = {
+  transportistas: number
+  vehiculos: number
+  destinosNuevos: number
+  pedidos: number
+  pendientes: number
+  ms: number
+}
+
+const RX_RETIRO = /\b(retiro|cabify|remis|mercado\s*libre|uber)\b|^auto$/i
+
+/** Paleta de las jornadas en el mapa: se reparte por orden. */
+export const COLORES_JORNADA = ['#df1484', '#00a8e2', '#41ab34', '#f08a01', '#8b5cf6', '#14b8a6', '#eab308', '#ef4444', '#3b82f6', '#ec4899']
+
+function texto(v: string | null | undefined): string {
+  return (v ?? '').replace(/\s+/g, ' ').trim()
+}
+
+function direccionDeContacto(c: ContactoOdoo | undefined): string {
+  if (!c) return ''
+  return [texto(c.street), texto(c.zip), texto(c.city)].filter(Boolean).join(', ')
+}
+
+/** Estado del pedido en el TMS según lo que dice Odoo. */
+export function estadoDesdeOdoo(r: RemitoOdoo): EstadoPedido {
+  if (r.estado_despacho === 'void') return 'anulado'
+  if (r.delivery_state === 'delivered') return 'entregado'
+  if (r.delivery_state === 'returned') return 'no_entregado'
+  if (r.tms_roadmap_id) return 'planificado'
+  return 'pendiente'
+}
+
+export async function sincronizarOdoo(db: Db, odoo: OdooTms, log: Logger, origen = 'manual'): Promise<ResumenSync> {
+  const t0 = Date.now()
+  const [reg] = await db.insert(sincronizaciones).values({ origen }).returning({ id: sincronizaciones.id })
+  try {
+    const lectura = await odoo.leer()
+    const resumen = await aplicarLectura(db, lectura)
+    resumen.ms = Date.now() - t0
+    await db.update(sincronizaciones).set({ fin: new Date(), ok: true, resumen }).where(eq(sincronizaciones.id, reg.id))
+    log.info(`Odoo (${odoo.modo}): ${resumen.pedidos} remitos (${resumen.pendientes} pendientes), ${resumen.destinosNuevos} destinos nuevos, ${resumen.ms} ms`)
+    return resumen
+  } catch (err) {
+    await db
+      .update(sincronizaciones)
+      .set({ fin: new Date(), ok: false, error: String((err as Error)?.message ?? err) })
+      .where(eq(sincronizaciones.id, reg.id))
+    throw err
+  }
+}
+
+export async function aplicarLectura(db: Db, l: LecturaOdoo): Promise<ResumenSync> {
+  const contactos = new Map(l.contactos.map((c) => [c.id, c]))
+  const conVehiculos = new Set(l.vehiculos.filter((v) => v.transportista_id && !RX_RETIRO.test(v.name)).map((v) => v.transportista_id!))
+
+  // ── Transportistas
+  const idTransportista = new Map<number, number>()
+  for (const t of l.transportistas) {
+    const c = contactos.get(t.partner_id)
+    const valores = {
+      odooPartnerId: t.partner_id,
+      nombre: texto(c?.name) || `Transportista ${t.id}`,
+      cuit: c?.vat ?? null,
+      telefono: c?.phone ?? null,
+      direccion: direccionDeContacto(c) || null,
+      reparte: conVehiculos.has(t.id),
+    }
+    const [fila] = await db
+      .insert(transportistas)
+      .values({ odooId: t.id, ...valores })
+      .onConflictDoUpdate({ target: transportistas.odooId, set: valores })
+      .returning({ id: transportistas.id })
+    idTransportista.set(t.id, fila.id)
+  }
+
+  // ── Vehículos (la capacidad y los costos que se carguen en el TMS no se pisan)
+  for (const v of l.vehiculos) {
+    const valores = {
+      nombre: texto(v.name),
+      patente: texto(v.patente_trc) || null,
+      patenteSemi: texto(v.patente_semi) || null,
+      tipo: v.tipo,
+      transportistaId: v.transportista_id ? (idTransportista.get(v.transportista_id) ?? null) : null,
+      activo: v.active,
+      esRetiro: RX_RETIRO.test(v.name),
+    }
+    await db
+      .insert(vehiculos)
+      .values({
+        odooId: v.id,
+        ...valores,
+        capacidadBultos: v.package_limit && v.package_limit > 0 ? Math.round(v.package_limit) : null,
+        capacidadKg: v.weight_capacity_limit && v.weight_capacity_limit > 0 ? Math.round(v.weight_capacity_limit) : null,
+      })
+      .onConflictDoUpdate({ target: vehiculos.odooId, set: valores })
+  }
+
+  // ── Destinos y pedidos
+  const nombreTransportista = new Map(l.transportistas.map((t) => [t.id, texto(contactos.get(t.partner_id)?.name)]))
+  const direccionTransportista = new Map(l.transportistas.map((t) => [t.id, normalizarClave(direccionDeContacto(contactos.get(t.partner_id)))]))
+  let destinosNuevos = 0
+  const cacheDestino = new Map<string, number>()
+
+  async function destinoDe(r: RemitoOdoo): Promise<number | null> {
+    const cliente = contactos.get(r.partner_address_id ?? r.partner_id ?? -1) ?? contactos.get(r.partner_id ?? -1)
+    let direccion = texto(r.direccion_entrega)
+    if (!direccion) direccion = direccionDeContacto(cliente)
+    if (!direccion) return null
+    const clave = `dir:${normalizarClave(direccion)}`
+    const hit = cacheDestino.get(clave)
+    if (hit) return hit
+
+    // ¿Es el depósito de un expreso? El remito va por transportista y la dirección de entrega no es
+    // la del cliente (o coincide con la del transportista).
+    const expreso = r.carrier_id ? nombreTransportista.get(r.carrier_id) : undefined
+    const dirCliente = normalizarClave(direccionDeContacto(cliente))
+    const dirNorm = normalizarClave(direccion)
+    const esExpreso =
+      !!expreso && (dirNorm === direccionTransportista.get(r.carrier_id!) || (dirCliente !== '' && !dirNorm.startsWith(normalizarClave(texto(cliente?.street)))))
+    const p = partirDireccion(direccion)
+    const nombre = esExpreso ? expreso! : texto(cliente?.display_name ?? cliente?.name) || direccion
+    const conCoordenadas = cliente?.lat && cliente.lng && !esExpreso ? { lat: cliente.lat, lng: cliente.lng, geoFuente: 'odoo', geoPrecision: 'exacta' } : {}
+
+    const [ya] = await db.select({ id: destinos.id }).from(destinos).where(eq(destinos.clave, clave))
+    if (ya) {
+      cacheDestino.set(clave, ya.id)
+      return ya.id
+    }
+    const [nuevo] = await db
+      .insert(destinos)
+      .values({
+        clave,
+        odooPartnerId: esExpreso ? null : (cliente?.id ?? null),
+        nombre,
+        direccion,
+        localidad: p.esCaba ? 'CABA' : p.localidad,
+        cp: p.cp,
+        provincia: p.esCaba ? 'Ciudad Autónoma de Buenos Aires' : 'Buenos Aires',
+        esExpreso,
+        telefono: esExpreso ? null : (cliente?.phone ?? null),
+        ...conCoordenadas,
+      })
+      .returning({ id: destinos.id })
+    destinosNuevos++
+    cacheDestino.set(clave, nuevo.id)
+    return nuevo.id
+  }
+
+  let pendientes = 0
+  for (const r of l.remitos) {
+    const destinoId = await destinoDe(r)
+    const cliente = contactos.get(r.partner_id ?? -1)
+    const estado = estadoDesdeOdoo(r)
+    if (estado === 'pendiente') pendientes++
+    const valores = {
+      nombre: r.name,
+      fechaCarga: r.fecha_entrega ? new Date(r.fecha_entrega + 'Z') : r.create_date ? new Date(r.create_date + 'Z') : null,
+      clienteOdooId: r.partner_id,
+      clienteNombre: texto(cliente?.display_name ?? cliente?.name),
+      destinoId,
+      bultos: Math.round((r.cantidad_bultos ?? 0) * 100) / 100,
+      lineas: r.cantidad_lineas ?? 0,
+      expreso: r.carrier_id ? (nombreTransportista.get(r.carrier_id) ?? null) : null,
+      expresoOdooId: r.carrier_id,
+      venta: r.sale_name,
+      codigoWms: r.codigo_wms,
+      importe: r.amount_totals,
+      estadoOdoo: r.estado_despacho,
+      estadoWms: r.estado_digip,
+      observaciones: texto(r.observaciones) || null,
+      odooHojaRutaId: r.tms_roadmap_id,
+      actualizado: new Date(),
+    }
+    await db
+      .insert(pedidos)
+      .values({ odooId: r.id, ...valores, estado })
+      .onConflictDoUpdate({
+        target: pedidos.odooId,
+        set: {
+          ...valores,
+          // Lo que el TMS ya tiene en una parada manda, salvo que Odoo lo haya anulado o entregado.
+          estado: sql`case when ${pedidos.paradaId} is not null and ${estado} not in ('anulado','entregado') then ${pedidos.estado} else ${estado} end`,
+        },
+      })
+  }
+
+  return {
+    transportistas: l.transportistas.length,
+    vehiculos: l.vehiculos.length,
+    destinosNuevos,
+    pedidos: l.remitos.length,
+    pendientes,
+    ms: 0,
+  }
+}
+
+/** Destinos sin punto: los geocodifica de a uno (los proveedores limitan la velocidad). */
+export async function destinosSinUbicar(db: Db, limite = 500) {
+  return db
+    .select()
+    .from(destinos)
+    .where(and(isNull(destinos.lat), inArray(destinos.id, db.select({ id: pedidos.destinoId }).from(pedidos).where(inArray(pedidos.estado, ['pendiente', 'planificado'])))))
+    .limit(limite)
+}

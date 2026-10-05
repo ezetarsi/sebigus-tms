@@ -1,0 +1,401 @@
+/**
+ * Esquema de la base del TMS (PostgreSQL; PGlite en desarrollo).
+ *
+ * Después de cambiarlo: `npm run db:generate` genera la migración en server/db/migrations (se
+ * commitea) y el servidor la aplica sola al arrancar.
+ *
+ * Convenciones: minutos del día como enteros (420 = 7:00, Buenos Aires); instantes reales como
+ * timestamptz; plata en pesos como double (es control de gestión, no contabilidad).
+ */
+import { sql } from 'drizzle-orm'
+import {
+  bigserial,
+  boolean,
+  date,
+  doublePrecision,
+  index,
+  integer,
+  jsonb,
+  pgTable,
+  serial,
+  text,
+  timestamp,
+  uniqueIndex,
+} from 'drizzle-orm/pg-core'
+import type { FinModo, JornadaPlan, RedondeoExtra, Ventana } from '../../shared/optimizador/tipos'
+
+const ts = (name: string) => timestamp(name, { withTimezone: true, mode: 'date' })
+const creado = () => ts('creado').notNull().defaultNow()
+
+// ───────────────────────────── Usuarios ─────────────────────────────
+
+export type Rol = 'admin' | 'analista' | 'monitor'
+
+export const usuarios = pgTable('usuarios', {
+  id: serial('id').primaryKey(),
+  usuario: text('usuario').notNull().unique(),
+  nombre: text('nombre').notNull(),
+  rol: text('rol').$type<Rol>().notNull().default('analista'),
+  hash: text('hash').notNull(),
+  activo: boolean('activo').notNull().default(true),
+  /** 'dark' | 'light' | 'system' */
+  tema: text('tema').notNull().default('dark'),
+  creado: creado(),
+  ultimoIngreso: ts('ultimo_ingreso'),
+})
+
+export const sesiones = pgTable(
+  'sesiones',
+  {
+    tokenHash: text('token_hash').primaryKey(),
+    usuarioId: integer('usuario_id')
+      .notNull()
+      .references(() => usuarios.id, { onDelete: 'cascade' }),
+    creada: ts('creada').notNull().defaultNow(),
+    expira: ts('expira').notNull(),
+    ip: text('ip'),
+    agente: text('agente'),
+  },
+  (t) => [index('sesiones_usuario_idx').on(t.usuarioId)],
+)
+
+/** Dispositivos de choferes: entran con el código de la jornada y reciben un token propio. */
+export const dispositivos = pgTable(
+  'dispositivos',
+  {
+    tokenHash: text('token_hash').primaryKey(),
+    jornadaId: integer('jornada_id')
+      .notNull()
+      .references(() => jornadas.id, { onDelete: 'cascade' }),
+    creado: creado(),
+    ultimo: ts('ultimo'),
+    agente: text('agente'),
+    nombre: text('nombre'),
+  },
+  (t) => [index('dispositivos_jornada_idx').on(t.jornadaId)],
+)
+
+/** Parámetros editables (horas pagas, % de la extra, factores de tráfico…). Ver server/parametros.ts. */
+export const config = pgTable('config', {
+  clave: text('clave').primaryKey(),
+  valor: jsonb('valor').notNull(),
+  actualizado: ts('actualizado').notNull().defaultNow(),
+  por: integer('por').references(() => usuarios.id, { onDelete: 'set null' }),
+})
+
+// ───────────────────────────── Maestros ─────────────────────────────
+
+export const depositos = pgTable('depositos', {
+  id: serial('id').primaryKey(),
+  nombre: text('nombre').notNull(),
+  direccion: text('direccion').notNull().default(''),
+  lat: doublePrecision('lat').notNull(),
+  lng: doublePrecision('lng').notNull(),
+  principal: boolean('principal').notNull().default(false),
+})
+
+export const transportistas = pgTable('transportistas', {
+  id: serial('id').primaryKey(),
+  /** tms.transportista de Odoo. */
+  odooId: integer('odoo_id').unique(),
+  /** res.partner del transportista en Odoo. */
+  odooPartnerId: integer('odoo_partner_id'),
+  nombre: text('nombre').notNull(),
+  cuit: text('cuit'),
+  telefono: text('telefono'),
+  email: text('email'),
+  direccion: text('direccion'),
+  activo: boolean('activo').notNull().default(true),
+  /** Hace repartos para nosotros (tiene vehículos). Los expresos de destino no. */
+  reparte: boolean('reparte').notNull().default(false),
+  notas: text('notas'),
+})
+
+export const vehiculos = pgTable('vehiculos', {
+  id: serial('id').primaryKey(),
+  /** tms.transport de Odoo. */
+  odooId: integer('odoo_id').unique(),
+  transportistaId: integer('transportista_id').references(() => transportistas.id, { onDelete: 'set null' }),
+  nombre: text('nombre').notNull(),
+  patente: text('patente'),
+  patenteSemi: text('patente_semi'),
+  tipo: text('tipo'),
+  capacidadBultos: integer('capacidad_bultos'),
+  capacidadKg: integer('capacidad_kg'),
+  habilidades: jsonb('habilidades').$type<string[]>().notNull().default(sql`'[]'::jsonb`),
+  /** Lo que cuesta el servicio por día (8 h). null = el de la configuración general. */
+  costoServicio: doublePrecision('costo_servicio'),
+  /** % del servicio que se paga por hora extra. null = el general (10 %). */
+  pctHoraExtra: doublePrecision('pct_hora_extra'),
+  color: text('color'),
+  /** Retiros, Cabify, Mercado Libre…: no rutea, sólo se registra. */
+  esRetiro: boolean('es_retiro').notNull().default(false),
+  activo: boolean('activo').notNull().default(true),
+})
+
+export const destinos = pgTable(
+  'destinos',
+  {
+    id: serial('id').primaryKey(),
+    /** `odoo:<partner_id>` o `dir:<dirección normalizada>`. */
+    clave: text('clave').notNull().unique(),
+    odooPartnerId: integer('odoo_partner_id'),
+    nombre: text('nombre').notNull(),
+    direccion: text('direccion').notNull(),
+    localidad: text('localidad'),
+    cp: text('cp'),
+    provincia: text('provincia'),
+    lat: doublePrecision('lat'),
+    lng: doublePrecision('lng'),
+    /** 'odoo' | 'georef' | 'nominatim' | 'manual' */
+    geoFuente: text('geo_fuente'),
+    /** Qué tan seguro es el punto: 'exacta' | 'calle' | 'localidad' | 'manual'. */
+    geoPrecision: text('geo_precision'),
+    /** El geocodificador dudó: que lo mire una persona. */
+    geoRevisar: boolean('geo_revisar').notNull().default(false),
+    zona: text('zona'),
+    /** Es el depósito de un expreso (carga para el interior). */
+    esExpreso: boolean('es_expreso').notNull().default(false),
+    ventanas: jsonb('ventanas').$type<Ventana[]>().notNull().default(sql`'[]'::jsonb`),
+    /** Minutos de atención fijados a mano (manda sobre el aprendido). */
+    atencionMin: doublePrecision('atencion_min'),
+    /** Promedio real medido con el GPS del chofer. */
+    atencionAprendidaMin: doublePrecision('atencion_aprendida_min'),
+    requiere: jsonb('requiere').$type<string[]>().notNull().default(sql`'[]'::jsonb`),
+    telefono: text('telefono'),
+    notas: text('notas'),
+    actualizado: ts('actualizado').notNull().defaultNow(),
+  },
+  (t) => [index('destinos_partner_idx').on(t.odooPartnerId)],
+)
+
+export const geocache = pgTable('geocache', {
+  /** Dirección normalizada. */
+  clave: text('clave').primaryKey(),
+  lat: doublePrecision('lat'),
+  lng: doublePrecision('lng'),
+  fuente: text('fuente').notNull(),
+  precision: text('precision'),
+  respuesta: jsonb('respuesta'),
+  creado: creado(),
+})
+
+// ───────────────────────────── Pedidos ─────────────────────────────
+
+export type EstadoPedido = 'pendiente' | 'planificado' | 'en_ruta' | 'entregado' | 'no_entregado' | 'anulado'
+
+export const pedidos = pgTable(
+  'pedidos',
+  {
+    id: serial('id').primaryKey(),
+    /** tms.stock.picking de Odoo. */
+    odooId: integer('odoo_id').unique(),
+    nombre: text('nombre').notNull(),
+    fechaCarga: ts('fecha_carga'),
+    clienteOdooId: integer('cliente_odoo_id'),
+    clienteNombre: text('cliente_nombre').notNull().default(''),
+    destinoId: integer('destino_id').references(() => destinos.id, { onDelete: 'set null' }),
+    bultos: doublePrecision('bultos').notNull().default(0),
+    kg: doublePrecision('kg'),
+    lineas: integer('lineas').notNull().default(0),
+    /** Expreso que lo lleva al interior (tms.transportista del remito), si va por expreso. */
+    expreso: text('expreso'),
+    expresoOdooId: integer('expreso_odoo_id'),
+    venta: text('venta'),
+    codigoWms: text('codigo_wms'),
+    importe: doublePrecision('importe'),
+    /** estado_despacho de Odoo. */
+    estadoOdoo: text('estado_odoo'),
+    /** estado_digip de Odoo (el WMS de hoy). */
+    estadoWms: text('estado_wms'),
+    estado: text('estado').$type<EstadoPedido>().notNull().default('pendiente'),
+    prioridad: integer('prioridad').notNull().default(1),
+    observaciones: text('observaciones'),
+    /** Parada en la que va (null = sin planificar). */
+    paradaId: integer('parada_id').references(() => paradas.id, { onDelete: 'set null' }),
+    /** Hoja de ruta de Odoo en la que ya está (planificado afuera del TMS). */
+    odooHojaRutaId: integer('odoo_hoja_ruta_id'),
+    creado: creado(),
+    actualizado: ts('actualizado').notNull().defaultNow(),
+  },
+  (t) => [index('pedidos_estado_idx').on(t.estado), index('pedidos_destino_idx').on(t.destinoId), index('pedidos_parada_idx').on(t.paradaId)],
+)
+
+// ───────────────────────────── Planificación ─────────────────────────────
+
+export type EstadoPlan = 'borrador' | 'confirmado' | 'en_curso' | 'cerrado'
+export type EstadoJornada = 'borrador' | 'confirmada' | 'en_curso' | 'terminada' | 'cancelada'
+
+export const planes = pgTable('planes', {
+  id: serial('id').primaryKey(),
+  fecha: date('fecha', { mode: 'string' }).notNull().unique(),
+  depositoId: integer('deposito_id').references(() => depositos.id, { onDelete: 'set null' }),
+  estado: text('estado').$type<EstadoPlan>().notNull().default('borrador'),
+  /** Último resultado del optimizador (resumen: costo, sin asignar, ms). */
+  ultimaOptimizacion: jsonb('ultima_optimizacion'),
+  creadoPor: integer('creado_por').references(() => usuarios.id, { onDelete: 'set null' }),
+  creado: creado(),
+  confirmadoPor: integer('confirmado_por').references(() => usuarios.id, { onDelete: 'set null' }),
+  confirmado: ts('confirmado'),
+  /** Versión para escrituras concurrentes (dos analistas en el mismo plan). */
+  version: integer('version').notNull().default(1),
+})
+
+/** Un vehículo citado en un plan (en Odoo, una citación). */
+export const jornadas = pgTable(
+  'jornadas',
+  {
+    id: serial('id').primaryKey(),
+    planId: integer('plan_id')
+      .notNull()
+      .references(() => planes.id, { onDelete: 'cascade' }),
+    vehiculoId: integer('vehiculo_id')
+      .notNull()
+      .references(() => vehiculos.id, { onDelete: 'restrict' }),
+    odooCitacionId: integer('odoo_citacion_id'),
+    color: text('color').notNull(),
+    inicioMin: integer('inicio_min').notNull().default(420),
+    cargaMin: integer('carga_min').notNull().default(30),
+    cargaMinPorBulto: doublePrecision('carga_min_por_bulto').notNull().default(0),
+    pagasMin: integer('pagas_min').notNull().default(480),
+    extraMaxMin: integer('extra_max_min').notNull().default(0),
+    vueltasMax: integer('vueltas_max').notNull().default(2),
+    finModo: text('fin_modo').$type<FinModo>().notNull().default('ultima_entrega'),
+    capacidadBultos: integer('capacidad_bultos'),
+    capacidadKg: integer('capacidad_kg'),
+    costoServicio: doublePrecision('costo_servicio').notNull().default(0),
+    costoHoraExtra: doublePrecision('costo_hora_extra').notNull().default(0),
+    redondeo: jsonb('redondeo').$type<RedondeoExtra>().notNull(),
+    costoRegresoOperario: doublePrecision('costo_regreso_operario').notNull().default(0),
+    costoKm: doublePrecision('costo_km').notNull().default(0),
+    habilidades: jsonb('habilidades').$type<string[]>().notNull().default(sql`'[]'::jsonb`),
+    estado: text('estado').$type<EstadoJornada>().notNull().default('borrador'),
+    /** Código de 6 dígitos con el que entra el chofer (único entre las jornadas vivas). */
+    codigo: text('codigo'),
+    choferNombre: text('chofer_nombre'),
+    choferTelefono: text('chofer_telefono'),
+    acompanantes: integer('acompanantes').notNull().default(0),
+    /** Cómo quedó según el plan (lo calcula evaluarJornada). */
+    plan: jsonb('plan').$type<JornadaPlan>(),
+    /** Geometría de cada vuelta para el mapa: [[lng, lat], …] por vuelta. */
+    geometria: jsonb('geometria').$type<[number, number][][]>(),
+    inicioReal: ts('inicio_real'),
+    finReal: ts('fin_real'),
+    /** Lo que se pagó de verdad (lo cierra el analista o viene de la citación de Odoo). */
+    costoRealServicio: doublePrecision('costo_real_servicio'),
+    costoRealExtra: doublePrecision('costo_real_extra'),
+    peajes: doublePrecision('peajes').notNull().default(0),
+    notas: text('notas'),
+    /** 'tms' = planificada acá; 'odoo' = citación histórica importada de Odoo (sólo para costos). */
+    origen: text('origen').$type<'tms' | 'odoo'>().notNull().default('tms'),
+    creado: creado(),
+  },
+  (t) => [
+    index('jornadas_plan_idx').on(t.planId),
+    uniqueIndex('jornadas_plan_vehiculo_idx').on(t.planId, t.vehiculoId),
+    uniqueIndex('jornadas_codigo_idx').on(t.codigo),
+  ],
+)
+
+export type EstadoParada = 'pendiente' | 'en_camino' | 'en_destino' | 'entregada' | 'parcial' | 'no_entregada'
+
+export const paradas = pgTable(
+  'paradas',
+  {
+    id: serial('id').primaryKey(),
+    jornadaId: integer('jornada_id')
+      .notNull()
+      .references(() => jornadas.id, { onDelete: 'cascade' }),
+    destinoId: integer('destino_id')
+      .notNull()
+      .references(() => destinos.id, { onDelete: 'restrict' }),
+    vuelta: integer('vuelta').notNull().default(1),
+    orden: integer('orden').notNull(),
+    /** El analista la fijó a esta jornada: el sugerido no la mueve. */
+    fija: boolean('fija').notNull().default(false),
+    /** Además fijó el orden. */
+    ordenFijo: boolean('orden_fijo').notNull().default(false),
+    etaLlegada: integer('eta_llegada'),
+    etaSalida: integer('eta_salida'),
+    estado: text('estado').$type<EstadoParada>().notNull().default('pendiente'),
+    llegadaReal: ts('llegada_real'),
+    salidaReal: ts('salida_real'),
+    latReal: doublePrecision('lat_real'),
+    lngReal: doublePrecision('lng_real'),
+    receptor: text('receptor'),
+    motivo: text('motivo'),
+    nota: text('nota'),
+    /** Archivo de la foto del remito firmado (relativo a ARCHIVOS_DIR). */
+    foto: text('foto'),
+    bultosEntregados: doublePrecision('bultos_entregados'),
+  },
+  (t) => [index('paradas_jornada_idx').on(t.jornadaId, t.vuelta, t.orden)],
+)
+
+// ───────────────────────────── Ejecución ─────────────────────────────
+
+export const posiciones = pgTable(
+  'posiciones',
+  {
+    id: bigserial('id', { mode: 'number' }).primaryKey(),
+    jornadaId: integer('jornada_id')
+      .notNull()
+      .references(() => jornadas.id, { onDelete: 'cascade' }),
+    ts: ts('ts').notNull(),
+    lat: doublePrecision('lat').notNull(),
+    lng: doublePrecision('lng').notNull(),
+    precision: doublePrecision('precision'),
+    velocidad: doublePrecision('velocidad'),
+    rumbo: doublePrecision('rumbo'),
+    bateria: doublePrecision('bateria'),
+  },
+  (t) => [index('posiciones_jornada_ts_idx').on(t.jornadaId, t.ts)],
+)
+
+export type TipoGasto = 'peaje' | 'combustible' | 'uber' | 'estacionamiento' | 'otro'
+
+export const gastos = pgTable(
+  'gastos',
+  {
+    id: serial('id').primaryKey(),
+    jornadaId: integer('jornada_id')
+      .notNull()
+      .references(() => jornadas.id, { onDelete: 'cascade' }),
+    tipo: text('tipo').$type<TipoGasto>().notNull(),
+    importe: doublePrecision('importe').notNull(),
+    nota: text('nota'),
+    comprobante: text('comprobante'),
+    creado: creado(),
+    porUsuario: integer('por_usuario').references(() => usuarios.id, { onDelete: 'set null' }),
+    /** Lo cargó el chofer desde la app. */
+    porChofer: boolean('por_chofer').notNull().default(false),
+  },
+  (t) => [index('gastos_jornada_idx').on(t.jornadaId)],
+)
+
+/** Bitácora de todo lo que pasa (quién, qué, cuándo). */
+export const eventos = pgTable(
+  'eventos',
+  {
+    id: bigserial('id', { mode: 'number' }).primaryKey(),
+    ts: ts('ts').notNull().defaultNow(),
+    usuarioId: integer('usuario_id').references(() => usuarios.id, { onDelete: 'set null' }),
+    jornadaId: integer('jornada_id').references(() => jornadas.id, { onDelete: 'set null' }),
+    tipo: text('tipo').notNull(),
+    entidad: text('entidad'),
+    entidadId: text('entidad_id'),
+    datos: jsonb('datos'),
+  },
+  (t) => [index('eventos_ts_idx').on(t.ts), index('eventos_jornada_idx').on(t.jornadaId)],
+)
+
+/** Estado de cada sincronización con Odoo. */
+export const sincronizaciones = pgTable('sincronizaciones', {
+  id: serial('id').primaryKey(),
+  inicio: ts('inicio').notNull().defaultNow(),
+  fin: ts('fin'),
+  origen: text('origen').notNull(),
+  ok: boolean('ok'),
+  resumen: jsonb('resumen'),
+  error: text('error'),
+})

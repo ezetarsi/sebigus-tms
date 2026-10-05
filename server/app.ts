@@ -1,0 +1,34 @@
+/**
+ * La aplicación Hono: identidad, módulos de la API, errores y (en producción) el cliente estático.
+ */
+import { Hono } from 'hono'
+import { cargarIdentidad, registrarAuth } from './auth'
+import type { AppEnv, Contexto } from './contexto'
+import { MODULOS } from './modulos'
+import { registerStatic } from './static'
+
+export function crearApp(ctx: Contexto): Hono<AppEnv> {
+  const app = new Hono<AppEnv>()
+
+  app.use('*', async (c, next) => {
+    await next()
+    c.header('X-Content-Type-Options', 'nosniff')
+    c.header('Referrer-Policy', 'same-origin')
+    c.header('X-Frame-Options', 'SAMEORIGIN')
+    if (c.req.path.startsWith('/api/')) c.header('Cache-Control', 'no-store')
+  })
+
+  app.use('/api/*', cargarIdentidad(ctx))
+  registrarAuth(app, ctx)
+  for (const registrar of MODULOS) registrar(app, ctx)
+
+  app.all('/api/*', (c) => c.json({ error: 'No existe ese recurso' }, 404))
+
+  app.onError((err, c) => {
+    ctx.log.error(`${c.req.method} ${c.req.path}`, err)
+    return c.json({ error: 'Algo salió mal en el servidor. Ya quedó anotado.' }, 500)
+  })
+
+  if (ctx.config.isProduction) registerStatic(app, { staticDir: ctx.config.staticDir, log: ctx.log })
+  return app
+}

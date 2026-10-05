@@ -1,0 +1,33 @@
+/**
+ * Lo que comparten todas las rutas de la API: la base, la configuración, el logger y los servicios
+ * (Odoo, geocodificación, motor de ruteo y el bus de eventos en vivo).
+ */
+import type { Database } from './db/client'
+import type { Config } from './config'
+import type { Logger } from './log'
+import type { Bus } from './bus'
+import type { OdooTms } from './odoo/tipos'
+import type { Geocodificador, MotorRuteo } from './geo/tipos'
+import type { Rol } from './db/schema'
+
+export type UsuarioSesion = { id: number; usuario: string; nombre: string; rol: Rol; tema: string }
+
+/** Un chofer autenticado con el código de su jornada. */
+export type ChoferSesion = { jornadaId: number; tokenHash: string }
+
+export type AppEnv = {
+  Variables: {
+    usuario?: UsuarioSesion
+    chofer?: ChoferSesion
+  }
+}
+
+export type Contexto = {
+  database: Database
+  config: Config
+  log: Logger
+  bus: Bus
+  odoo: OdooTms
+  geocodificador: Geocodificador
+  motor: MotorRuteo
+}

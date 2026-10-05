@@ -1,0 +1,84 @@
+/**
+ * Pedidos (remitos de Odoo) y destinos: lo que hay para entregar, agrupado por punto de entrega.
+ */
+import { and, asc, eq, inArray, sql } from 'drizzle-orm'
+import type { Hono } from 'hono'
+import { z } from 'zod'
+import { requiereRol, requiereUsuario } from '../auth'
+import type { AppEnv, Contexto } from '../contexto'
+import { destinos, eventos, pedidos, type EstadoPedido } from '../db/schema'
+import { ubicarPendientes } from '../geo/ubicar'
+
+const ventana = z.object({ desde: z.number().int().min(0).max(1440), hasta: z.number().int().min(0).max(1440) }).refine((v) => v.hasta > v.desde, 'La ventana termina antes de empezar')
+
+export function registrarPedidos(app: Hono<AppEnv>, ctx: Contexto): void {
+  const db = ctx.database.db
+
+  /**
+   * Pedidos por estado (por defecto, los que se pueden planificar: pendiente y planificado) con su
+   * destino. `?estados=pendiente,planificado`.
+   */
+  app.get('/api/pedidos', requiereUsuario, async (c) => {
+    const estados = (c.req.query('estados') ?? 'pendiente,planificado').split(',').filter(Boolean) as EstadoPedido[]
+    const filas = await db
+      .select({ pedido: pedidos, destino: destinos })
+      .from(pedidos)
+      .leftJoin(destinos, eq(destinos.id, pedidos.destinoId))
+      .where(inArray(pedidos.estado, estados))
+      .orderBy(asc(pedidos.fechaCarga), asc(pedidos.id))
+    return c.json(filas)
+  })
+
+  app.get('/api/destinos', requiereUsuario, async (c) => {
+    const soloRevisar = c.req.query('revisar') === '1'
+    const filas = await db
+      .select({
+        destino: destinos,
+        pendientes: sql<number>`(select count(*)::int from ${pedidos} where ${pedidos.destinoId} = ${destinos.id} and ${pedidos.estado} in ('pendiente','planificado'))`,
+        entregas: sql<number>`(select count(*)::int from ${pedidos} where ${pedidos.destinoId} = ${destinos.id})`,
+      })
+      .from(destinos)
+      .where(soloRevisar ? eq(destinos.geoRevisar, true) : undefined)
+      .orderBy(asc(destinos.nombre))
+    return c.json(filas)
+  })
+
+  /** El analista corrige el punto (pin), la ventana de recepción, la atención o las notas. */
+  app.patch('/api/destinos/:id', requiereRol('analista'), async (c) => {
+    const id = Number(c.req.param('id'))
+    const body = z
+      .object({
+        lat: z.number().min(-56).max(-21).optional(),
+        lng: z.number().min(-74).max(-53).optional(),
+        nombre: z.string().min(1).max(200).optional(),
+        ventanas: z.array(ventana).max(4).optional(),
+        atencionMin: z.number().min(0).max(240).nullable().optional(),
+        requiere: z.array(z.string().max(40)).max(10).optional(),
+        esExpreso: z.boolean().optional(),
+        telefono: z.string().max(60).nullable().optional(),
+        notas: z.string().max(2000).nullable().optional(),
+      })
+      .safeParse(await c.req.json().catch(() => null))
+    if (!body.success) return c.json({ error: 'Datos inválidos', detalle: body.error.issues }, 400)
+    const cambios: Partial<typeof destinos.$inferInsert> = { ...body.data, actualizado: new Date() }
+    if (body.data.lat != null && body.data.lng != null) Object.assign(cambios, { geoFuente: 'manual', geoPrecision: 'manual', geoRevisar: false })
+    const [d] = await db.update(destinos).set(cambios).where(eq(destinos.id, id)).returning()
+    if (!d) return c.json({ error: 'No existe ese destino' }, 404)
+    await db.insert(eventos).values({ usuarioId: c.get('usuario')!.id, tipo: 'destino.editado', entidad: 'destino', entidadId: String(id), datos: body.data })
+    ctx.bus.publicar({ canal: 'pedidos', tipo: 'destino-editado', datos: d })
+    return c.json(d)
+  })
+
+  /** Vuelve a geocodificar un destino (borra el punto que no sea manual) o todos los que faltan. */
+  app.post('/api/destinos/ubicar', requiereRol('analista'), async (c) => {
+    const body = z.object({ id: z.number().int().optional() }).safeParse(await c.req.json().catch(() => ({})))
+    if (body.success && body.data.id) {
+      await db
+        .update(destinos)
+        .set({ lat: null, lng: null, geoFuente: null, geoPrecision: null })
+        .where(and(eq(destinos.id, body.data.id), sql`coalesce(${destinos.geoFuente}, '') <> 'manual'`))
+    }
+    const n = await ubicarPendientes(ctx)
+    return c.json({ ubicados: n })
+  })
+}

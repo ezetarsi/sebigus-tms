@@ -1,0 +1,176 @@
+@import 'tailwindcss';
+@import 'maplibre-gl/dist/maplibre-gl.css';
+
+/*
+ * Marca Sebigus (web_brand_color de Odoo): magenta #df1484 es el color de marca (el único que aguanta
+ * texto blanco encima); celeste, verde y naranja van de acento. Oscuro primero: el analista vive en
+ * el mapa.
+ */
+@custom-variant dark (&:where([data-theme='dark'], [data-theme='dark'] *));
+
+@theme {
+  --font-sans: 'Inter Variable', ui-sans-serif, system-ui, -apple-system, 'Segoe UI', Roboto, sans-serif;
+  --font-display: 'Montserrat Variable', 'Inter Variable', ui-sans-serif, system-ui, sans-serif;
+  --font-mono: ui-monospace, 'Cascadia Code', 'SF Mono', Menlo, monospace;
+
+  --color-magenta: #df1484;
+  --color-magenta-2: #f0359b;
+  --color-celeste: #00a8e2;
+  --color-verde: #41ab34;
+  --color-naranja: #f08a01;
+  --color-rojo: #ef4444;
+  --color-amarillo: #eab308;
+
+  --color-fondo: var(--t-fondo);
+  --color-superficie: var(--t-superficie);
+  --color-superficie-2: var(--t-superficie-2);
+  --color-borde: var(--t-borde);
+  --color-texto: var(--t-texto);
+  --color-suave: var(--t-suave);
+  --color-tenue: var(--t-tenue);
+  --color-vidrio: var(--t-vidrio);
+
+  --radius-xl2: 1.1rem;
+  --shadow-flota: 0 18px 50px -12px rgb(0 0 0 / 0.55), 0 0 0 1px var(--t-borde);
+}
+
+:root,
+[data-theme='light'] {
+  --t-fondo: #f6f2ec;
+  --t-superficie: #ffffff;
+  --t-superficie-2: #f1ebe3;
+  --t-borde: rgb(42 34 48 / 0.12);
+  --t-texto: #2a2230;
+  --t-suave: #5d5466;
+  --t-tenue: #8a8193;
+  --t-vidrio: rgb(255 255 255 / 0.82);
+  color-scheme: light;
+}
+
+[data-theme='dark'] {
+  --t-fondo: #14161d;
+  --t-superficie: #1b1d26;
+  --t-superficie-2: #262a36;
+  --t-borde: rgb(224 224 232 / 0.09);
+  --t-texto: #e8e8ef;
+  --t-suave: #a9abb9;
+  --t-tenue: #737688;
+  --t-vidrio: rgb(27 29 38 / 0.78);
+  color-scheme: dark;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+}
+
+body {
+  margin: 0;
+  background: var(--t-fondo);
+  color: var(--t-texto);
+  font-family: var(--font-sans);
+  font-feature-settings: 'cv11', 'ss01', 'tnum';
+  -webkit-font-smoothing: antialiased;
+}
+
+h1,
+h2,
+h3,
+.font-display {
+  font-family: var(--font-display);
+  letter-spacing: -0.01em;
+}
+
+/* Panel de vidrio que flota sobre el mapa. */
+.vidrio {
+  background: var(--t-vidrio);
+  backdrop-filter: blur(18px) saturate(1.4);
+  -webkit-backdrop-filter: blur(18px) saturate(1.4);
+  border: 1px solid var(--t-borde);
+}
+
+/* La tira de los cuatro colores del logo. */
+.confeti {
+  background: linear-gradient(90deg, #df1484 0 25%, #00a8e2 25% 50%, #41ab34 50% 75%, #f08a01 75% 100%);
+}
+
+.numeros {
+  font-variant-numeric: tabular-nums;
+}
+
+/* Barras de desplazamiento finitas. */
+* {
+  scrollbar-width: thin;
+  scrollbar-color: var(--t-borde) transparent;
+}
+
+::selection {
+  background: rgb(223 20 132 / 0.35);
+}
+
+:focus-visible {
+  outline: 2px solid var(--color-celeste);
+  outline-offset: 2px;
+}
+
+/* MapLibre: controles y popups con nuestra piel. */
+.maplibregl-ctrl-group {
+  background: var(--t-vidrio) !important;
+  backdrop-filter: blur(12px);
+  border: 1px solid var(--t-borde);
+  box-shadow: none !important;
+  border-radius: 12px !important;
+  overflow: hidden;
+}
+.maplibregl-ctrl-group button {
+  width: 34px !important;
+  height: 34px !important;
+}
+[data-theme='dark'] .maplibregl-ctrl-group button .maplibregl-ctrl-icon {
+  filter: invert(1) brightness(0.9);
+}
+.maplibregl-ctrl-attrib {
+  background: transparent !important;
+  font-size: 10px;
+  opacity: 0.6;
+}
+[data-theme='dark'] .maplibregl-ctrl-attrib a {
+  color: #a9abb9;
+}
+.maplibregl-popup-content {
+  background: var(--t-superficie) !important;
+  color: var(--t-texto);
+  border: 1px solid var(--t-borde);
+  border-radius: 14px !important;
+  box-shadow: var(--shadow-flota) !important;
+  padding: 12px 14px !important;
+  font-family: var(--font-sans);
+}
+.maplibregl-popup-tip {
+  display: none;
+}
+
+@keyframes latido {
+  0%,
+  100% {
+    opacity: 1;
+    transform: scale(1);
+  }
+  50% {
+    opacity: 0.55;
+    transform: scale(0.92);
+  }
+}
+.latido {
+  animation: latido 1.6s ease-in-out infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.001ms !important;
+    transition-duration: 0.001ms !important;
+  }
+}

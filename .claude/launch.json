@@ -1,0 +1,11 @@
+{
+  "version": "0.0.1",
+  "configurations": [
+    {
+      "name": "tms",
+      "runtimeExecutable": "cmd.exe",
+      "runtimeArgs": ["/c", "C:\tms\scripts\dev.cmd"],
+      "port": 5190
+    }
+  ]
+}

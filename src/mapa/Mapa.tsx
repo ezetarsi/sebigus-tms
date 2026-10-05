@@ -1,0 +1,139 @@
+/**
+ * Mapa base (MapLibre GL + teselas vectoriales de OpenFreeMap, sin clave). Oscuro o claro según el
+ * tema. Los hijos agregan fuentes y capas con useFuente / useCapa: se vuelven a poner solas cuando
+ * cambia el estilo (cambio de tema).
+ *
+ *   <Mapa>
+ *     <MisCapas />   // usa useMapa(), useFuente('paradas', geojson), useCapa({...})
+ *   </Mapa>
+ */
+import type { Feature, FeatureCollection } from 'geojson'
+import maplibregl, { type LayerSpecification, type Map as MapaML, type SourceSpecification } from 'maplibre-gl'
+import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from 'react'
+import { cn } from '@/lib/cn'
+
+export const ESTILOS = {
+  dark: 'https://tiles.openfreemap.org/styles/dark',
+  light: 'https://tiles.openfreemap.org/styles/positron',
+} as const
+
+/** AMBA. */
+export const CENTRO_INICIAL: [number, number] = [-58.45, -34.63]
+
+type EstadoMapa = { mapa: MapaML | null; version: number }
+const Ctx = createContext<EstadoMapa>({ mapa: null, version: 0 })
+
+/** El mapa y la versión del estilo (cambia cuando hay que volver a poner capas). */
+export function useMapa(): EstadoMapa {
+  return useContext(Ctx)
+}
+
+function temaActual(): 'dark' | 'light' {
+  return document.documentElement.dataset.theme === 'light' ? 'light' : 'dark'
+}
+
+export function Mapa({
+  className,
+  children,
+  centro = CENTRO_INICIAL,
+  zoom = 10.6,
+  alCrear,
+}: {
+  className?: string
+  children?: ReactNode
+  centro?: [number, number]
+  zoom?: number
+  alCrear?: (m: MapaML) => void
+}) {
+  const div = useRef<HTMLDivElement>(null)
+  const [estado, setEstado] = useState<EstadoMapa>({ mapa: null, version: 0 })
+
+  useEffect(() => {
+    if (!div.current) return
+    const m = new maplibregl.Map({
+      container: div.current,
+      style: ESTILOS[temaActual()],
+      center: centro,
+      zoom,
+      attributionControl: { compact: true },
+      dragRotate: false,
+      pitchWithRotate: false,
+      fadeDuration: 150,
+    })
+    m.touchZoomRotate.disableRotation()
+    m.addControl(new maplibregl.NavigationControl({ showCompass: false }), 'bottom-right')
+    m.on('style.load', () => setEstado((e) => ({ mapa: m, version: e.version + 1 })))
+    alCrear?.(m)
+    const alCambiarTema = (ev: Event) => {
+      const t = (ev as CustomEvent<'dark' | 'light'>).detail
+      m.setStyle(ESTILOS[t])
+    }
+    window.addEventListener('tms:tema', alCambiarTema)
+    const ro = new ResizeObserver(() => m.resize())
+    ro.observe(div.current)
+    return () => {
+      window.removeEventListener('tms:tema', alCambiarTema)
+      ro.disconnect()
+      m.remove()
+      setEstado({ mapa: null, version: 0 })
+    }
+    // El mapa se crea una sola vez.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [])
+
+  return (
+    <Ctx.Provider value={estado}>
+      <div className={cn('relative h-full w-full', className)}>
+        {/* MapLibre le pone position: relative al contenedor: el tamaño va explícito, no con inset. */}
+        <div ref={div} className="h-full w-full" />
+        {estado.mapa && children}
+      </div>
+    </Ctx.Provider>
+  )
+}
+
+/** Una fuente GeoJSON que se mantiene al día con `datos`. */
+export function useFuente(id: string, datos: FeatureCollection | Feature, opciones: Partial<Extract<SourceSpecification, { type: 'geojson' }>> = {}) {
+  const { mapa, version } = useMapa()
+  useEffect(() => {
+    if (!mapa || !version) return
+    const f = mapa.getSource(id) as maplibregl.GeoJSONSource | undefined
+    if (f) f.setData(datos)
+    else mapa.addSource(id, { type: 'geojson', data: datos, ...opciones })
+    // opciones se toman sólo al crear la fuente.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [mapa, version, id, datos])
+}
+
+/** Una capa (se agrega una vez por estilo; si cambian paint/layout se actualizan). */
+export function useCapa(capa: LayerSpecification, antesDe?: string) {
+  const { mapa, version } = useMapa()
+  const clave = JSON.stringify(capa)
+  useEffect(() => {
+    if (!mapa || !version) return
+    if (!mapa.getLayer(capa.id)) {
+      mapa.addLayer(capa, antesDe && mapa.getLayer(antesDe) ? antesDe : undefined)
+      return
+    }
+    const c = capa as LayerSpecification & { paint?: Record<string, unknown>; layout?: Record<string, unknown>; filter?: unknown }
+    for (const [k, v] of Object.entries(c.paint ?? {})) mapa.setPaintProperty(capa.id, k, v)
+    for (const [k, v] of Object.entries(c.layout ?? {})) mapa.setLayoutProperty(capa.id, k, v)
+    if ('filter' in c) mapa.setFilter(capa.id, c.filter as maplibregl.FilterSpecification)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [mapa, version, clave])
+  useEffect(
+    () => () => {
+      if (mapa?.getLayer(capa.id)) mapa.removeLayer(capa.id)
+    },
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [mapa, capa.id],
+  )
+}
+
+/** Encuadra los puntos (con margen para los paneles). */
+export function encuadrar(m: MapaML, puntos: [number, number][], margen: maplibregl.PaddingOptions | number = 80) {
+  if (!puntos.length) return
+  const b = new maplibregl.LngLatBounds(puntos[0], puntos[0])
+  for (const p of puntos) b.extend(p)
+  m.fitBounds(b, { padding: margen, maxZoom: 15, duration: 600 })
+}
