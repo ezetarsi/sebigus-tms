@@ -38,6 +38,7 @@ class RastreoPlugin : Plugin() {
     private var receptor: BroadcastReceiver? = null
 
     override fun load() {
+        RastreoServicio.primerPlano = true
         val r = object : BroadcastReceiver() {
             override fun onReceive(c: Context, i: Intent) {
                 val p = JSObject()
@@ -52,6 +53,22 @@ class RastreoPlugin : Plugin() {
         }
         ContextCompat.registerReceiver(context, r, IntentFilter(RastreoServicio.ACCION_POSICION), ContextCompat.RECEIVER_NOT_EXPORTED)
         receptor = r
+    }
+
+    // La app adelante o atrás va en el latido (así En vivo sabe si el chofer la tiene abierta).
+    override fun handleOnResume() {
+        super.handleOnResume()
+        avisarPlano(true)
+    }
+
+    override fun handleOnPause() {
+        super.handleOnPause()
+        avisarPlano(false)
+    }
+
+    private fun avisarPlano(adelante: Boolean) {
+        RastreoServicio.primerPlano = adelante
+        if (RastreoServicio.corriendo) runCatching { context.startService(Intent(context, RastreoServicio::class.java).setAction(RastreoServicio.ACCION_LATIR)) }
     }
 
     override fun handleOnDestroy() {
@@ -93,7 +110,7 @@ class RastreoPlugin : Plugin() {
             call.reject("Faltan api, token o jornadaId")
             return
         }
-        val intervalo = (call.getInt("intervaloSeg") ?: 15).coerceIn(5, 120)
+        val intervalo = (call.getInt("intervaloSeg") ?: 4).coerceIn(3, 120)
         ConfigRastreo.guardar(context, ConfigRastreo.Datos(api, token, jornadaId, intervalo, activo = true))
         if (getPermissionState("ubicacion") == PermissionState.GRANTED) {
             try {

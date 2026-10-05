@@ -170,20 +170,52 @@ object LoteJson {
 /** Resultado de mandar un lote. */
 enum class Envio { OK, SIN_CONEXION, TOKEN_VENCIDO, RECHAZADO }
 
+/** El latido que espera POST /api/chofer/latido (cada ~60 s, aunque esté quieto). */
+data class Latido(
+    val ts: Long,
+    val bateria: Int?,
+    val cargando: Boolean?,
+    val red: String?,
+    val gps: Boolean?,
+    val primerPlano: Boolean?,
+    val version: String?,
+) {
+    fun json(): String {
+        val sb = StringBuilder("{\"ts\":").append(ts).append(",\"app\":\"android\"")
+        bateria?.let { sb.append(",\"bateria\":").append(it) }
+        cargando?.let { sb.append(",\"cargando\":").append(it) }
+        red?.let { sb.append(",\"red\":\"").append(it.filter { c -> c.isLetterOrDigit() }).append('\"') }
+        gps?.let { sb.append(",\"gps\":").append(it) }
+        primerPlano?.let { sb.append(",\"primerPlano\":").append(it) }
+        version?.let { sb.append(",\"version\":\"").append(it.filter { c -> c.isLetterOrDigit() || c == '.' || c == '-' }).append('\"') }
+        return sb.append('}').toString()
+    }
+}
+
+/**
+ * HTTP con la API. POST cortos que reusan la conexión (keep-alive): con un punto cada 3–5 s la
+ * demora la pone el intervalo, no el pedido, así que no hace falta una conexión persistente.
+ */
 object ApiRastreo {
-    fun mandar(api: String, token: String, ps: List<Posicion>): Envio {
-        var con: HttpURLConnection? = null
+    fun mandar(api: String, token: String, ps: List<Posicion>): Envio = post("$api/api/chofer/posiciones", token, LoteJson.armar(ps))
+
+    fun latir(api: String, token: String, l: Latido): Envio = post("$api/api/chofer/latido", token, l.json())
+
+    private fun post(url: String, token: String, cuerpo: String): Envio {
         return try {
-            con = (URL("$api/api/chofer/posiciones").openConnection() as HttpURLConnection).apply {
+            val con = (URL(url).openConnection() as HttpURLConnection).apply {
                 requestMethod = "POST"
-                connectTimeout = 15_000
-                readTimeout = 20_000
+                connectTimeout = 10_000
+                readTimeout = 15_000
                 doOutput = true
                 setRequestProperty("Content-Type", "application/json")
                 setRequestProperty("Authorization", "Chofer $token")
             }
-            con.outputStream.use { it.write(LoteJson.armar(ps).toByteArray(Charsets.UTF_8)) }
-            when (val code = con.responseCode) {
+            con.outputStream.use { it.write(cuerpo.toByteArray(Charsets.UTF_8)) }
+            val code = con.responseCode
+            // Leer y cerrar la respuesta deja la conexión lista para el próximo envío.
+            runCatching { (if (code < 400) con.inputStream else con.errorStream)?.use { it.readBytes() } }
+            when (code) {
                 in 200..299 -> Envio.OK
                 401 -> Envio.TOKEN_VENCIDO
                 408, 429 -> Envio.SIN_CONEXION
@@ -192,8 +224,6 @@ object ApiRastreo {
             }
         } catch (e: IOException) {
             Envio.SIN_CONEXION
-        } finally {
-            con?.disconnect()
         }
     }
 }

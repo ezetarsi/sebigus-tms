@@ -9,12 +9,16 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.location.Location
+import android.location.LocationManager
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.os.BatteryManager
 import android.os.Build
 import android.os.IBinder
 import android.os.Looper
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
+import androidx.core.location.LocationManagerCompat
 import com.google.android.gms.location.FusedLocationProviderClient
 import com.google.android.gms.location.LocationCallback
 import com.google.android.gms.location.LocationRequest
@@ -30,10 +34,18 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
- * GPS en segundo plano mientras dura la jornada: servicio en primer plano (con su aviso fijo, como
- * exige Android) que pide ubicaciones al FusedLocationProvider, las guarda en SQLite y las manda en
- * lotes a /api/chofer/posiciones con el token del dispositivo. Anda con la pantalla apagada y con el
- * WebView dormido; si Android lo mata, vuelve solo (START_STICKY) con la configuración guardada.
+ * GPS en segundo plano y en tiempo real mientras dura la jornada: servicio en primer plano (con su
+ * aviso fijo, como exige Android) que pide ubicaciones al FusedLocationProvider, las guarda en
+ * SQLite y las manda enseguida a /api/chofer/posiciones con el token del dispositivo.
+ *
+ *  - En movimiento, un punto cada `intervaloSeg` (4 s); quieto más de un minuto, cada 30 s (cuida la
+ *    batería); vuelve a 4 s apenas se mueve.
+ *  - Cada punto se manda al toque (juntando lo que haya pendiente); sin señal quedan en el teléfono y
+ *    salen cuando vuelve. Un barrido cada 5 s reintenta.
+ *  - Latido cada 60 s aunque esté quieto: batería, red, GPS prendido y app adelante o atrás.
+ *
+ * Anda con la pantalla apagada y con el WebView dormido; si Android lo mata, vuelve solo
+ * (START_STICKY) con la configuración guardada.
  */
 class RastreoServicio : Service() {
 
@@ -42,21 +54,31 @@ class RastreoServicio : Service() {
         const val AVISO = 4711
         const val ACCION_POSICION = "ar.com.sebigus.tms.POSICION"
         const val ACCION_ENVIAR = "ar.com.sebigus.tms.ENVIAR"
-        /** Cada cuánto se manda lo juntado (y antes, si se juntan muchas). */
-        private const val LOTE_SEG = 30L
-        private const val LOTE_MAX = 20
+        const val ACCION_LATIR = "ar.com.sebigus.tms.LATIR"
+        private const val QUIETO_SEG = 30L
+        private const val QUIETO_DESPUES_MS = 60_000L
+        private const val BARRIDO_SEG = 5L
+        private const val LATIDO_SEG = 60L
 
         @Volatile
         var corriendo = false
             private set
+
+        /** Lo pone el plugin cuando la app pasa adelante o atrás. */
+        @Volatile
+        var primerPlano = false
     }
 
     private lateinit var fused: FusedLocationProviderClient
     private lateinit var db: PosicionesDb
     private lateinit var ejecutor: ScheduledExecutorService
     private val enviando = AtomicBoolean(false)
-    private var nuevas = 0
     private var config: ConfigRastreo.Datos? = null
+
+    /** Modo de muestreo actual: rápido (en movimiento) o lento (quieto). */
+    private var lento = false
+    private var quietoDesde = 0L
+    private var ultimoGuardado: Location? = null
 
     private val callback = object : LocationCallback() {
         override fun onLocationResult(r: LocationResult) {
@@ -73,7 +95,8 @@ class RastreoServicio : Service() {
         db = PosicionesDb(this)
         fused = LocationServices.getFusedLocationProviderClient(this)
         ejecutor = Executors.newSingleThreadScheduledExecutor()
-        ejecutor.scheduleWithFixedDelay({ enviar() }, 10, LOTE_SEG, TimeUnit.SECONDS)
+        ejecutor.scheduleWithFixedDelay({ enviar() }, BARRIDO_SEG, BARRIDO_SEG, TimeUnit.SECONDS)
+        ejecutor.scheduleWithFixedDelay({ latir() }, 2, LATIDO_SEG, TimeUnit.SECONDS)
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -82,24 +105,33 @@ class RastreoServicio : Service() {
             stopSelf()
             return START_NOT_STICKY
         }
-        if (intent?.action == ACCION_ENVIAR) {
-            ejecutor.execute { enviar() }
-            return START_STICKY
+        when (intent?.action) {
+            ACCION_ENVIAR -> {
+                ejecutor.execute { enviar() }
+                return START_STICKY
+            }
+            ACCION_LATIR -> {
+                ejecutor.execute { latir() }
+                return START_STICKY
+            }
         }
         val cambio = config?.let { it.jornadaId != c.jornadaId || it.intervaloSeg != c.intervaloSeg } ?: true
         config = c
         if (cambio) {
             db.borrarOtrasJornadas(c.jornadaId)
-            pedirUbicaciones(c.intervaloSeg)
+            lento = false
+            pedirUbicaciones()
         }
         return START_STICKY
     }
 
-    private fun pedirUbicaciones(intervaloSeg: Int) {
-        val req = LocationRequest.Builder(Priority.PRIORITY_HIGH_ACCURACY, intervaloSeg * 1000L)
-            .setMinUpdateIntervalMillis(5_000L)
-            .setMinUpdateDistanceMeters(10f)
+    private fun pedirUbicaciones() {
+        val c = config ?: return
+        val intervalo = if (lento) QUIETO_SEG * 1000L else c.intervaloSeg * 1000L
+        val req = LocationRequest.Builder(Priority.PRIORITY_HIGH_ACCURACY, intervalo)
+            .setMinUpdateIntervalMillis(if (lento) 10_000L else 2_000L)
             .setWaitForAccurateLocation(false)
+            .setMaxUpdateDelayMillis(0)
             .build()
         try {
             fused.removeLocationUpdates(callback)
@@ -114,17 +146,39 @@ class RastreoServicio : Service() {
     private fun guardar(l: Location) {
         val c = config ?: return
         if (l.hasAccuracy() && l.accuracy > 200f) return
+        val ahora = System.currentTimeMillis()
+        val previo = ultimoGuardado
+        val movido = previo?.distanceTo(l) ?: Float.MAX_VALUE
+        val velocidad = if (l.hasSpeed()) l.speed else null
+
+        // ¿Quieto o en movimiento? Cambia el intervalo del GPS.
+        val quieto = (velocidad ?: 0f) < 1f && movido < 20f
+        if (quieto) {
+            if (quietoDesde == 0L) quietoDesde = ahora
+            if (!lento && ahora - quietoDesde > QUIETO_DESPUES_MS) {
+                lento = true
+                pedirUbicaciones()
+            }
+        } else {
+            quietoDesde = 0L
+            if (lento && ((velocidad ?: 0f) > 2f || movido > 30f)) {
+                lento = false
+                pedirUbicaciones()
+            }
+        }
+
         val p = Posicion(
             jornadaId = c.jornadaId,
-            ts = l.time.takeIf { it > 0 } ?: System.currentTimeMillis(),
+            ts = l.time.takeIf { it > 0 } ?: ahora,
             lat = l.latitude,
             lng = l.longitude,
             precision = if (l.hasAccuracy()) l.accuracy else null,
-            velocidad = if (l.hasSpeed()) l.speed else null,
+            velocidad = velocidad,
             rumbo = if (l.hasBearing()) l.bearing else null,
-            bateria = bateria(),
+            bateria = bateria().first,
         )
         db.insertar(p)
+        ultimoGuardado = l
         ConfigRastreo.anotarPosicion(this, p)
         // A la web (si está abierta) para dibujar "estoy acá".
         sendBroadcast(
@@ -132,29 +186,31 @@ class RastreoServicio : Service() {
                 .putExtra("ts", p.ts).putExtra("lat", p.lat).putExtra("lng", p.lng)
                 .putExtra("precision", p.precision ?: -1f).putExtra("velocidad", p.velocidad ?: -1f).putExtra("rumbo", p.rumbo ?: -1f),
         )
-        if (++nuevas >= LOTE_MAX) {
-            nuevas = 0
-            ejecutor.execute { enviar() }
-        }
+        // Tiempo real: se manda ya (con lo que hubiera pendiente).
+        runCatching { ejecutor.execute { enviar() } }
     }
 
-    /** Manda lo pendiente de a lotes de 200. Si no hay señal, queda para la próxima. */
+    /** Manda lo pendiente de a lotes de 200. Si no hay señal, queda para el próximo intento. */
     private fun enviar() {
         val c = config ?: ConfigRastreo.leer(this) ?: return
         if (!enviando.compareAndSet(false, true)) return
         try {
+            var falta = false
             while (true) {
                 val lote = db.leer(c.jornadaId, 200)
                 if (lote.isEmpty()) break
                 when (ApiRastreo.mandar(c.api, c.token, lote)) {
                     Envio.OK, Envio.RECHAZADO -> db.borrarHasta(c.jornadaId, lote.last().id)
-                    Envio.SIN_CONEXION -> break
-                    // El token venció (otro día / se volvió a ingresar): la web arranca de nuevo con el nuevo.
-                    Envio.TOKEN_VENCIDO -> break
+                    // Sin señal o el token venció (la web arranca de nuevo con el nuevo): queda guardado.
+                    Envio.SIN_CONEXION, Envio.TOKEN_VENCIDO -> {
+                        falta = true
+                        break
+                    }
                 }
                 ConfigRastreo.anotarEnvio(this, System.currentTimeMillis())
             }
-            actualizarAviso(db.contar(c.jornadaId))
+            if (falta) actualizarAviso(db.contar(c.jornadaId))
+            else if (System.currentTimeMillis() - ultimoAviso > 60_000) actualizarAviso(0)
         } catch (e: Exception) {
             // Nunca tirar el servicio por un envío.
         } finally {
@@ -162,8 +218,43 @@ class RastreoServicio : Service() {
         }
     }
 
-    private fun bateria(): Int? = try {
-        (getSystemService(Context.BATTERY_SERVICE) as BatteryManager).getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY).takeIf { it in 0..100 }
+    private fun latir() {
+        val c = config ?: ConfigRastreo.leer(this) ?: return
+        try {
+            val (nivel, cargando) = bateria()
+            ApiRastreo.latir(c.api, c.token, Latido(System.currentTimeMillis(), nivel, cargando, red(), gpsPrendido(), primerPlano, version()))
+        } catch (e: Exception) {
+        }
+    }
+
+    private fun bateria(): Pair<Int?, Boolean?> = try {
+        val bm = getSystemService(Context.BATTERY_SERVICE) as BatteryManager
+        bm.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY).takeIf { it in 0..100 } to bm.isCharging
+    } catch (e: Exception) {
+        null to null
+    }
+
+    private fun red(): String = try {
+        val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+        val cap = cm.getNetworkCapabilities(cm.activeNetwork)
+        when {
+            cap == null -> "ninguna"
+            cap.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) -> "wifi"
+            cap.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) -> "celular"
+            else -> "otra"
+        }
+    } catch (e: Exception) {
+        "desconocida"
+    }
+
+    private fun gpsPrendido(): Boolean = try {
+        LocationManagerCompat.isLocationEnabled(getSystemService(Context.LOCATION_SERVICE) as LocationManager)
+    } catch (e: Exception) {
+        true
+    }
+
+    private fun version(): String? = try {
+        packageManager.getPackageInfo(packageName, 0).versionName
     } catch (e: Exception) {
         null
     }
@@ -197,9 +288,13 @@ class RastreoServicio : Service() {
             .build()
     }
 
+    @Volatile
+    private var ultimoAviso = 0L
+
     private fun actualizarAviso(pendientes: Int) {
+        ultimoAviso = System.currentTimeMillis()
         val hora = SimpleDateFormat("HH:mm", Locale.ROOT).format(Date())
-        val texto = if (pendientes > 0) "Sin señal: $pendientes puntos guardados en el teléfono" else "Recorrido al día ($hora)"
+        val texto = if (pendientes > 0) "Sin señal: $pendientes puntos guardados en el teléfono" else "En vivo para logística ($hora)"
         (getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager).notify(AVISO, aviso(texto))
     }
 
