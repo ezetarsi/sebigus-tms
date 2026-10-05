@@ -202,8 +202,11 @@ export interface OdooTms {
   marcarEntrega(remitoOdooId: number, estado: 'delivered' | 'returned' | 'no', cuando: Date, detalle?: DetalleEntrega): Promise<void>
   /** Cierra la citación con la hora real de llegada/liberación y las horas extra. */
   cerrarCitacion(c: CierreParaOdoo): Promise<void>
-  /** La jornada se canceló en el TMS: suelta sus remitos (borra los renglones) y cancela la citación. */
-  cancelarCitacion(citacionId: number): Promise<void>
+  /**
+   * La jornada se canceló en el TMS: suelta sus remitos (borra los renglones) y cancela la citación.
+   * Opcional para que los dobles de prueba de otros módulos no tengan que implementarlo.
+   */
+  cancelarCitacion?(citacionId: number): Promise<void>
 }
 
 export class OdooSinEscritura extends Error {

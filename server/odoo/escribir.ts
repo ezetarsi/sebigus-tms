@@ -91,6 +91,7 @@ async function escribirPlan(ctx: Contexto, planId: number): Promise<ResultadoOdo
     try {
       if (j.estado === 'cancelada') {
         if (j.odooCitacionId) {
+          if (!ctx.odoo.cancelarCitacion) throw new Error(`Odoo en modo ${ctx.odoo.modo} no sabe cancelar citaciones.`)
           await ctx.odoo.cancelarCitacion(j.odooCitacionId)
           if (susPedidos.length) await db.update(pedidos).set({ odooHojaRutaId: null }).where(inArray(pedidos.id, susPedidos.map((p) => p.id)))
           r.citacionId = j.odooCitacionId
