@@ -1,0 +1,337 @@
+/**
+ * Historia de Odoo → jornadas para medir costos.
+ *
+ * Cada citación DESPACHADA de Odoo (tms.citation, state = completed) es una jornada `origen: 'odoo'`
+ * (estado `terminada`) en el plan de su fecha, con sus hojas de ruta y renglones copiados en
+ * odoo_hojas_ruta(_lineas): qué remitos y cuántos bultos llevó, a cuántos destinos y en qué vuelta.
+ *
+ * Idempotente: se puede correr después de cada sincronización. Lo que el TMS ya planificó (una
+ * jornada `tms` con esa citación) no se duplica: sólo se le completa lo que se pagó si falta.
+ *
+ * Los datos raros no se esconden: quedan como avisos en la jornada (`odoo.avisos`) y se muestran.
+ */
+import { and, eq, inArray, notInArray, sql } from 'drizzle-orm'
+import type { Db, Executor } from '../db/client'
+import { jornadas, odooHojasRuta, odooHojasRutaLineas, planes, vehiculos } from '../db/schema'
+import type { CitacionOdoo, HojaRutaOdoo, LecturaOdoo, LineaHojaRutaOdoo } from '../odoo/tipos'
+import { COLORES_JORNADA } from '../odoo/sincronizar'
+import type { Parametros } from '../parametros'
+import { redondearExtra } from '../../shared/optimizador/evaluar'
+import { hhmm, instanteBA } from '../../shared/tiempo'
+import type { Area, AvisoDato, DatosCitacionOdoo } from '../../shared/costos'
+import { extraDeCitacion, LLEGADA_POR_DEFECTO_ODOO } from './modelo'
+
+export type ResumenHistoria = {
+  citaciones: number
+  nuevas: number
+  actualizadas: number
+  /** Citaciones que ya son jornadas del TMS (sólo se completó lo pagado). */
+  delTms: number
+  /** Jornadas de Odoo que se borraron porque la citación dejó de estar despachada. */
+  quitadas: number
+  hojas: number
+  lineas: number
+  conDudas: number
+  ms: number
+}
+
+const AREAS_VALIDAS: Area[] = ['pg', 'gc', 'millan', 'other']
+const pesos = (n: number) => `$ ${Math.round(n).toLocaleString('es-AR')}`
+const horas = (min: number) => `${(Math.round((min / 60) * 100) / 100).toLocaleString('es-AR')} h`
+
+export type ContextoCitacion = {
+  pagasMin: number
+  redondeo: Parametros['redondeoExtra']
+  pctHoraExtra: number
+  esRetiro: boolean
+  /** Otras citaciones del mismo vehículo el mismo día (nombres). */
+  mismoDia: string[]
+  hojas: number
+  /** Bultos que llevó para entregar (pickeados, sin retiros ni cancelados). */
+  bultos: number
+  lineas: number
+}
+
+/** Lo que dice Odoo de la citación + los avisos de lo raro que tiene. Pura: se testea sola. */
+export function analizarCitacion(c: CitacionOdoo, x: ContextoCitacion): DatosCitacionOdoo {
+  const area = (AREAS_VALIDAS as string[]).includes(c.area ?? '') ? (c.area as Area) : 'other'
+  const llegadaPorDefecto = c.hour_arrival === LLEGADA_POR_DEFECTO_ODOO && !(c.extra_hours && c.extra_hours > 0) && !(c.amount_extra_hours && c.amount_extra_hours > 0)
+  const datos: DatosCitacionOdoo = {
+    nombre: c.name,
+    estado: c.state,
+    area,
+    servicioOdooId: c.service_id,
+    empresaOdooId: c.empresa_id,
+    horaCitacion: c.hour_citation,
+    horaLlegada: c.hour_arrival,
+    horasExtra: c.extra_hours,
+    importeServicio: c.amount_service,
+    importeExtra: c.amount_extra_hours,
+    importePeajes: c.tolls_amount,
+    importeTotal: c.amount_total,
+    peajesCantidad: c.tolls_quantity,
+    observaciones: c.observations,
+    llegadaPorDefecto,
+    avisos: [],
+  }
+  const avisos: AvisoDato[] = []
+  const ex = extraDeCitacion(datos, x.pagasMin)
+  const extraPagaMin = redondearExtra(ex.extraMin, x.redondeo)
+  const costoHoraExtra = ((c.amount_service ?? 0) * x.pctHoraExtra) / 100
+  const regla = (extraPagaMin / 60) * costoHoraExtra
+
+  if (ex.absurda) {
+    avisos.push({
+      nivel: 'dudoso',
+      codigo: 'extra_imposible',
+      texto: `Odoo dice ${horas((c.extra_hours ?? 0) * 60)} de extra, pero llegó a las ${hhmm(ex.finMin ?? 0)} (${horas(ex.extraLlegadaMin ?? 0)}). Se toma la de la hora de llegada.`,
+    })
+  } else if (c.extra_hours != null && c.extra_hours > 0 && ex.extraLlegadaMin != null && Math.abs(c.extra_hours * 60 - ex.extraLlegadaMin) > 30) {
+    avisos.push({
+      nivel: 'info',
+      codigo: 'extra_no_coincide',
+      texto: `La extra cargada (${horas(c.extra_hours * 60)}) no coincide con la hora de llegada (${horas(ex.extraLlegadaMin)}).`,
+    })
+  }
+  if (c.hour_arrival != null && c.hour_citation != null && c.hour_arrival <= c.hour_citation) {
+    avisos.push({ nivel: 'dudoso', codigo: 'llegada_antes', texto: `La hora de llegada (${hhmm((c.hour_arrival ?? 0) * 60)}) es anterior a la citación.` })
+  }
+  if (llegadaPorDefecto && !x.esRetiro) {
+    avisos.push({ nivel: 'info', codigo: 'llegada_por_defecto', texto: 'Llegada a las 14:00: es la que Odoo pone por defecto, puede que no se haya cargado la real.' })
+  }
+  if (c.amount_service == null && !x.esRetiro) {
+    avisos.push({ nivel: 'dudoso', codigo: 'sin_servicio', texto: 'Odoo no tiene el importe del servicio: el costo de esta jornada está incompleto.' })
+  }
+  if (extraPagaMin > 0 && c.amount_extra_hours == null) {
+    avisos.push({
+      nivel: 'estimado',
+      codigo: 'extra_estimada',
+      texto: `Odoo no tiene el importe de la extra: se estima con la regla (${horas(extraPagaMin)} × ${x.pctHoraExtra} % del servicio = ${pesos(regla)}).`,
+    })
+  } else if (c.amount_extra_hours != null && c.amount_extra_hours > 0) {
+    if (extraPagaMin === 0 && ex.extraMin > 0) {
+      const tol = x.redondeo.tipo === 'exacto' ? 0 : x.redondeo.toleranciaMin
+      avisos.push({
+        nivel: 'info',
+        codigo: 'extra_tolerancia',
+        texto: `Se pagó extra (${pesos(c.amount_extra_hours)}) por ${Math.round(ex.extraMin)} min: con la tolerancia configurada (${tol} min) no se pagaría. ¿Está bien la tolerancia?`,
+      })
+    } else if (extraPagaMin === 0) {
+      avisos.push({ nivel: 'dudoso', codigo: 'extra_sin_horas', texto: `Se pagó extra (${pesos(c.amount_extra_hours)}) pero no figuran horas extra ni una llegada después de las ${hhmm((c.hour_citation ?? 7) * 60 + x.pagasMin)}.` })
+    } else if (Math.abs(c.amount_extra_hours - regla) > 2) {
+      const dif = Math.abs(c.amount_extra_hours - regla) / Math.max(1, regla)
+      avisos.push({
+        nivel: dif > 0.05 ? 'dudoso' : 'info',
+        codigo: 'extra_importe_distinto',
+        texto: `El importe de la extra (${pesos(c.amount_extra_hours)}) no da con la regla (${horas(extraPagaMin)} × ${x.pctHoraExtra} % = ${pesos(regla)}).`,
+      })
+    }
+  }
+  if (x.mismoDia.length) {
+    avisos.push({ nivel: 'dudoso', codigo: 'doble_citacion', texto: `El mismo vehículo tiene otra citación ese día (${x.mismoDia.join(', ')}): se pagan las dos.` })
+  }
+  if (!x.hojas) avisos.push({ nivel: 'info', codigo: 'sin_hoja', texto: 'La citación no tiene hoja de ruta: no sabemos qué llevó.' })
+  else if (x.bultos <= 0 && !x.esRetiro) avisos.push({ nivel: 'info', codigo: 'sin_bultos', texto: 'No llevó bultos para entregar (sólo retiros o muestras).' })
+  datos.avisos = avisos
+  return datos
+}
+
+const vuelta = (v: string | null | undefined) => Math.max(1, Number.parseInt(v ?? '1', 10) || 1)
+
+export async function importarHistoriaOdoo(db: Db, l: LecturaOdoo, p: Parametros): Promise<ResumenHistoria> {
+  const t0 = Date.now()
+  const resumen: ResumenHistoria = { citaciones: 0, nuevas: 0, actualizadas: 0, delTms: 0, quitadas: 0, hojas: 0, lineas: 0, conDudas: 0, ms: 0 }
+  const despachadas = l.citaciones.filter((c) => c.state === 'completed' && c.transport_id && c.date)
+  const noDespachadas = l.citaciones.filter((c) => c.state !== 'completed').map((c) => c.id)
+  const hojas = (l.hojasRuta ?? []).filter((h) => h.citation_id)
+  const lineas = l.lineasHojaRuta ?? []
+
+  await db.transaction(async (tx) => {
+    // Las que dejaron de estar despachadas (canceladas o vueltas a borrador) ya no cuentan.
+    if (noDespachadas.length) {
+      const q = await tx
+        .delete(jornadas)
+        .where(and(eq(jornadas.origen, 'odoo'), inArray(jornadas.odooCitacionId, noDespachadas)))
+        .returning({ id: jornadas.id })
+      resumen.quitadas = q.length
+    }
+    if (!despachadas.length) return
+
+    // ── Vehículos (la sincronización ya los trajo; si falta alguno, uno mínimo).
+    const idsVehiculo = [...new Set(despachadas.map((c) => c.transport_id!))]
+    const nombreVehiculo = new Map(l.vehiculos.map((v) => [v.id, v.name]))
+    await tx
+      .insert(vehiculos)
+      .values(idsVehiculo.map((id) => ({ odooId: id, nombre: nombreVehiculo.get(id)?.trim() || `Vehículo ${id} de Odoo` })))
+      .onConflictDoNothing({ target: vehiculos.odooId })
+    const filasVehiculo = await tx.select().from(vehiculos).where(inArray(vehiculos.odooId, idsVehiculo))
+    const vehiculo = new Map(filasVehiculo.map((v) => [v.odooId!, v]))
+
+    // ── Un plan por fecha (cerrado: es historia).
+    const fechas = [...new Set(despachadas.map((c) => c.date.slice(0, 10)))]
+    await tx
+      .insert(planes)
+      .values(fechas.map((fecha) => ({ fecha, estado: 'cerrado' as const })))
+      .onConflictDoNothing({ target: planes.fecha })
+    const filasPlan = await tx.select({ id: planes.id, fecha: planes.fecha }).from(planes).where(inArray(planes.fecha, fechas))
+    const planDe = new Map(filasPlan.map((f) => [f.fecha, f.id]))
+
+    const existentes = await tx
+      .select({ id: jornadas.id, origen: jornadas.origen, odooCitacionId: jornadas.odooCitacionId, costoRealServicio: jornadas.costoRealServicio, costoRealExtra: jornadas.costoRealExtra, peajes: jornadas.peajes })
+      .from(jornadas)
+      .where(inArray(jornadas.odooCitacionId, despachadas.map((c) => c.id)))
+    const yaEsta = new Map(existentes.map((j) => [j.odooCitacionId!, j]))
+
+    const hojasDe = new Map<number, HojaRutaOdoo[]>()
+    for (const h of hojas) hojasDe.set(h.citation_id!, [...(hojasDe.get(h.citation_id!) ?? []), h])
+    const lineasDe = new Map<number, LineaHojaRutaOdoo[]>()
+    for (const li of lineas) lineasDe.set(li.roadmap_id, [...(lineasDe.get(li.roadmap_id) ?? []), li])
+    const mismoDia = new Map<string, CitacionOdoo[]>()
+    for (const c of despachadas) {
+      const k = `${c.date.slice(0, 10)}|${c.transport_id}`
+      mismoDia.set(k, [...(mismoDia.get(k) ?? []), c])
+    }
+
+    for (const c of despachadas) {
+      resumen.citaciones++
+      const v = vehiculo.get(c.transport_id!)!
+      const fecha = c.date.slice(0, 10)
+      const hs = hojasDe.get(c.id) ?? []
+      const ls = hs.flatMap((h) => lineasDe.get(h.id) ?? []).filter((x) => !x.is_canceled)
+      const entregas = ls.filter((x) => x.type_roadmap !== 'pickup')
+      const pct = v.pctHoraExtra ?? p.pctHoraExtra
+      const datos = analizarCitacion(c, {
+        pagasMin: p.pagasMin,
+        redondeo: p.redondeoExtra,
+        pctHoraExtra: pct,
+        esRetiro: v.esRetiro,
+        mismoDia: (mismoDia.get(`${fecha}|${c.transport_id}`) ?? []).filter((o) => o.id !== c.id).map((o) => o.name),
+        hojas: hs.length,
+        bultos: entregas.reduce((s, x) => s + (x.bulk_picking ?? 0), 0),
+        lineas: ls.length,
+      })
+      if (datos.avisos.some((a) => a.nivel === 'dudoso')) resumen.conDudas++
+
+      const previa = yaEsta.get(c.id)
+      let jornadaId: number
+      if (previa && previa.origen === 'tms') {
+        // Ya la planificó el TMS: sólo se completa lo que se pagó (sin pisar lo que cargó el analista).
+        await tx
+          .update(jornadas)
+          .set({
+            costoRealServicio: previa.costoRealServicio ?? c.amount_service,
+            costoRealExtra: previa.costoRealExtra ?? c.amount_extra_hours,
+            peajes: previa.peajes || (c.tolls_amount ?? 0),
+            odoo: datos,
+          })
+          .where(eq(jornadas.id, previa.id))
+        jornadaId = previa.id
+        resumen.delTms++
+      } else {
+        const servicio = c.amount_service ?? 0
+        const inicioMin = Math.round((c.hour_citation ?? p.inicioMin / 60) * 60)
+        const valores = {
+          planId: planDe.get(fecha)!,
+          vehiculoId: v.id,
+          odooCitacionId: c.id,
+          color: v.color ?? COLORES_JORNADA[v.id % COLORES_JORNADA.length],
+          inicioMin,
+          pagasMin: p.pagasMin,
+          finModo: 'deposito' as const,
+          capacidadBultos: v.capacidadBultos,
+          capacidadKg: v.capacidadKg,
+          costoServicio: servicio,
+          costoHoraExtra: (servicio * pct) / 100,
+          redondeo: p.redondeoExtra,
+          costoRegresoOperario: p.costoRegresoOperario,
+          habilidades: v.habilidades,
+          estado: 'terminada' as const,
+          inicioReal: instanteBA(fecha, inicioMin),
+          finReal: datos.llegadaPorDefecto || c.hour_arrival == null ? null : instanteBA(fecha, Math.round(c.hour_arrival * 60)),
+          costoRealServicio: c.amount_service,
+          costoRealExtra: c.amount_extra_hours,
+          peajes: c.tolls_amount ?? 0,
+          notas: c.observations,
+          origen: 'odoo' as const,
+        }
+        if (previa) {
+          // Se conserva el regreso ya estimado (lo recalcula estimarRegresos si cambió algo).
+          await tx
+            .update(jornadas)
+            .set({
+              ...valores,
+              odoo: sql`${JSON.stringify(datos)}::jsonb || case when ${jornadas.odoo} ? 'regreso' then jsonb_build_object('regreso', ${jornadas.odoo} -> 'regreso') else '{}'::jsonb end`,
+            })
+            .where(eq(jornadas.id, previa.id))
+          jornadaId = previa.id
+          resumen.actualizadas++
+        } else {
+          const [nueva] = await tx.insert(jornadas).values({ ...valores, odoo: datos }).returning({ id: jornadas.id })
+          jornadaId = nueva.id
+          resumen.nuevas++
+        }
+      }
+
+      // ── Hojas de ruta y renglones.
+      for (const h of hs) {
+        const valoresHoja = {
+          jornadaId,
+          odooCitacionId: c.id,
+          nombre: h.name,
+          fecha: h.date?.slice(0, 10) ?? fecha,
+          area: h.area,
+          estado: h.state,
+          ayudantes: h.assistants ?? 0,
+          observaciones: h.observations,
+        }
+        const [hoja] = await tx
+          .insert(odooHojasRuta)
+          .values({ odooId: h.id, ...valoresHoja })
+          .onConflictDoUpdate({ target: odooHojasRuta.odooId, set: valoresHoja })
+          .returning({ id: odooHojasRuta.id })
+        resumen.hojas++
+        const suyas = lineasDe.get(h.id) ?? []
+        await borrarLineasQueYaNoEstan(tx, hoja.id, suyas.map((x) => x.id))
+        if (!suyas.length) continue
+        const filas = suyas.map((x) => ({
+          odooId: x.id,
+          hojaRutaId: hoja.id,
+          vuelta: vuelta(x.in_ruta),
+          remitoOdooId: x.tms_stock_picking_id,
+          partnerOdooId: x.partner_id,
+          direccion: x.direction?.replace(/\s+/g, ' ').trim() || null,
+          tipo: x.type_roadmap ?? 'delivery',
+          bultosDemandados: x.bulk_defendant ?? 0,
+          bultosPickeados: x.bulk_picking ?? 0,
+          cancelada: Boolean(x.is_canceled),
+        }))
+        await tx
+          .insert(odooHojasRutaLineas)
+          .values(filas)
+          .onConflictDoUpdate({
+            target: odooHojasRutaLineas.odooId,
+            set: {
+              hojaRutaId: sql`excluded.hoja_ruta_id`,
+              vuelta: sql`excluded.vuelta`,
+              remitoOdooId: sql`excluded.remito_odoo_id`,
+              partnerOdooId: sql`excluded.partner_odoo_id`,
+              direccion: sql`excluded.direccion`,
+              tipo: sql`excluded.tipo`,
+              bultosDemandados: sql`excluded.bultos_demandados`,
+              bultosPickeados: sql`excluded.bultos_pickeados`,
+              cancelada: sql`excluded.cancelada`,
+            },
+          })
+        resumen.lineas += filas.length
+      }
+    }
+  })
+  resumen.ms = Date.now() - t0
+  return resumen
+}
+
+async function borrarLineasQueYaNoEstan(tx: Executor, hojaId: number, vigentes: number[]) {
+  await tx
+    .delete(odooHojasRutaLineas)
+    .where(vigentes.length ? and(eq(odooHojasRutaLineas.hojaRutaId, hojaId), notInArray(odooHojasRutaLineas.odooId, vigentes)) : eq(odooHojasRutaLineas.hojaRutaId, hojaId))
+}

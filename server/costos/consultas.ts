@@ -1,0 +1,174 @@
+/**
+ * De la base a las filas de costos: junta cada jornada con su vehículo, su transportista, lo que
+ * llevó (renglones de las hojas de ruta de Odoo, o paradas y remitos del TMS) y sus gastos.
+ */
+import { and, between, eq, inArray, or, sql } from 'drizzle-orm'
+import type { Executor } from '../db/client'
+import { gastos, jornadas, odooHojasRuta, odooHojasRutaLineas, paradas, pedidos, planes, transportistas, vehiculos } from '../db/schema'
+import { normalizarClave } from '../geo/geocodificador'
+import { instanteBA } from '../../shared/tiempo'
+import type { Area, FilaCosto } from '../../shared/costos'
+import { filaCosto, type EntradaFila } from './modelo'
+
+export type FiltroCostos = {
+  desde: string
+  hasta: string
+  /** Vacío = todas. */
+  areas?: Area[]
+  /** Incluir los retiros (Cabify, remis, expresos que retiran): no son repartos nuestros. */
+  retiros?: boolean
+  vehiculoId?: number
+  transportistaId?: number
+  jornadaId?: number
+}
+
+/** Misma dirección escrita distinto ("GASPAR M. DE JOVELLANOS" / "GASPAR M DE JOVELLANOS") = un destino. */
+export function claveDireccion(d: string | null | undefined): string {
+  return normalizarClave(d ?? '')
+    .replace(/[.,-]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim()
+}
+
+type Volumen = EntradaFila['volumen']
+const volumenVacio = (): Volumen => ({ bultos: 0, bultosDemandados: 0, paradas: 0, remitos: 0, vueltas: 0, importe: null, remitosConImporte: 0 })
+
+export async function filasDeCostos(db: Executor, f: FiltroCostos): Promise<FilaCosto[]> {
+  const condiciones = [
+    between(planes.fecha, f.desde, f.hasta),
+    or(and(eq(jornadas.origen, 'odoo'), eq(jornadas.estado, 'terminada')), and(eq(jornadas.origen, 'tms'), inArray(jornadas.estado, ['confirmada', 'en_curso', 'terminada']))),
+  ]
+  if (f.vehiculoId) condiciones.push(eq(jornadas.vehiculoId, f.vehiculoId))
+  if (f.transportistaId) condiciones.push(eq(vehiculos.transportistaId, f.transportistaId))
+  if (f.jornadaId) condiciones.push(eq(jornadas.id, f.jornadaId))
+  if (!f.retiros && !f.jornadaId) condiciones.push(eq(vehiculos.esRetiro, false))
+
+  const filas = await db
+    .select({ j: jornadas, fecha: planes.fecha, v: vehiculos, t: { id: transportistas.id, nombre: transportistas.nombre } })
+    .from(jornadas)
+    .innerJoin(planes, eq(planes.id, jornadas.planId))
+    .innerJoin(vehiculos, eq(vehiculos.id, jornadas.vehiculoId))
+    .leftJoin(transportistas, eq(transportistas.id, vehiculos.transportistaId))
+    .where(and(...condiciones))
+  const conArea = filas.filter((x) => !f.areas?.length || f.areas.includes(x.j.odoo?.area ?? 'pg'))
+  if (!conArea.length) return []
+
+  const ids = conArea.map((x) => x.j.id)
+
+  // A quién se le paga: en las citaciones de Odoo es la empresa de la citación (puede no ser la del vehículo).
+  const empresas = [...new Set(conArea.map((x) => x.j.odoo?.empresaOdooId).filter((x): x is number => x != null))]
+  const empresa = new Map(
+    (empresas.length ? await db.select({ id: transportistas.id, odooId: transportistas.odooId, nombre: transportistas.nombre }).from(transportistas).where(inArray(transportistas.odooId, empresas)) : []).map((t) => [
+      t.odooId!,
+      { id: t.id, nombre: t.nombre },
+    ]),
+  )
+  const volumen = new Map<number, Volumen>(ids.map((id) => [id, volumenVacio()]))
+
+  // ── Jornadas de Odoo: lo que dicen los renglones de sus hojas de ruta.
+  const idsOdoo = conArea.filter((x) => x.j.origen === 'odoo').map((x) => x.j.id)
+  if (idsOdoo.length) {
+    const lineas = await db
+      .select({ jornadaId: odooHojasRuta.jornadaId, l: odooHojasRutaLineas, importe: pedidos.importe })
+      .from(odooHojasRutaLineas)
+      .innerJoin(odooHojasRuta, eq(odooHojasRuta.id, odooHojasRutaLineas.hojaRutaId))
+      .leftJoin(pedidos, eq(pedidos.odooId, odooHojasRutaLineas.remitoOdooId))
+      .where(and(inArray(odooHojasRuta.jornadaId, idsOdoo), eq(odooHojasRutaLineas.cancelada, false)))
+    const destinos = new Map<number, Set<string>>()
+    const vueltas = new Map<number, Set<number>>()
+    for (const { jornadaId, l, importe } of lineas) {
+      const v = volumen.get(jornadaId!)!
+      ;(destinos.get(jornadaId!) ?? destinos.set(jornadaId!, new Set()).get(jornadaId!)!).add(`${l.vuelta}|${claveDireccion(l.direccion) || `p${l.partnerOdooId}`}`)
+      ;(vueltas.get(jornadaId!) ?? vueltas.set(jornadaId!, new Set()).get(jornadaId!)!).add(l.vuelta)
+      if (l.tipo === 'pickup') continue
+      v.bultos += l.bultosPickeados
+      v.bultosDemandados += l.bultosDemandados
+      v.remitos++
+      if (importe != null && importe > 0) {
+        v.importe = (v.importe ?? 0) + importe
+        v.remitosConImporte++
+      }
+    }
+    for (const [id, s] of destinos) volumen.get(id)!.paradas = s.size
+    for (const [id, s] of vueltas) volumen.get(id)!.vueltas = s.size
+  }
+
+  // ── Jornadas del TMS: sus paradas y los remitos de cada una.
+  const idsTms = conArea.filter((x) => x.j.origen === 'tms').map((x) => x.j.id)
+  if (idsTms.length) {
+    const ps = await db
+      .select({
+        jornadaId: paradas.jornadaId,
+        paradas: sql<number>`count(distinct ${paradas.id})::int`,
+        vueltas: sql<number>`count(distinct ${paradas.vuelta})::int`,
+        remitos: sql<number>`count(${pedidos.id})::int`,
+        bultos: sql<number>`coalesce(sum(${pedidos.bultos}), 0)::float8`,
+        importe: sql<number | null>`sum(${pedidos.importe})::float8`,
+        conImporte: sql<number>`count(${pedidos.importe}) filter (where ${pedidos.importe} > 0)::int`,
+      })
+      .from(paradas)
+      .leftJoin(pedidos, eq(pedidos.paradaId, paradas.id))
+      .where(inArray(paradas.jornadaId, idsTms))
+      .groupBy(paradas.jornadaId)
+    for (const p of ps) {
+      volumen.set(p.jornadaId, {
+        bultos: Number(p.bultos),
+        bultosDemandados: Number(p.bultos),
+        paradas: p.paradas,
+        remitos: p.remitos,
+        vueltas: p.vueltas,
+        importe: p.importe != null && Number(p.importe) > 0 ? Number(p.importe) : null,
+        remitosConImporte: p.conImporte,
+      })
+    }
+  }
+
+  // ── Gastos cargados (por el analista o el chofer).
+  const gs = await db
+    .select({ jornadaId: gastos.jornadaId, tipo: gastos.tipo, importe: sql<number>`sum(${gastos.importe})::float8`, n: sql<number>`count(*)::int` })
+    .from(gastos)
+    .where(inArray(gastos.jornadaId, ids))
+    .groupBy(gastos.jornadaId, gastos.tipo)
+  const gastosDe = new Map<number, EntradaFila['gastos']>()
+  for (const g of gs) {
+    const x = gastosDe.get(g.jornadaId) ?? { peaje: 0, uber: 0, combustible: 0, otros: 0, cantidad: 0 }
+    const imp = Number(g.importe)
+    if (g.tipo === 'peaje') x.peaje += imp
+    else if (g.tipo === 'uber') x.uber += imp
+    else if (g.tipo === 'combustible') x.combustible += imp
+    else x.otros += imp
+    x.cantidad += g.n
+    gastosDe.set(g.jornadaId, x)
+  }
+
+  return conArea
+    .map(({ j, fecha, v, t }) =>
+      filaCosto({
+        id: j.id,
+        fecha,
+        origen: j.origen,
+        estado: j.estado,
+        citacion: j.odoo?.nombre ?? null,
+        area: j.odoo?.area ?? 'pg',
+        vehiculo: { id: v.id, nombre: v.nombre, patente: v.patente, esRetiro: v.esRetiro },
+        transportista: (j.odoo?.empresaOdooId != null ? empresa.get(j.odoo.empresaOdooId) : undefined) ?? (t?.id != null ? { id: t.id, nombre: t.nombre } : null),
+        color: j.color,
+        inicioMin: j.inicioMin,
+        pagasMin: j.pagasMin,
+        finModo: j.finModo,
+        costoServicio: j.costoServicio,
+        costoHoraExtra: j.costoHoraExtra,
+        redondeo: j.redondeo,
+        costoRegresoOperario: j.costoRegresoOperario,
+        costoRealServicio: j.costoRealServicio,
+        costoRealExtra: j.costoRealExtra,
+        peajes: j.peajes,
+        finRealMin: j.origen === 'tms' && j.finReal ? Math.round((j.finReal.getTime() - instanteBA(fecha, 0).getTime()) / 60_000) : null,
+        plan: j.plan,
+        odoo: j.odoo,
+        volumen: volumen.get(j.id) ?? volumenVacio(),
+        gastos: gastosDe.get(j.id) ?? { peaje: 0, uber: 0, combustible: 0, otros: 0, cantidad: 0 },
+      }),
+    )
+    .sort((a, b) => a.fecha.localeCompare(b.fecha) || a.inicioMin - b.inicioMin || a.vehiculo.localeCompare(b.vehiculo))
+}

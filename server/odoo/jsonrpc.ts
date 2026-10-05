@@ -11,8 +11,10 @@ import {
   OdooSinEscritura,
   type CitacionOdoo,
   type ContactoOdoo,
+  type HojaRutaOdoo,
   type JornadaParaOdoo,
   type LecturaOdoo,
+  type LineaHojaRutaOdoo,
   type OdooTms,
   type RemitoOdoo,
   type ResultadoEscritura,
@@ -182,7 +184,45 @@ export class OdooJsonRpc implements OdooTms {
       state: txt(c.state),
       observations: txt(c.observations),
     }))
-    return { momento: new Date().toISOString(), remitos, contactos, transportistas, vehiculos, servicios, citaciones }
+    const { hojasRuta, lineasHojaRuta } = await this.leerHojasRuta(citaciones.map((c) => c.id))
+    return { momento: new Date().toISOString(), remitos, contactos, transportistas, vehiculos, servicios, citaciones, hojasRuta, lineasHojaRuta }
+  }
+
+  /** Las hojas de ruta de esas citaciones y sus renglones (para costos: qué llevó cada camión). */
+  private async leerHojasRuta(citacionIds: number[]): Promise<{ hojasRuta: HojaRutaOdoo[]; lineasHojaRuta: LineaHojaRutaOdoo[] }> {
+    if (!citacionIds.length) return { hojasRuta: [], lineasHojaRuta: [] }
+    const hojasCrudas = await this.leerTodo('tms.roadmap', [['citation_id', 'in', citacionIds]], [
+      'name', 'date', 'transport_id', 'citation_id', 'area', 'state', 'in_ruta', 'assistants', 'observations',
+    ])
+    const hojasRuta: HojaRutaOdoo[] = hojasCrudas.map((h) => ({
+      id: h.id as number,
+      name: h.name as string,
+      date: txt(h.date),
+      transport_id: m2o(h.transport_id),
+      citation_id: m2o(h.citation_id),
+      area: txt(h.area),
+      state: txt(h.state),
+      in_ruta: txt(h.in_ruta),
+      assistants: (h.assistants as number) ?? null,
+      observations: txt(h.observations),
+    }))
+    if (!hojasRuta.length) return { hojasRuta, lineasHojaRuta: [] }
+    const lineasCrudas = await this.leerTodo('tms.roadmap.line', [['roadmap_id', 'in', hojasRuta.map((h) => h.id)]], [
+      'roadmap_id', 'tms_stock_picking_id', 'partner_id', 'in_ruta', 'direction', 'type_roadmap', 'bulk_defendant', 'bulk_picking', 'is_canceled',
+    ])
+    const lineasHojaRuta: LineaHojaRutaOdoo[] = lineasCrudas.map((l) => ({
+      id: l.id as number,
+      roadmap_id: m2o(l.roadmap_id)!,
+      tms_stock_picking_id: m2o(l.tms_stock_picking_id),
+      partner_id: m2o(l.partner_id),
+      in_ruta: txt(l.in_ruta),
+      direction: txt(l.direction),
+      type_roadmap: txt(l.type_roadmap),
+      bulk_defendant: (l.bulk_defendant as number) ?? null,
+      bulk_picking: (l.bulk_picking as number) ?? null,
+      is_canceled: Boolean(l.is_canceled),
+    }))
+    return { hojasRuta, lineasHojaRuta }
   }
 
   async escribirJornada(_j: JornadaParaOdoo): Promise<ResultadoEscritura> {

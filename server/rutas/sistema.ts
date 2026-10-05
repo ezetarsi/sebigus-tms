@@ -10,6 +10,7 @@ import { depositos, sincronizaciones } from '../db/schema'
 import { guardarParametros, leerParametros } from '../parametros'
 import { sincronizarOdoo } from '../odoo/sincronizar'
 import { ubicarPendientes } from '../geo/ubicar'
+import { importarHistoria } from '../costos'
 import { APP_VERSION } from '../version'
 
 const franja = z.object({ desde: z.number().min(0).max(1440), hasta: z.number().min(0).max(1440), factor: z.number().min(0.5).max(4) })
@@ -47,6 +48,7 @@ export function sincronizarYUbicar(ctx: Contexto, origen: string) {
     .then((r) => {
       ctx.bus.publicar({ canal: 'pedidos', tipo: 'sincronizado', datos: r })
       void ubicarPendientes(ctx).catch((err) => ctx.log.error('Ubicando destinos', err))
+      void importarHistoria(ctx).catch((err) => ctx.log.error('Costos: importando la historia de Odoo', err))
       return r
     })
     .finally(() => {

@@ -45,11 +45,15 @@ export function estadoDesdeOdoo(r: RemitoOdoo): EstadoPedido {
   return 'pendiente'
 }
 
+/** La última lectura de cada Odoo: la usan los que procesan después de sincronizar (la historia de costos). */
+export const ultimaLectura = new WeakMap<OdooTms, LecturaOdoo>()
+
 export async function sincronizarOdoo(db: Db, odoo: OdooTms, log: Logger, origen = 'manual'): Promise<ResumenSync> {
   const t0 = Date.now()
   const [reg] = await db.insert(sincronizaciones).values({ origen }).returning({ id: sincronizaciones.id })
   try {
     const lectura = await odoo.leer()
+    ultimaLectura.set(odoo, lectura)
     const resumen = await aplicarLectura(db, lectura)
     resumen.ms = Date.now() - t0
     await db.update(sincronizaciones).set({ fin: new Date(), ok: true, resumen }).where(eq(sincronizaciones.id, reg.id))
@@ -83,7 +87,11 @@ export async function aplicarLectura(db: Db, l: LecturaOdoo): Promise<ResumenSyn
     const [fila] = await db
       .insert(transportistas)
       .values({ odooId: t.id, ...valores })
-      .onConflictDoUpdate({ target: transportistas.odooId, set: valores })
+      .onConflictDoUpdate({
+        target: transportistas.odooId,
+        // Lo que se tocó a mano en Flota manda sobre lo que dice Odoo.
+        set: { ...valores, reparte: sql`case when ${transportistas.manuales} ? 'reparte' then ${transportistas.reparte} else ${valores.reparte} end` },
+      })
       .returning({ id: transportistas.id })
     idTransportista.set(t.id, fila.id)
   }
@@ -107,7 +115,16 @@ export async function aplicarLectura(db: Db, l: LecturaOdoo): Promise<ResumenSyn
         capacidadBultos: v.package_limit && v.package_limit > 0 ? Math.round(v.package_limit) : null,
         capacidadKg: v.weight_capacity_limit && v.weight_capacity_limit > 0 ? Math.round(v.weight_capacity_limit) : null,
       })
-      .onConflictDoUpdate({ target: vehiculos.odooId, set: valores })
+      .onConflictDoUpdate({
+        target: vehiculos.odooId,
+        // Lo que se tocó a mano en Flota manda sobre lo que dice Odoo.
+        set: {
+          ...valores,
+          nombre: sql`case when ${vehiculos.manuales} ? 'nombre' then ${vehiculos.nombre} else ${valores.nombre} end`,
+          activo: sql`case when ${vehiculos.manuales} ? 'activo' then ${vehiculos.activo} else ${valores.activo} end`,
+          esRetiro: sql`case when ${vehiculos.manuales} ? 'esRetiro' then ${vehiculos.esRetiro} else ${valores.esRetiro} end`,
+        },
+      })
   }
 
   // ── Destinos y pedidos
