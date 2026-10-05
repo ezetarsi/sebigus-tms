@@ -98,6 +98,37 @@ export type CitacionOdoo = {
 
 export type ServicioOdoo = { id: number; name: string; code: string | null; active: boolean }
 
+/** tms.roadmap: la hoja de ruta de una citación (lo que lleva el camión). */
+export type HojaRutaOdoo = {
+  id: number
+  name: string
+  date: string | null
+  transport_id: number | null
+  citation_id: number | null
+  area: string | null
+  state: string | null
+  /** El de la hoja no se recalcula: la vuelta de verdad está en cada renglón. */
+  in_ruta: string | null
+  assistants: number | null
+  observations: string | null
+}
+
+/** tms.roadmap.line: una entrega (o retiro) de la hoja de ruta. */
+export type LineaHojaRutaOdoo = {
+  id: number
+  roadmap_id: number
+  tms_stock_picking_id: number | null
+  partner_id: number | null
+  /** Vuelta: '1', '2', '3'… */
+  in_ruta: string | null
+  direction: string | null
+  /** delivery | pickup | samples */
+  type_roadmap: string | null
+  bulk_defendant: number | null
+  bulk_picking: number | null
+  is_canceled: boolean | null
+}
+
 export type LecturaOdoo = {
   /** Cuándo se tomó (para la foto, cuándo se extrajo). */
   momento: string
@@ -107,6 +138,9 @@ export type LecturaOdoo = {
   vehiculos: VehiculoOdoo[]
   servicios: ServicioOdoo[]
   citaciones: CitacionOdoo[]
+  /** Hojas de ruta de esas citaciones y sus renglones (para los costos por bulto, destino y remito). */
+  hojasRuta?: HojaRutaOdoo[]
+  lineasHojaRuta?: LineaHojaRutaOdoo[]
 }
 
 /** Lo que se manda a Odoo al confirmar un plan: una citación por jornada y una hoja de ruta por vuelta. */

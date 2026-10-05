@@ -7,6 +7,9 @@ import type { AppEnv, Contexto } from './contexto'
 import { registrarSistema } from './rutas/sistema'
 import { registrarPedidos } from './rutas/pedidos'
 import { registrarVivo } from './rutas/vivo'
+import { registrarCostos } from './costos'
+import { registrarFlota } from './flota'
+import { registrarConfiguracion } from './configuracion'
 
 export type Modulo = (app: Hono<AppEnv>, ctx: Contexto) => void
 
@@ -14,5 +17,8 @@ export const MODULOS: Modulo[] = [
   registrarSistema,
   registrarPedidos,
   registrarVivo,
+  registrarCostos,
+  registrarFlota,
+  registrarConfiguracion,
   // planes (planificador), chofer, flota, costos, integraciones: se suman acá.
 ]

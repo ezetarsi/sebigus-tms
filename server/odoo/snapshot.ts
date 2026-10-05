@@ -10,7 +10,7 @@
  */
 import fs from 'node:fs'
 import type { Logger } from '../log'
-import type { JornadaParaOdoo, LecturaOdoo, OdooTms, RemitoOdoo, ResultadoEscritura } from './tipos'
+import type { HojaRutaOdoo, JornadaParaOdoo, LecturaOdoo, LineaHojaRutaOdoo, OdooTms, RemitoOdoo, ResultadoEscritura } from './tipos'
 
 type Foto = {
   extraido: string
@@ -20,6 +20,8 @@ type Foto = {
   vehiculos: LecturaOdoo['vehiculos']
   servicios: LecturaOdoo['servicios']
   citaciones: LecturaOdoo['citaciones']
+  hojas_ruta?: HojaRutaOdoo[]
+  hojas_ruta_lineas?: LineaHojaRutaOdoo[]
 }
 
 export class OdooSnapshot implements OdooTms {
@@ -63,6 +65,8 @@ export class OdooSnapshot implements OdooTms {
       vehiculos: foto.vehiculos,
       servicios: foto.servicios,
       citaciones: foto.citaciones,
+      hojasRuta: foto.hojas_ruta ?? [],
+      lineasHojaRuta: foto.hojas_ruta_lineas ?? [],
     }
   }
 

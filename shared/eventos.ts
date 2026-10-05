@@ -5,6 +5,7 @@
  *   `plan:<fecha>`  cambios del plan de ese día
  *   `vivo`          ejecución: posiciones y estados de jornadas y paradas
  *   `pedidos`       sincronización con Odoo y destinos
+ *   `costos`        historia de Odoo importada, regresos estimados, una jornada con costos cargados
  */
 
 export type EventoPlan =
@@ -17,6 +18,11 @@ export type EventoVivo =
   | { tipo: 'parada'; datos: { jornadaId: number; paradaId: number; estado: string; ts: string } }
   | { tipo: 'jornada'; datos: { jornadaId: number; estado: string; ts: string } }
   | { tipo: 'alerta'; datos: { jornadaId: number; nivel: 'info' | 'atencion' | 'grave'; texto: string; ts: string } }
+
+export type EventoCostos =
+  | { tipo: 'historia-importada'; datos: unknown }
+  | { tipo: 'regresos-estimados'; datos: { jornadas: number } }
+  | { tipo: 'jornada-actualizada'; datos: { id: number } }
 
 export type EventoPedidos =
   | { tipo: 'sincronizado'; datos: unknown }

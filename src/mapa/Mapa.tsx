@@ -123,7 +123,8 @@ export function useCapa(capa: LayerSpecification, antesDe?: string) {
   }, [mapa, version, clave])
   useEffect(
     () => () => {
-      if (mapa?.getLayer(capa.id)) mapa.removeLayer(capa.id)
+      // Si el mapa ya se desmontó entero (se cerró el panel que lo tenía), no hay nada que sacar.
+      if (mapa?.style && mapa.getLayer(capa.id)) mapa.removeLayer(capa.id)
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [mapa, capa.id],

@@ -23,6 +23,7 @@ import {
   uniqueIndex,
 } from 'drizzle-orm/pg-core'
 import type { FinModo, JornadaPlan, RedondeoExtra, Ventana } from '../../shared/optimizador/tipos'
+import type { DatosCitacionOdoo } from '../../shared/costos'
 
 const ts = (name: string) => timestamp(name, { withTimezone: true, mode: 'date' })
 const creado = () => ts('creado').notNull().defaultNow()
@@ -109,6 +110,8 @@ export const transportistas = pgTable('transportistas', {
   /** Hace repartos para nosotros (tiene vehículos). Los expresos de destino no. */
   reparte: boolean('reparte').notNull().default(false),
   notas: text('notas'),
+  /** Campos que se cambiaron a mano en Flota ('activo', 'reparte'): la sincronización con Odoo no los pisa. */
+  manuales: jsonb('manuales').$type<string[]>().notNull().default(sql`'[]'::jsonb`),
 })
 
 export const vehiculos = pgTable('vehiculos', {
@@ -131,6 +134,8 @@ export const vehiculos = pgTable('vehiculos', {
   /** Retiros, Cabify, Mercado Libre…: no rutea, sólo se registra. */
   esRetiro: boolean('es_retiro').notNull().default(false),
   activo: boolean('activo').notNull().default(true),
+  /** Campos que se cambiaron a mano en Flota ('activo', 'esRetiro', 'nombre'): la sincronización con Odoo no los pisa. */
+  manuales: jsonb('manuales').$type<string[]>().notNull().default(sql`'[]'::jsonb`),
 })
 
 export const destinos = pgTable(
@@ -288,13 +293,64 @@ export const jornadas = pgTable(
     notas: text('notas'),
     /** 'tms' = planificada acá; 'odoo' = citación histórica importada de Odoo (sólo para costos). */
     origen: text('origen').$type<'tms' | 'odoo'>().notNull().default('tms'),
+    /** Lo que dijo Odoo de la citación (horas, importes, área) y lo raro que encontramos al importarla. */
+    odoo: jsonb('odoo').$type<DatosCitacionOdoo>(),
     creado: creado(),
   },
   (t) => [
     index('jornadas_plan_idx').on(t.planId),
-    uniqueIndex('jornadas_plan_vehiculo_idx').on(t.planId, t.vehiculoId),
+    // Un vehículo, una jornada por día… en el TMS. En Odoo hay días con el mismo vehículo citado dos
+    // veces (dos pagos): las citaciones importadas no entran en esta regla.
+    uniqueIndex('jornadas_plan_vehiculo_idx').on(t.planId, t.vehiculoId).where(sql`${t.origen} = 'tms'`),
     uniqueIndex('jornadas_codigo_idx').on(t.codigo),
+    index('jornadas_odoo_citacion_idx').on(t.odooCitacionId),
   ],
+)
+
+/**
+ * Hojas de ruta de Odoo (tms.roadmap) de las citaciones importadas: copia de lectura para medir
+ * (qué remitos y cuántos bultos llevó cada camión). Las del TMS se escriben en Odoo y vuelven por acá.
+ */
+export const odooHojasRuta = pgTable(
+  'odoo_hojas_ruta',
+  {
+    id: serial('id').primaryKey(),
+    odooId: integer('odoo_id').notNull().unique(),
+    jornadaId: integer('jornada_id').references(() => jornadas.id, { onDelete: 'cascade' }),
+    odooCitacionId: integer('odoo_citacion_id'),
+    nombre: text('nombre').notNull(),
+    fecha: date('fecha', { mode: 'string' }),
+    area: text('area'),
+    estado: text('estado'),
+    /** Ayudantes (acompañantes del chofer). */
+    ayudantes: integer('ayudantes').notNull().default(0),
+    observaciones: text('observaciones'),
+  },
+  (t) => [index('odoo_hojas_ruta_jornada_idx').on(t.jornadaId)],
+)
+
+/** Renglones de las hojas de ruta (tms.roadmap.line): una entrega (o un retiro) con sus bultos y su vuelta. */
+export const odooHojasRutaLineas = pgTable(
+  'odoo_hojas_ruta_lineas',
+  {
+    id: serial('id').primaryKey(),
+    odooId: integer('odoo_id').notNull().unique(),
+    hojaRutaId: integer('hoja_ruta_id')
+      .notNull()
+      .references(() => odooHojasRuta.id, { onDelete: 'cascade' }),
+    /** in_ruta: 1 = primera vuelta, 2 = volvió a cargar y salió de nuevo… */
+    vuelta: integer('vuelta').notNull().default(1),
+    /** tms.stock.picking (el remito), si está vinculado. */
+    remitoOdooId: integer('remito_odoo_id'),
+    partnerOdooId: integer('partner_odoo_id'),
+    direccion: text('direccion'),
+    /** delivery | pickup (retiro: mercadería que vuelve) | samples */
+    tipo: text('tipo').notNull().default('delivery'),
+    bultosDemandados: doublePrecision('bultos_demandados').notNull().default(0),
+    bultosPickeados: doublePrecision('bultos_pickeados').notNull().default(0),
+    cancelada: boolean('cancelada').notNull().default(false),
+  },
+  (t) => [index('odoo_hojas_ruta_lineas_hoja_idx').on(t.hojaRutaId), index('odoo_hojas_ruta_lineas_remito_idx').on(t.remitoOdooId)],
 )
 
 export type EstadoParada = 'pendiente' | 'en_camino' | 'en_destino' | 'entregada' | 'parcial' | 'no_entregada'
