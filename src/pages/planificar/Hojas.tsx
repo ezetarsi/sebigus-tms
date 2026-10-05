@@ -64,7 +64,7 @@ export function Hojas({ fecha, jornadaIds, tipo, alCerrar }: { fecha: string; jo
         abierto
         alCambiar={(v) => !v && alCerrar()}
         ancho="max-w-5xl"
-        titulo={`${titulo}${hojas && hojas.length > 1 ? `s (${hojas.length})` : ''} · ${fechaCorta(fecha)}`}
+        titulo={`${hojas && hojas.length > 1 ? `${tipo === 'ruta' ? 'Hojas de ruta' : 'Hojas de carga'} (${hojas.length})` : titulo} · ${fechaCorta(fecha)}`}
         descripcion={tipo === 'carga' ? 'Por vuelta, en el orden en que se carga: lo último que se entrega entra primero.' : 'Por vuelta, en el orden de entrega, con la hora estimada de llegada.'}
         pie={
           <>

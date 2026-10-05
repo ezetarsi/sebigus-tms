@@ -22,7 +22,7 @@ import type { ModoSugerir, PedidoPlan, PlanDia, Propuesta, ResultadoConfirmar } 
 import { patch, post } from '@/lib/api'
 import { useSesion } from '@/lib/auth'
 import { cn } from '@/lib/cn'
-import { entero, fechaCorta } from '@/lib/formato'
+import { duracion, entero, fechaCorta } from '@/lib/formato'
 import { encuadrar, Mapa } from '@/mapa/Mapa'
 import { Boton } from '@/ui/Boton'
 import { Dialogo } from '@/ui/Dialogo'
@@ -41,12 +41,23 @@ import { MenuParada, type AccionesMenu, type EstadoMenu } from './MenuParada'
 import { alternarFija, filtrar, FILTROS_INICIALES, indiceBusqueda, limpia, nuevaVuelta, ordenMasCorto, quitar, reemplazarVueltas, sumar, vaciar, vueltaDesde, type Filtros } from './modelo'
 import { PanelPropuesta } from './PanelPropuesta'
 import { Pendientes } from './Pendientes'
-import { Segmentado, Tecla, useRecordado } from './piezas'
+import { Segmentado, Tecla, useEvento, useRecordado } from './piezas'
 import { Ruta, type AccionesRuta } from './Ruta'
 import { TarjetaMapa } from './TarjetaMapa'
 import { pedir, usePlan } from './usePlan'
 
 const RX_FECHA = /^\d{4}-\d{2}-\d{2}$/
+
+/** Medición de rendimiento: en desarrollo, o en producción con localStorage tms:medir = 1. */
+function medir(): boolean {
+  if (import.meta.env.DEV) return true
+  try {
+    return localStorage.getItem('tms:medir') === '1'
+  } catch {
+    return false
+  }
+}
+
 const IZQ = 372
 const MARGEN = 12
 
@@ -91,6 +102,9 @@ function PantallaPlan({ fecha }: { fecha: string }) {
   const [sugiriendo, setSugiriendo] = useState(false)
   const [optimizandoOrden, setOptimizandoOrden] = useState(false)
   const [altoTiempo, setAltoTiempo] = useState(150)
+  // El aviso de conflicto se puede cerrar para mirar; el indicador de guardado lo vuelve a abrir.
+  const [conflictoOculto, setConflictoOculto] = useState(false)
+  useEffect(() => setConflictoOculto(false), [plan.conflicto])
   const mapaRef = useRef<MapaML | null>(null)
 
   // ── Derivados
@@ -132,229 +146,215 @@ function PantallaPlan({ fecha }: { fecha: string }) {
     encuadrar(m, puntos, margenMapa())
   }, [dia, plan.ubic, pendientesFiltrados, margenMapa])
 
-  const enfocar = useCallback(
-    (destinoId: number) => {
-      const d = plan.destinosPorId.get(destinoId)
-      const m = mapaRef.current
-      if (!d || d.lat == null || !m) return
-      m.easeTo({ center: [d.lng!, d.lat], zoom: Math.max(m.getZoom(), 13.5), padding: margenMapa(), duration: 500 })
-      setHover(destinoId)
-    },
-    [plan.destinosPorId, margenMapa],
-  )
+  const enfocar = useEvento((destinoId: number) => {
+    const d = plan.destinosPorId.get(destinoId)
+    const m = mapaRef.current
+    if (!d || d.lat == null || !m) return
+    m.easeTo({ center: [d.lng!, d.lat], zoom: Math.max(m.getZoom(), 13.5), padding: margenMapa(), duration: 500 })
+    setHover(destinoId)
+  })
 
-  // ── Acciones sobre la asignación
-  const sumarA = useCallback(
-    (jornadaId: number, destinoIds: number[], vuelta?: number) => {
-      const vi = vuelta ?? vueltaDe(jornadaId)
-      plan.cambiar((a) => {
-        const r = sumar(a, jornadaId, vi, destinoIds)
-        if (r.vuelta !== vi) setVueltaActiva((x) => ({ ...x, [jornadaId]: r.vuelta }))
-        return r.asig
-      })
-    },
-    [plan, vueltaDe],
-  )
+  // ── Acciones sobre la asignación (estables: las listas memorizadas no se redibujan en cada clic)
+  const { cambiar, deshacer, guardarYa, aplicarServidor, setPropuesta, refrescar, cargarMatriz } = plan
 
-  const clicDestino = useCallback(
-    (destinoId: number, x: number, y: number) => {
-      const u = plan.ubic.get(destinoId)
-      if (editable && sel != null) {
-        if (u?.jornadaId === sel) plan.cambiar((a) => quitar(a, [destinoId]))
-        else {
-          if (u) {
-            const otro = dia?.jornadas.find((j) => j.id === u.jornadaId)
-            toast.message(`Pasó de ${otro?.vehiculo.nombre ?? 'otro camión'} a ${jornadaSel?.vehiculo.nombre}`)
-          }
-          sumarA(sel, [destinoId])
+  const sumarA = useEvento((jornadaId: number, destinoIds: number[], vuelta?: number) => {
+    const vi = vuelta ?? vueltaDe(jornadaId)
+    cambiar((a) => {
+      const r = sumar(a, jornadaId, vi, destinoIds)
+      if (r.vuelta !== vi) setVueltaActiva((x) => ({ ...x, [jornadaId]: r.vuelta }))
+      return r.asig
+    })
+  })
+
+  const clicDestino = useEvento((destinoId: number, x: number, y: number) => {
+    const u = plan.ubic.get(destinoId)
+    if (editable && sel != null) {
+      if (u?.jornadaId === sel) cambiar((a) => quitar(a, [destinoId]))
+      else {
+        if (u) {
+          const otro = dia?.jornadas.find((j) => j.id === u.jornadaId)
+          toast.message(`Pasó de ${otro?.vehiculo.nombre ?? 'otro camión'} a ${jornadaSel?.vehiculo.nombre}`)
         }
-        return
+        sumarA(sel, [destinoId])
       }
-      if (u) {
-        setSel(u.jornadaId)
-        setHover(destinoId)
-      } else if (editable) setMenu({ destinoId, x, y })
-    },
-    [plan, editable, sel, dia, jornadaSel, sumarA],
-  )
+      return
+    }
+    if (u) {
+      setSel(u.jornadaId)
+      setHover(destinoId)
+    } else if (editable) setMenu({ destinoId, x, y })
+  })
 
-  const lazo = useCallback(
-    (ids: number[]) => {
-      if (!editable || sel == null) {
-        toast.message('Para tomar varios: elegí un camión (1–9) y arrastrá con Shift.')
-        return
-      }
-      const nuevos = ids.filter((id) => !plan.ubic.has(id))
-      if (!nuevos.length) return
-      const m = plan.matriz
-      let orden = nuevos
-      if (m) {
-        const nodos = indiceNodos(m)
-        const vs = plan.asignacion.find((a) => a.jornadaId === sel)?.vueltas ?? []
-        const ultima = vs[vueltaDe(sel)]?.at(-1)
-        const desde = ultima ? (nodos.get(ultima.destinoId) ?? 0) : 0
-        const conNodo = nuevos.filter((id) => nodos.has(id))
-        const ordenados = ordenMasCorto(
-          desde,
-          conNodo.map((id) => nodos.get(id)!),
-          m.duracion,
-        )
-        const deNodo = new Map(conNodo.map((id) => [nodos.get(id)!, id]))
-        orden = [...ordenados.map((n) => deNodo.get(n)!), ...nuevos.filter((id) => !nodos.has(id))]
-      }
-      sumarA(sel, orden)
-      toast.success(`${orden.length} destino${orden.length === 1 ? '' : 's'} sumado${orden.length === 1 ? '' : 's'} en el orden más corto`)
-    },
-    [editable, sel, plan, vueltaDe, sumarA],
-  )
+  const lazo = useEvento((ids: number[]) => {
+    if (!editable || sel == null) {
+      toast.message('Para tomar varios: elegí un camión (1–9) y arrastrá con Shift.')
+      return
+    }
+    const nuevos = ids.filter((id) => !plan.ubic.has(id))
+    if (!nuevos.length) return
+    const m = plan.matriz
+    let orden = nuevos
+    if (m) {
+      const nodos = indiceNodos(m)
+      const vs = plan.asignacion.find((a) => a.jornadaId === sel)?.vueltas ?? []
+      const ultima = vs[vueltaDe(sel)]?.at(-1)
+      const desde = ultima ? (nodos.get(ultima.destinoId) ?? 0) : 0
+      const conNodo = nuevos.filter((id) => nodos.has(id))
+      const ordenados = ordenMasCorto(
+        desde,
+        conNodo.map((id) => nodos.get(id)!),
+        m.duracion,
+      )
+      const deNodo = new Map(conNodo.map((id) => [nodos.get(id)!, id]))
+      orden = [...ordenados.map((n) => deNodo.get(n)!), ...nuevos.filter((id) => !nodos.has(id))]
+    }
+    sumarA(sel, orden)
+    toast.success(`${orden.length} destino${orden.length === 1 ? '' : 's'} sumado${orden.length === 1 ? '' : 's'} en el orden más corto`)
+  })
 
-  const ubicar = useCallback(
-    async (lng: number, lat: number) => {
-      if (ubicando == null) return
-      const d = plan.destinosPorId.get(ubicando)
-      try {
-        await patch(`/api/destinos/${ubicando}`, { lat, lng })
-        toast.success(`${d?.nombre ?? 'El destino'} quedó ubicado`)
-        setUbicando(null)
-        await plan.refrescar()
-        void plan.cargarMatriz()
-      } catch (e) {
-        toast.error((e as Error).message)
-      }
-    },
-    [ubicando, plan],
-  )
+  const ubicar = useEvento(async (lng: number, lat: number) => {
+    if (ubicando == null) return
+    const d = plan.destinosPorId.get(ubicando)
+    try {
+      await patch(`/api/destinos/${ubicando}`, { lat, lng })
+      toast.success(`${d?.nombre ?? 'El destino'} quedó ubicado`)
+      setUbicando(null)
+      await refrescar()
+      void cargarMatriz()
+    } catch (e) {
+      toast.error((e as Error).message)
+    }
+  })
+
+  const abrirMenu = useEvento((destinoId: number, x: number, y: number) => {
+    if (editable) setMenu({ destinoId, x, y })
+  })
 
   const accionesMapa = useMemo<AccionesMapa>(
-    () => ({
-      alClic: clicDestino,
-      alMenu: (destinoId, x, y) => editable && setMenu({ destinoId, x, y }),
-      alLazo: lazo,
-      alUbicar: (lng, lat) => void ubicar(lng, lat),
-      alHover: setHover,
-    }),
-    [clicDestino, editable, lazo, ubicar],
+    () => ({ alClic: clicDestino, alMenu: abrirMenu, alLazo: lazo, alUbicar: (lng, lat) => void ubicar(lng, lat), alHover: setHover }),
+    [clicDestino, abrirMenu, lazo, ubicar],
   )
 
   const accionesMenu = useMemo<AccionesMenu>(
     () => ({
-      alFijar: (id, campo) => plan.cambiar((a) => alternarFija(a, id, campo)),
-      alMover: (id, jornadaId) => {
-        sumarA(jornadaId, [id])
-      },
-      alVueltaDesde: (id) => plan.cambiar((a) => vueltaDesde(a, id)),
-      alQuitar: (id) => plan.cambiar((a) => quitar(a, [id])),
+      alFijar: (id, campo) => cambiar((a) => alternarFija(a, id, campo)),
+      alMover: (id, jornadaId) => sumarA(jornadaId, [id]),
+      alVueltaDesde: (id) => cambiar((a) => vueltaDesde(a, id)),
+      alQuitar: (id) => cambiar((a) => quitar(a, [id])),
       alEnfocar: enfocar,
     }),
-    [plan, sumarA, enfocar],
+    [cambiar, sumarA, enfocar],
   )
 
-  const optimizarOrden = useCallback(async () => {
+  const elegirPendiente = useEvento((id: number) => {
+    if (sel != null) sumarA(sel, [id])
+  })
+
+  const optimizarOrden = useEvento(async () => {
     if (sel == null) return
     setOptimizandoOrden(true)
     try {
       const p = await pedir<Propuesta>(`/api/planes/${fecha}/sugerir`, 'POST', { modo: 'orden', jornadaIds: [sel], asignacion: limpia(plan.asignacion) })
       const nueva = p.asignacion.find((a) => a.jornadaId === sel)
       if (!nueva) return
-      plan.cambiar((a) => reemplazarVueltas(a, sel, nueva.vueltas))
+      cambiar((a) => reemplazarVueltas(a, sel, nueva.vueltas))
       const ahorro = p.antes.metros - p.despues.metros
       const minutos = p.antes.pagoMin + p.antes.extraMin - (p.despues.pagoMin + p.despues.extraMin)
       toast.success(ahorro > 50 ? `Orden optimizado: ${(ahorro / 1000).toLocaleString('es-AR', { maximumFractionDigits: 1 })} km menos` : 'Ya estaba en el mejor orden', {
-        description: minutos > 0.5 ? `Termina ${Math.round(minutos)} min antes.` : undefined,
-        action: ahorro > 50 ? { label: 'Deshacer', onClick: () => plan.deshacer() } : undefined,
+        description: minutos > 0.5 ? `Termina ${duracion(minutos)} antes.` : undefined,
+        action: ahorro > 50 ? { label: 'Deshacer', onClick: () => deshacer() } : undefined,
       })
     } catch (e) {
       toast.error((e as Error).message)
     } finally {
       setOptimizandoOrden(false)
     }
-  }, [sel, fecha, plan])
+  })
+
+  const quitarCamion = useEvento(async () => {
+    const j = dia?.jornadas.find((x) => x.id === sel)
+    if (!j || !window.confirm(`¿Sacar ${j.vehiculo.nombre} del plan? Sus paradas vuelven a pendientes.`)) return
+    try {
+      await guardarYa()
+      aplicarServidor(await pedir<PlanDia>(`/api/planes/${fecha}/jornadas/${j.id}`, 'DELETE'))
+      setSel(null)
+    } catch (e) {
+      toast.error((e as Error).message)
+    }
+  })
 
   const accionesRuta = useMemo<AccionesRuta | null>(
     () =>
       sel == null
         ? null
         : {
-            alReordenar: (vs) => plan.cambiar((a) => reemplazarVueltas(a, sel, vs)),
+            alReordenar: (vs) => cambiar((a) => reemplazarVueltas(a, sel, vs)),
             alElegirVuelta: (vi) => setVueltaActiva((x) => ({ ...x, [sel]: vi })),
             alNuevaVuelta: () =>
-              plan.cambiar((a) => {
+              cambiar((a) => {
                 const r = nuevaVuelta(a, sel)
                 setVueltaActiva((x) => ({ ...x, [sel]: r.vuelta }))
                 return r.asig
               }),
             alOptimizarOrden: () => void optimizarOrden(),
             alEditar: () => setEditar(sel),
-            alVaciar: () => plan.cambiar((a) => vaciar(a, sel)),
-            alQuitarCamion: async () => {
-              const j = dia?.jornadas.find((x) => x.id === sel)
-              if (!j || !window.confirm(`¿Sacar ${j.vehiculo.nombre} del plan? Sus paradas vuelven a pendientes.`)) return
-              try {
-                await plan.guardarYa()
-                plan.aplicarServidor(await pedir<PlanDia>(`/api/planes/${fecha}/jornadas/${sel}`, 'DELETE'))
-                setSel(null)
-              } catch (e) {
-                toast.error((e as Error).message)
-              }
-            },
+            alVaciar: () => cambiar((a) => vaciar(a, sel)),
+            alQuitarCamion: () => void quitarCamion(),
             alCerrar: () => setSel(null),
             alMenu: (destinoId, x, y) => setMenu({ destinoId, x, y }),
-            alFijar: (id) => plan.cambiar((a) => alternarFija(a, id, 'fija')),
+            alFijar: (id) => cambiar((a) => alternarFija(a, id, 'fija')),
             alEnfocar: enfocar,
             setHover,
           },
-    [sel, plan, optimizarOrden, dia, fecha, enfocar],
+    [sel, cambiar, optimizarOrden, quitarCamion, enfocar],
   )
 
-  const sugerir = useCallback(
-    async (modo: ModoSugerir, soloElegido: boolean) => {
-      setSugiriendo(true)
-      setSel((s) => (soloElegido ? s : null))
-      try {
-        const p = await pedir<Propuesta>(`/api/planes/${fecha}/sugerir`, 'POST', {
-          modo,
-          jornadaIds: soloElegido && sel != null ? [sel] : undefined,
-          destinoIds: pendientesFiltrados.filter((d) => d.lat != null).map((d) => d.id),
-          asignacion: limpia(plan.asignacion),
-        })
-        plan.setPropuesta(p)
-      } catch (e) {
-        toast.error((e as Error).message)
-      } finally {
-        setSugiriendo(false)
-      }
-    },
-    [fecha, sel, pendientesFiltrados, plan],
-  )
+  const sugerir = useEvento(async (modo: ModoSugerir, soloElegido: boolean) => {
+    setSugiriendo(true)
+    setSel((s) => (soloElegido ? s : null))
+    try {
+      const p = await pedir<Propuesta>(`/api/planes/${fecha}/sugerir`, 'POST', {
+        modo,
+        jornadaIds: soloElegido && sel != null ? [sel] : undefined,
+        destinoIds: pendientesFiltrados.filter((d) => d.lat != null).map((d) => d.id),
+        asignacion: limpia(plan.asignacion),
+      })
+      setPropuesta(p)
+    } catch (e) {
+      toast.error((e as Error).message)
+    } finally {
+      setSugiriendo(false)
+    }
+  })
 
-  const aplicarPropuesta = useCallback(() => {
+  const aplicarPropuesta = useEvento(() => {
     const p = plan.propuesta
     if (!p) return
-    plan.setPropuesta(null)
-    plan.cambiar(() => p.asignacion)
-    toast.success('Propuesta aplicada', { action: { label: 'Deshacer', onClick: () => plan.deshacer() } })
-  }, [plan])
+    setPropuesta(null)
+    cambiar(() => p.asignacion)
+    toast.success('Propuesta aplicada', { action: { label: 'Deshacer', onClick: () => deshacer() } })
+  })
 
-  const volverABorrador = useCallback(async () => {
+  const volverABorrador = useEvento(async () => {
     if (!window.confirm('¿Volver el plan a borrador? Los códigos de los choferes se conservan.')) return
     try {
-      plan.aplicarServidor(await pedir<PlanDia>(`/api/planes/${fecha}/borrador`, 'POST'), true)
+      aplicarServidor(await pedir<PlanDia>(`/api/planes/${fecha}/borrador`, 'POST'), true)
       toast.success('El plan volvió a borrador')
     } catch (e) {
       toast.error((e as Error).message)
     }
-  }, [fecha, plan])
+  })
 
-  const leerOdoo = useCallback(async () => {
+  const leerOdoo = useEvento(async () => {
     try {
       await post('/api/sistema/sincronizar')
       toast.success('Odoo leído')
-      await plan.refrescar()
-      void plan.cargarMatriz()
+      await refrescar()
+      void cargarMatriz()
     } catch (e) {
       toast.error((e as Error).message)
     }
-  }, [plan])
+  })
 
   // ── Teclado
   useEffect(() => {
@@ -385,7 +385,7 @@ function PantallaPlan({ fecha }: { fecha: string }) {
 
   // Para medir en desarrollo cuánto tarda la pantalla en reflejar un clic (ver data/pruebas).
   useLayoutEffect(() => {
-    if (import.meta.env.DEV) ((window as unknown as { __commits?: number[] }).__commits ??= []).push(performance.now())
+    if (medir()) ((window as unknown as { __commits?: number[] }).__commits ??= []).push(performance.now())
   })
 
   // ── Render
@@ -415,8 +415,8 @@ function PantallaPlan({ fecha }: { fecha: string }) {
       <Mapa
         alCrear={(m) => {
           mapaRef.current = m
-          // Para probar desde la consola en desarrollo.
-          if (import.meta.env.DEV) (window as unknown as { __mapa?: MapaML }).__mapa = m
+          // Para probar desde la consola (en desarrollo o con localStorage tms:medir = 1).
+          if (medir()) (window as unknown as { __mapa?: MapaML }).__mapa = m
         }}
       >
         {dia && (
@@ -439,7 +439,14 @@ function PantallaPlan({ fecha }: { fecha: string }) {
 
       {/* Izquierda */}
       <Panel className="absolute z-10 flex flex-col overflow-hidden" style={{ top: MARGEN, bottom: MARGEN, left: MARGEN, width: IZQ }}>
-        <Encabezado fecha={fecha} dia={dia} plan={plan} alNavegar={(f) => navegar(`/planificar/${f}`)} alLeerOdoo={puedeEditar ? () => void leerOdoo() : undefined} />
+        <Encabezado
+          fecha={fecha}
+          dia={dia}
+          plan={plan}
+          alNavegar={(f) => navegar(`/planificar/${f}`)}
+          alLeerOdoo={puedeEditar ? () => void leerOdoo() : undefined}
+          alVerConflicto={() => setConflictoOculto(false)}
+        />
         {plan.error && (
           <div className="p-3">
             <MensajeError>{plan.error}</MensajeError>
@@ -470,7 +477,7 @@ function PantallaPlan({ fecha }: { fecha: string }) {
                 setHover={setHover}
                 conectando={editable && jornadaSel ? { color: jornadaSel.color, nombre: jornadaSel.vehiculo.nombre } : null}
                 editable={editable}
-                alElegir={(id) => sel != null && sumarA(sel, [id])}
+                alElegir={elegirPendiente}
                 alEnfocar={enfocar}
                 ubicando={ubicando}
                 alUbicar={setUbicando}
@@ -614,10 +621,10 @@ function PantallaPlan({ fecha }: { fecha: string }) {
         />
       )}
       {hojas && <Hojas fecha={fecha} jornadaIds={hojas.ids} tipo={hojas.tipo} alCerrar={() => setHojas(null)} />}
-      {plan.conflicto && (
+      {plan.conflicto && !conflictoOculto && (
         <Dialogo
           abierto
-          alCambiar={() => {}}
+          alCambiar={(v) => !v && setConflictoOculto(true)}
           titulo={
             <span className="flex items-center gap-2">
               <TriangleAlert className="size-5 text-naranja" /> {plan.conflicto.por ?? 'Otro analista'} cambió el plan
@@ -648,12 +655,14 @@ function Encabezado({
   plan,
   alNavegar,
   alLeerOdoo,
+  alVerConflicto,
 }: {
   fecha: string
   dia: PlanDia | null
   plan: ReturnType<typeof usePlan>
   alNavegar: (f: string) => void
   alLeerOdoo?: () => void
+  alVerConflicto: () => void
 }) {
   const hoy = fechaBA()
   const relativo = fecha === hoy ? 'hoy' : fecha === proximoHabil(hoy, 1) ? 'próximo hábil' : fecha < hoy ? 'pasado' : null
@@ -669,7 +678,7 @@ function Encabezado({
           </Insignia>
         )}
         <div className="flex-1" />
-        <IndicadorGuardado estado={plan.guardado} editable={plan.editable} />
+        <IndicadorGuardado estado={plan.guardado} editable={plan.editable} alVerConflicto={alVerConflicto} />
         {alLeerOdoo && (
           <Pista texto="Leer Odoo ahora">
             <Boton tamano="icono" variante="fantasma" className="size-7" onClick={alLeerOdoo} aria-label="Leer Odoo">
@@ -706,7 +715,7 @@ function Encabezado({
   )
 }
 
-function IndicadorGuardado({ estado, editable }: { estado: string; editable: boolean }) {
+function IndicadorGuardado({ estado, editable, alVerConflicto }: { estado: string; editable: boolean; alVerConflicto: () => void }) {
   if (!editable) return null
   const cfg: Record<string, { icono: React.ReactNode; texto: string; clase: string }> = {
     guardado: { icono: <CloudCheck className="size-3.5" />, texto: 'Guardado', clase: 'text-tenue' },
@@ -716,6 +725,13 @@ function IndicadorGuardado({ estado, editable }: { estado: string; editable: boo
     conflicto: { icono: <TriangleAlert className="size-3.5" />, texto: 'Conflicto', clase: 'text-naranja' },
   }
   const c = cfg[estado] ?? cfg.guardado
+  if (estado === 'conflicto')
+    return (
+      <button onClick={alVerConflicto} className={cn('inline-flex items-center gap-1 text-[11px] font-medium hover:underline', c.clase)}>
+        {c.icono}
+        Conflicto: resolver
+      </button>
+    )
   return (
     <span className={cn('inline-flex items-center gap-1 text-[11px]', c.clase)} aria-live="polite">
       {c.icono}

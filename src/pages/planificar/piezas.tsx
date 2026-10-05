@@ -1,7 +1,7 @@
 /**
  * Piezas chicas de la pantalla Planificar: control segmentado, barras de carga y de tiempo, teclas.
  */
-import { useEffect, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
 import { cn } from '@/lib/cn'
 
 export function Segmentado<T extends string | number>({
@@ -97,4 +97,16 @@ export function useRecordado<T>(clave: string, inicial: T): [T, (v: T | ((p: T) 
     }
   }, [clave, valor])
   return [valor, setValor]
+}
+
+/**
+ * Una función estable (misma identidad en cada render) que siempre llama a la última versión de
+ * `fn`. Para pasar acciones a listas memorizadas sin que se vuelvan a dibujar en cada clic.
+ */
+export function useEvento<A extends unknown[], R>(fn: (...a: A) => R): (...a: A) => R {
+  const ref = useRef(fn)
+  useLayoutEffect(() => {
+    ref.current = fn
+  })
+  return useCallback((...a: A) => ref.current(...a), [])
 }

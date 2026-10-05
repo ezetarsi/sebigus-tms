@@ -218,7 +218,10 @@ export function LineaTiempo({
                         />
                       )}
                       {plan && fin != null && fin > finPago + 0.5 && (
-                        <span className="pointer-events-none absolute top-1/2 -translate-y-1/2 pl-1 text-[10px] font-semibold text-rojo numeros" style={{ left: x(fin + (plan.regresoNoPagoMin || 0)) }}>
+                        <span
+                          className="pointer-events-none absolute top-1/2 -translate-y-1/2 pl-1 text-[10px] font-semibold whitespace-nowrap text-rojo numeros"
+                          style={{ left: `min(${x(fin + (plan.regresoNoPagoMin || 0))}, calc(100% - 64px))` }}
+                        >
                           +{duracion(plan.extraMin)}
                         </span>
                       )}

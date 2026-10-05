@@ -285,8 +285,8 @@ export function CapasPlan({
   }, [mapa, version, hover, pendientes, asignados])
 
   // ── Mouse
-  const ultimo = useRef({ acciones, ubicando })
-  ultimo.current = { acciones, ubicando }
+  const ultimo = useRef({ acciones, ubicando, hover })
+  ultimo.current = { acciones, ubicando, hover }
   const [lazo, setLazo] = useState<[number, number][] | null>(null)
 
   useEffect(() => {
@@ -331,7 +331,8 @@ export function CapasPlan({
         pendiente = 0
         const id = ultimo.current.ubicando != null ? null : tocado(e)
         mapa.getCanvas().style.cursor = ultimo.current.ubicando != null ? 'crosshair' : id != null ? 'pointer' : ''
-        if (id !== actual) {
+        // Con el mouse en el mapa manda el mapa: se borra lo que haya quedado resaltado desde una lista.
+        if (id !== actual || (id == null && ultimo.current.hover != null)) {
           actual = id
           ultimo.current.acciones.alHover(id)
         }

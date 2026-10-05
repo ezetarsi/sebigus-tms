@@ -93,7 +93,13 @@ export function Ruta({
     acciones.alReordenar(nuevas)
   }
 
-  const avisos = (plan?.avisos ?? []).map((a) => a.replace(/parada (\d+)/g, (_, id: string) => destinos.get(Number(id))?.nombre ?? 'una parada'))
+  const avisos = (plan?.avisos ?? []).map((a) =>
+    a
+      .replace(/parada (\d+)/g, (_, id: string) => destinos.get(Number(id))?.nombre ?? 'una parada')
+      .replace(/Se pasa (\d+) min de las horas pagas \(máximo (\d+)\)/, (_, n: string, max: string) =>
+        Number(max) > 0 ? `Termina ${duracion(Number(n))} después de las horas pagas (se permiten ${duracion(Number(max))})` : `Termina ${duracion(Number(n))} después de las ${duracion(jornada.pagasMin)} pagas`,
+      ),
+  )
 
   return (
     <Panel className={cn('flex flex-col overflow-hidden', className)} style={style}>

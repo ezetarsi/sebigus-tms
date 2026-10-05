@@ -1,0 +1,194 @@
+/**
+ * Lo puro de la pantalla Planificar: operaciones de la asignación, orden del lazo, tramos de la
+ * línea de tiempo y filtros de pendientes.
+ */
+import { describe, expect, it } from 'vitest'
+import { evaluarJornada } from '@shared/optimizador/evaluar'
+import type { JornadaOpt, ParadaOpt } from '@shared/optimizador/tipos'
+import type { DestinoPlan, PedidoPlan } from '@shared/planes/tipos'
+import {
+  adentro,
+  alternarFija,
+  desdeDiasHabiles,
+  filtrar,
+  FILTROS_INICIALES,
+  indiceBusqueda,
+  iguales,
+  limpia,
+  nuevaVuelta,
+  ordenMasCorto,
+  quitar,
+  reemplazarVueltas,
+  sumar,
+  tramos,
+  ubicaciones,
+  vueltaDesde,
+  type Asig,
+} from './modelo'
+
+const it_ = (destinoId: number, extra: object = {}) => ({ destinoId, ...extra })
+const base: Asig = [
+  { jornadaId: 1, vueltas: [[it_(10), it_(11)], [it_(12)]] },
+  { jornadaId: 2, vueltas: [[it_(20)]] },
+]
+
+describe('operaciones de la asignación', () => {
+  it('ubicaciones: número de parada corrido entre vueltas', () => {
+    const u = ubicaciones(base)
+    expect(u.get(12)).toMatchObject({ jornadaId: 1, vuelta: 1, orden: 0, numero: 3, numeroVuelta: 2 })
+    expect(u.get(20)).toMatchObject({ jornadaId: 2, numero: 1 })
+  })
+
+  it('sumar al final de una vuelta lo saca de donde estaba', () => {
+    const { asig, vuelta } = sumar(base, 1, 0, [20, 99])
+    expect(asig[0].vueltas[0].map((x) => x.destinoId)).toEqual([10, 11, 20, 99])
+    // El camión 2 quedó sin nada: sin vueltas vacías.
+    expect(asig[1].vueltas).toEqual([])
+    expect(vuelta).toBe(0)
+  })
+
+  it('sumar a una vuelta nueva y vacía la conserva como destino', () => {
+    const r = nuevaVuelta(base, 2)
+    expect(r.vuelta).toBe(1)
+    expect(r.asig[1].vueltas).toEqual([[it_(20)], []])
+    const s = sumar(r.asig, 2, r.vuelta, [30])
+    expect(s.asig[1].vueltas.map((v) => v.map((x) => x.destinoId))).toEqual([[20], [30]])
+  })
+
+  it('quitar compacta las vueltas que quedan vacías', () => {
+    const a = quitar(base, [12])
+    expect(a[0].vueltas.map((v) => v.map((x) => x.destinoId))).toEqual([[10, 11]])
+  })
+
+  it('vuelta nueva desde una parada parte la vuelta en dos', () => {
+    const a = vueltaDesde(base, 11)
+    expect(a[0].vueltas.map((v) => v.map((x) => x.destinoId))).toEqual([[10], [11], [12]])
+    // Desde la primera de su vuelta no hay nada que partir.
+    expect(vueltaDesde(base, 10)).toBe(base)
+  })
+
+  it('fijar el orden implica fijar; desfijar saca los dos', () => {
+    let a = alternarFija(base, 11, 'ordenFijo')
+    expect(ubicaciones(a).get(11)!.item).toMatchObject({ fija: true, ordenFijo: true })
+    a = alternarFija(a, 11, 'fija')
+    expect(ubicaciones(a).get(11)!.item).toMatchObject({ fija: false, ordenFijo: false })
+  })
+
+  it('reemplazar vueltas (arrastrar en la lista) e iguales sin mirar vueltas vacías', () => {
+    const a = reemplazarVueltas(base, 1, [[it_(12), it_(10)], [], [it_(11)]])
+    expect(a[0].vueltas.map((v) => v.map((x) => x.destinoId))).toEqual([[12, 10], [11]])
+    expect(iguales([{ jornadaId: 1, vueltas: [[it_(1)], []] }], [{ jornadaId: 1, vueltas: [[it_(1)]] }])).toBe(true)
+    expect(limpia([{ jornadaId: 1, vueltas: [[], [it_(1)]] }])).toEqual([{ jornadaId: 1, vueltas: [[it_(1)]] }])
+  })
+})
+
+describe('lazo', () => {
+  it('orden más corto saliendo de un nodo (camino abierto)', () => {
+    // En línea: 0 — 1 — 2 — 3 — 4 (distancia = diferencia de índices).
+    const dur = Array.from({ length: 5 }, (_, i) => Array.from({ length: 5 }, (_, j) => Math.abs(i - j) * 60))
+    expect(ordenMasCorto(0, [3, 1, 4, 2], dur)).toEqual([1, 2, 3, 4])
+    expect(ordenMasCorto(4, [1, 3, 2], dur)).toEqual([3, 2, 1])
+  })
+
+  it('punto adentro de un polígono', () => {
+    const cuadrado: [number, number][] = [
+      [0, 0],
+      [10, 0],
+      [10, 10],
+      [0, 10],
+    ]
+    expect(adentro(5, 5, cuadrado)).toBe(true)
+    expect(adentro(15, 5, cuadrado)).toBe(false)
+  })
+})
+
+describe('línea de tiempo', () => {
+  const jornada: JornadaOpt = {
+    id: '1',
+    inicio: 420,
+    cargaMin: 30,
+    cargaMinPorBulto: 0,
+    pagasMin: 480,
+    extraMaxMin: 0,
+    vueltasMax: 2,
+    finModo: 'ultima_entrega',
+    costoServicio: 600_000,
+    costoHoraExtra: 60_000,
+    redondeoExtra: { tipo: 'exacto' },
+    costoRegresoOperario: 0,
+    costoKm: 0,
+    citada: true,
+    habilidades: [],
+  }
+  const dur = [
+    [0, 600, 1200],
+    [600, 0, 600],
+    [1200, 600, 0],
+  ]
+  const p = (id: string, nodo: number, ventanas: ParadaOpt['ventanas'] = []): ParadaOpt => ({ id, nodo, bultos: 10, atencionMin: 15, ventanas, requiere: [], prioridad: 1 })
+
+  it('carga, manejo, espera, entrega, regreso entre vueltas y el regreso que no se paga', () => {
+    const plan = evaluarJornada({ matriz: { duracion: dur, distancia: dur }, trafico: [] }, jornada, [[p('7', 1, [{ desde: 500, hasta: 600 }])], [p('8', 2)]])
+    const ts = tramos(plan)
+    expect(ts.map((t) => t.tipo)).toEqual(['carga', 'manejo', 'espera', 'atencion', 'regreso', 'carga', 'manejo', 'atencion', 'fantasma'])
+    expect(ts[0]).toMatchObject({ desde: 420, hasta: 450 })
+    // Llega 460, espera hasta las 500 (abre la ventana), atiende hasta 515.
+    expect(ts[2]).toMatchObject({ tipo: 'espera', desde: 460, hasta: 500, destinoId: 7, numero: 1 })
+    expect(ts[3]).toMatchObject({ tipo: 'atencion', desde: 500, hasta: 515 })
+    expect(ts[7]).toMatchObject({ tipo: 'atencion', destinoId: 8, numero: 2 })
+    const fantasma = ts[8]
+    expect(fantasma.desde).toBe(plan.fin)
+    expect(fantasma.hasta - fantasma.desde).toBe(20)
+  })
+})
+
+describe('filtros de pendientes', () => {
+  const d = (id: number, extra: Partial<DestinoPlan>): DestinoPlan => ({
+    id,
+    nombre: `D${id}`,
+    direccion: 'Calle 1',
+    localidad: null,
+    lat: -34.6,
+    lng: -58.4,
+    esExpreso: false,
+    geoRevisar: false,
+    geoPrecision: null,
+    ventanas: [],
+    requiere: [],
+    telefono: null,
+    notas: null,
+    atencionMin: 10,
+    bultos: 10,
+    kg: 0,
+    remitos: 1,
+    importe: 0,
+    cargaMasVieja: '2026-10-05T12:00:00.000Z',
+    cargaMasNueva: '2026-10-05T12:00:00.000Z',
+    prioridad: 1,
+    ...extra,
+  })
+  const destinos = [
+    d(1, { bultos: 50, esExpreso: true, nombre: 'Expreso Oliva' }),
+    d(2, { bultos: 5, cargaMasVieja: '2026-09-28T12:00:00.000Z', cargaMasNueva: '2026-09-28T12:00:00.000Z' }),
+    d(3, { bultos: 120 }),
+  ]
+  const pedidos = [{ id: 9, nombre: 'RI/00480', destinoId: 3, clienteNombre: 'MARTIGNONE CLAUDIO', venta: 'S47009', expreso: null, codigoWms: 'T16416' } as PedidoPlan]
+  const indice = indiceBusqueda(destinos, pedidos)
+
+  it('últimos 3 días hábiles hasta la fecha del plan (salta el fin de semana)', () => {
+    expect(desdeDiasHabiles('2026-10-06', 3)).toBe('2026-10-02')
+    expect(desdeDiasHabiles('2026-10-08', 3)).toBe('2026-10-06')
+    const r = filtrar(destinos, FILTROS_INICIALES, '2026-10-06', indice)
+    expect(r.map((x) => x.id)).toEqual([3, 1])
+    expect(filtrar(destinos, { ...FILTROS_INICIALES, recientes: false }, '2026-10-06', indice)).toHaveLength(3)
+  })
+
+  it('expresos, bultos, búsqueda por remito o cliente, y orden', () => {
+    const todo = { ...FILTROS_INICIALES, recientes: false }
+    expect(filtrar(destinos, { ...todo, tipo: 'expresos' }, '2026-10-06', indice).map((x) => x.id)).toEqual([1])
+    expect(filtrar(destinos, { ...todo, bultosMin: 30 }, '2026-10-06', indice).map((x) => x.id)).toEqual([3, 1])
+    expect(filtrar(destinos, { ...todo, texto: 'martignone' }, '2026-10-06', indice).map((x) => x.id)).toEqual([3])
+    expect(filtrar(destinos, { ...todo, texto: 'RI/00480' }, '2026-10-06', indice).map((x) => x.id)).toEqual([3])
+    expect(filtrar(destinos, { ...todo, orden: 'antiguedad' }, '2026-10-06', indice)[0].id).toBe(2)
+  })
+})
