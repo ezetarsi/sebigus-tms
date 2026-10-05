@@ -1,0 +1,332 @@
+/**
+ * Lo puro de la pantalla Planificar: operaciones sobre la asignación (inmutables, para poder
+ * deshacer), el orden más corto del lazo, los tramos de la línea de tiempo y los filtros de
+ * pendientes. Sin React ni mapa: se prueba con vitest.
+ */
+import type { JornadaPlan, VueltaPlan } from '@shared/optimizador/tipos'
+import type { AsignacionJornada, DestinoPlan, ItemAsignacion, PedidoPlan } from '@shared/planes/tipos'
+
+export type Asig = AsignacionJornada[]
+
+// ───────────────────────────── Dónde está cada destino ─────────────────────────────
+
+export type Ubicacion = {
+  jornadaId: number
+  /** Índice de la vuelta en la asignación (puede haber vueltas vacías recién creadas). */
+  vuelta: number
+  /** Índice dentro de la vuelta. */
+  orden: number
+  /** Número de parada en la jornada (1..n, contando todas las vueltas). */
+  numero: number
+  /** Número de vuelta contando sólo las que tienen paradas (1..n). */
+  numeroVuelta: number
+  item: ItemAsignacion
+}
+
+export function ubicaciones(a: Asig): Map<number, Ubicacion> {
+  const m = new Map<number, Ubicacion>()
+  for (const j of a) {
+    let numero = 0
+    let numeroVuelta = 0
+    j.vueltas.forEach((v, vi) => {
+      if (v.length) numeroVuelta++
+      v.forEach((item, oi) => m.set(item.destinoId, { jornadaId: j.jornadaId, vuelta: vi, orden: oi, numero: ++numero, numeroVuelta, item }))
+    })
+  }
+  return m
+}
+
+/** El plan (evaluado) de la vuelta `vi` de la asignación, salteando las vacías. */
+export function vueltaDelPlan(vueltas: ItemAsignacion[][], plan: JornadaPlan | undefined, vi: number): VueltaPlan | undefined {
+  if (!plan || !vueltas[vi]?.length) return undefined
+  const k = vueltas.slice(0, vi).filter((v) => v.length).length
+  return plan.vueltas[k]
+}
+
+// ───────────────────────────── Operaciones ─────────────────────────────
+
+function sin(a: Asig, ids: Set<number>): Asig {
+  return a.map((j) => ({ ...j, vueltas: j.vueltas.map((v) => (v.some((it) => ids.has(it.destinoId)) ? v.filter((it) => !ids.has(it.destinoId)) : v)) }))
+}
+
+/** Saca vueltas vacías, salvo la que se indica (la activa recién creada). */
+function compactar(a: Asig, conservar?: { jornadaId: number; vuelta: number }): Asig {
+  return a.map((j) => {
+    if (!j.vueltas.some((v) => !v.length)) return j
+    const vueltas = j.vueltas.filter((v, i) => v.length || (conservar && conservar.jornadaId === j.jornadaId && conservar.vuelta === i))
+    return { ...j, vueltas }
+  })
+}
+
+export function quitar(a: Asig, destinoIds: number[]): Asig {
+  return compactar(sin(a, new Set(destinoIds)))
+}
+
+/**
+ * Suma destinos al final de una vuelta (los saca de donde estuvieran). Si la vuelta no existe se
+ * crea. Devuelve también el índice real de la vuelta (puede cambiar al compactar).
+ */
+export function sumar(a: Asig, jornadaId: number, vuelta: number, destinoIds: number[], items: Map<number, ItemAsignacion> = new Map()): { asig: Asig; vuelta: number } {
+  const ids = new Set(destinoIds)
+  const base = sin(a, ids)
+  let real = vuelta
+  const nueva = base.map((j) => {
+    if (j.jornadaId !== jornadaId) return j
+    const vueltas = j.vueltas.map((v) => v.slice())
+    while (vueltas.length <= vuelta) vueltas.push([])
+    // Al pasar de un camión a otro se pierde lo fijado (era de aquel camión).
+    vueltas[vuelta].push(...destinoIds.map((d) => ({ destinoId: d, ...(items.get(d) ?? {}) })))
+    // Vacías antes de la que se usa se van.
+    const antes = vueltas.slice(0, vuelta).filter((v) => !v.length).length
+    real = vuelta - antes
+    return { ...j, vueltas: vueltas.filter((v, i) => v.length || i === vuelta) }
+  })
+  return { asig: compactar(nueva), vuelta: real }
+}
+
+/** Una vuelta vacía al final (para empezar a conectar desde el depósito de nuevo). */
+export function nuevaVuelta(a: Asig, jornadaId: number): { asig: Asig; vuelta: number } {
+  let vuelta = 0
+  const asig = compactar(a).map((j) => {
+    if (j.jornadaId !== jornadaId) return j
+    vuelta = j.vueltas.length
+    return { ...j, vueltas: [...j.vueltas, []] }
+  })
+  return { asig, vuelta }
+}
+
+/** Parte la vuelta: desde este destino (incluido) en adelante va en una vuelta nueva a continuación. */
+export function vueltaDesde(a: Asig, destinoId: number): Asig {
+  const u = ubicaciones(a).get(destinoId)
+  if (!u || u.orden === 0) {
+    if (!u) return a
+    // Ya es la primera de su vuelta: la vuelta anterior queda como está y no hay nada que partir.
+    return a
+  }
+  return a.map((j) => {
+    if (j.jornadaId !== u.jornadaId) return j
+    const v = j.vueltas[u.vuelta]
+    const vueltas = [...j.vueltas.slice(0, u.vuelta), v.slice(0, u.orden), v.slice(u.orden), ...j.vueltas.slice(u.vuelta + 1)]
+    return { ...j, vueltas }
+  })
+}
+
+/** Fijar al camión / fijar también el orden (ordenFijo implica fija; desfijar saca los dos). */
+export function alternarFija(a: Asig, destinoId: number, campo: 'fija' | 'ordenFijo'): Asig {
+  return a.map((j) => ({
+    ...j,
+    vueltas: j.vueltas.map((v) =>
+      v.map((it) => {
+        if (it.destinoId !== destinoId) return it
+        if (campo === 'ordenFijo') return it.ordenFijo ? { ...it, ordenFijo: false } : { ...it, fija: true, ordenFijo: true }
+        return it.fija ? { ...it, fija: false, ordenFijo: false } : { ...it, fija: true }
+      }),
+    ),
+  }))
+}
+
+export function fijarTodas(a: Asig, jornadaId: number, valor: boolean): Asig {
+  return a.map((j) => (j.jornadaId !== jornadaId ? j : { ...j, vueltas: j.vueltas.map((v) => v.map((it) => ({ ...it, fija: valor, ordenFijo: valor ? it.ordenFijo : false }))) }))
+}
+
+export function reemplazarVueltas(a: Asig, jornadaId: number, vueltas: ItemAsignacion[][]): Asig {
+  return compactar(a.map((j) => (j.jornadaId === jornadaId ? { ...j, vueltas } : j)))
+}
+
+export function vaciar(a: Asig, jornadaId: number): Asig {
+  return a.map((j) => (j.jornadaId === jornadaId ? { ...j, vueltas: [] } : j))
+}
+
+/** La asignación sin vueltas vacías (lo que se guarda y se compara). */
+export function limpia(a: Asig): Asig {
+  return a.map((j) => ({ jornadaId: j.jornadaId, vueltas: j.vueltas.filter((v) => v.length) }))
+}
+
+export function iguales(a: Asig, b: Asig): boolean {
+  return JSON.stringify(limpia(a)) === JSON.stringify(limpia(b))
+}
+
+// ───────────────────────────── Orden más corto (lazo) ─────────────────────────────
+
+/**
+ * Orden más corto para recorrer `nodos` saliendo de `desde` (camino abierto: no vuelve).
+ * Vecino más cercano y después 2-opt. `dur[i][j]` en segundos.
+ */
+export function ordenMasCorto(desde: number, nodos: number[], dur: number[][]): number[] {
+  if (nodos.length < 2) return nodos.slice()
+  const quedan = new Set(nodos)
+  const ruta: number[] = []
+  let actual = desde
+  while (quedan.size) {
+    let mejor = -1
+    let mejorT = Infinity
+    for (const n of quedan) {
+      const t = dur[actual][n]
+      if (t < mejorT) {
+        mejorT = t
+        mejor = n
+      }
+    }
+    ruta.push(mejor)
+    quedan.delete(mejor)
+    actual = mejor
+  }
+  const costo = (r: number[]) => {
+    let c = 0
+    let prev = desde
+    for (const n of r) {
+      c += dur[prev][n]
+      prev = n
+    }
+    return c
+  }
+  let mejorCosto = costo(ruta)
+  let mejoro = true
+  let vueltas = 0
+  while (mejoro && vueltas++ < 50) {
+    mejoro = false
+    for (let i = 0; i < ruta.length - 1; i++) {
+      for (let k = i + 1; k < ruta.length; k++) {
+        const prueba = [...ruta.slice(0, i), ...ruta.slice(i, k + 1).reverse(), ...ruta.slice(k + 1)]
+        const c = costo(prueba)
+        if (c < mejorCosto - 1e-9) {
+          ruta.splice(0, ruta.length, ...prueba)
+          mejorCosto = c
+          mejoro = true
+        }
+      }
+    }
+  }
+  return ruta
+}
+
+/** ¿El punto (x, y) está adentro del polígono? (rayo par/impar) */
+export function adentro(x: number, y: number, poligono: [number, number][]): boolean {
+  let dentro = false
+  for (let i = 0, j = poligono.length - 1; i < poligono.length; j = i++) {
+    const [xi, yi] = poligono[i]
+    const [xj, yj] = poligono[j]
+    if (yi > y !== yj > y && x < ((xj - xi) * (y - yi)) / (yj - yi || 1e-12) + xi) dentro = !dentro
+  }
+  return dentro
+}
+
+// ───────────────────────────── Línea de tiempo ─────────────────────────────
+
+export type TipoTramo = 'carga' | 'manejo' | 'espera' | 'atencion' | 'regreso' | 'fantasma'
+
+export type Tramo = {
+  tipo: TipoTramo
+  desde: number
+  hasta: number
+  /** Número de vuelta (1..n). */
+  vuelta: number
+  /** Parada (id del destino) a la que va o en la que está. */
+  destinoId?: number
+  /** Número de parada en la jornada. */
+  numero?: number
+}
+
+/**
+ * Los tramos de una jornada evaluada: carga en el depósito, manejo, espera por la ventana, atención,
+ * regreso al depósito entre vueltas (o al final si termina en el depósito) y el regreso que ya no se
+ * paga (fantasma) si se libera en la última entrega.
+ */
+export function tramos(plan: JornadaPlan): Tramo[] {
+  const salida: Tramo[] = []
+  let t = plan.inicio
+  let numero = 0
+  for (const v of plan.vueltas) {
+    if (v.salida > t + 1e-9) salida.push({ tipo: 'carga', desde: t, hasta: v.salida, vuelta: v.numero })
+    t = v.salida
+    for (const p of v.paradas) {
+      numero++
+      const destinoId = Number(p.id)
+      if (p.llegada > t + 1e-9) salida.push({ tipo: 'manejo', desde: t, hasta: p.llegada, vuelta: v.numero, destinoId, numero })
+      if (p.inicio > p.llegada + 1e-9) salida.push({ tipo: 'espera', desde: p.llegada, hasta: p.inicio, vuelta: v.numero, destinoId, numero })
+      salida.push({ tipo: 'atencion', desde: p.inicio, hasta: p.salida, vuelta: v.numero, destinoId, numero })
+      t = p.salida
+    }
+    if (v.regreso != null) {
+      salida.push({ tipo: 'regreso', desde: t, hasta: v.regreso, vuelta: v.numero })
+      t = v.regreso
+    }
+  }
+  if (plan.paradas && plan.regresoNoPagoMin > 0 && plan.vueltas[plan.vueltas.length - 1]?.regreso == null) {
+    salida.push({ tipo: 'fantasma', desde: plan.fin, hasta: plan.fin + plan.regresoNoPagoMin, vuelta: plan.vueltas.length })
+  }
+  return salida
+}
+
+// ───────────────────────────── Filtros de pendientes ─────────────────────────────
+
+export type Filtros = {
+  texto: string
+  /** Sólo los cargados en los últimos 3 días hábiles (hasta la fecha del plan). */
+  recientes: boolean
+  tipo: 'todos' | 'expresos' | 'clientes'
+  bultosMin: number
+  orden: 'bultos' | 'antiguedad' | 'nombre'
+}
+
+export const FILTROS_INICIALES: Filtros = { texto: '', recientes: true, tipo: 'todos', bultosMin: 0, orden: 'bultos' }
+
+/** La fecha (aaaa-mm-dd) que queda `n` días hábiles atrás contando la del plan (n = 3 → hoy y los 2 hábiles anteriores). */
+export function desdeDiasHabiles(fecha: string, n: number): string {
+  const d = new Date(`${fecha}T12:00:00Z`)
+  let contados = 0
+  for (;;) {
+    const dow = d.getUTCDay()
+    if (dow !== 0 && dow !== 6) contados++
+    if (contados >= n) break
+    d.setUTCDate(d.getUTCDate() - 1)
+  }
+  return d.toISOString().slice(0, 10)
+}
+
+/** Fecha de carga (ISO con hora UTC) → aaaa-mm-dd de Buenos Aires. */
+export function diaBA(iso: string): string {
+  return new Date(Date.parse(iso) - 3 * 3600_000).toISOString().slice(0, 10)
+}
+
+export function normalizar(s: string): string {
+  return s
+    .normalize('NFD')
+    .replace(/[̀-ͯ]/g, '')
+    .toLowerCase()
+}
+
+/** Texto en el que se busca: nombre, dirección y localidad del destino; remito, cliente, venta y expreso. */
+export function indiceBusqueda(destinos: DestinoPlan[], pedidos: PedidoPlan[]): Map<number, string> {
+  const m = new Map<number, string>()
+  for (const d of destinos) m.set(d.id, normalizar(`${d.nombre} ${d.direccion} ${d.localidad ?? ''}`))
+  for (const p of pedidos) m.set(p.destinoId, `${m.get(p.destinoId) ?? ''} ${normalizar(`${p.nombre} ${p.clienteNombre} ${p.venta ?? ''} ${p.expreso ?? ''} ${p.codigoWms ?? ''}`)}`)
+  return m
+}
+
+export function filtrar(destinos: DestinoPlan[], f: Filtros, fecha: string, indice: Map<number, string>): DestinoPlan[] {
+  const limite = f.recientes ? desdeDiasHabiles(fecha, 3) : null
+  const palabras = normalizar(f.texto).split(/\s+/).filter(Boolean)
+  const lista = destinos.filter((d) => {
+    if (limite && d.cargaMasNueva && diaBA(d.cargaMasNueva) < limite) return false
+    if (f.tipo === 'expresos' && !d.esExpreso) return false
+    if (f.tipo === 'clientes' && d.esExpreso) return false
+    if (d.bultos < f.bultosMin) return false
+    if (palabras.length) {
+      const texto = indice.get(d.id) ?? ''
+      if (!palabras.every((p) => texto.includes(p))) return false
+    }
+    return true
+  })
+  const porNombre = (a: DestinoPlan, b: DestinoPlan) => a.nombre.localeCompare(b.nombre, 'es')
+  if (f.orden === 'nombre') lista.sort(porNombre)
+  else if (f.orden === 'antiguedad') lista.sort((a, b) => (a.cargaMasVieja ?? '9').localeCompare(b.cargaMasVieja ?? '9') || b.bultos - a.bultos)
+  else lista.sort((a, b) => b.bultos - a.bultos || porNombre(a, b))
+  return lista
+}
+
+/** Días corridos desde la carga más vieja hasta la fecha del plan. */
+export function diasEsperando(d: Pick<DestinoPlan, 'cargaMasVieja'>, fecha: string): number | null {
+  if (!d.cargaMasVieja) return null
+  return Math.max(0, Math.round((Date.parse(`${fecha}T12:00:00Z`) - Date.parse(`${diaBA(d.cargaMasVieja)}T12:00:00Z`)) / 86_400_000))
+}

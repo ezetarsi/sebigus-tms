@@ -1,135 +1,725 @@
 /**
- * Planificar (versión base): los pedidos pendientes agrupados por destino, en el mapa.
- * La pantalla completa (jornadas, conectar puntos, sugerido, línea de tiempo) la construye el
- * módulo del planificador sobre esto.
+ * Planificar: la pantalla principal. Mapa a pantalla completa con todo lo que hay que entregar y los
+ * camiones del día; el analista elige un camión y va conectando puntos (o arrastra un lazo), o pide
+ * un sugerido. Los tiempos y costos se recalculan en vivo con evaluarJornada en cada clic.
+ *
+ *  - Izquierda: Pendientes (por destino, con filtros) y Camiones (tarjetas).
+ *  - Arriba: los números del día y las acciones (deshacer, sugerir, confirmar).
+ *  - Derecha: la ruta del camión elegido (ordenable).
+ *  - Abajo: la línea de tiempo de todas las jornadas.
+ *
+ * Atajos: 1–9 elige camión, Esc sale del modo, Ctrl+Z / Ctrl+Y deshace y rehace.
  */
-import type { FeatureCollection } from 'geojson'
-import { MapPin, Package, RefreshCw } from 'lucide-react'
-import { useMemo } from 'react'
+import type { Map as MapaML } from 'maplibre-gl'
+import { AnimatePresence, motion } from 'motion/react'
+import { ChevronLeft, ChevronRight, CloudCheck, CloudOff, Crosshair, Loader2, Lock, MousePointerClick, RefreshCw, TriangleAlert } from 'lucide-react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import { toast } from 'sonner'
-import { post } from '@/lib/api'
-import { entero, numero } from '@/lib/formato'
-import { useDatos } from '@/lib/useDatos'
-import { useVivo } from '@/lib/vivo'
-import { Mapa, useCapa, useFuente } from '@/mapa/Mapa'
+import { useLocation, useParams } from 'wouter'
+import { indiceNodos } from '@shared/planes/armar'
+import { fechaBA, minutoBA } from '@shared/tiempo'
+import type { ModoSugerir, PedidoPlan, PlanDia, Propuesta, ResultadoConfirmar } from '@shared/planes/tipos'
+import { patch, post } from '@/lib/api'
+import { useSesion } from '@/lib/auth'
+import { cn } from '@/lib/cn'
+import { entero, fechaCorta } from '@/lib/formato'
+import { encuadrar, Mapa } from '@/mapa/Mapa'
 import { Boton } from '@/ui/Boton'
-import { Cargando } from '@/ui/Estados'
+import { Dialogo } from '@/ui/Dialogo'
+import { Cargando, MensajeError } from '@/ui/Estados'
 import { Insignia } from '@/ui/Insignia'
 import { Panel } from '@/ui/Panel'
+import { Pista } from '@/ui/Pista'
+import { Barra } from './Barra'
+import { Camiones } from './Camiones'
+import { CapasPlan, type AccionesMapa } from './CapasPlan'
+import { Confirmar } from './Confirmar'
+import { EditarJornada } from './EditarJornada'
+import { Hojas } from './Hojas'
+import { LineaTiempo } from './LineaTiempo'
+import { MenuParada, type AccionesMenu, type EstadoMenu } from './MenuParada'
+import { alternarFija, filtrar, FILTROS_INICIALES, indiceBusqueda, limpia, nuevaVuelta, ordenMasCorto, quitar, reemplazarVueltas, sumar, vaciar, vueltaDesde, type Filtros } from './modelo'
+import { PanelPropuesta } from './PanelPropuesta'
+import { Pendientes } from './Pendientes'
+import { Segmentado, Tecla, useRecordado } from './piezas'
+import { Ruta, type AccionesRuta } from './Ruta'
+import { TarjetaMapa } from './TarjetaMapa'
+import { pedir, usePlan } from './usePlan'
 
-type Destino = { id: number; nombre: string; direccion: string; lat: number | null; lng: number | null; esExpreso: boolean; geoRevisar: boolean }
-type Pedido = { id: number; nombre: string; bultos: number; clienteNombre: string; expreso: string | null; estado: string }
-type Fila = { pedido: Pedido; destino: Destino | null }
+const RX_FECHA = /^\d{4}-\d{2}-\d{2}$/
+const IZQ = 372
+const MARGEN = 12
 
-export type GrupoDestino = { destino: Destino; pedidos: Pedido[]; bultos: number }
-
-export function agrupar(filas: Fila[]): GrupoDestino[] {
-  const m = new Map<number, GrupoDestino>()
-  for (const f of filas) {
-    if (!f.destino) continue
-    const g = m.get(f.destino.id) ?? { destino: f.destino, pedidos: [], bultos: 0 }
-    g.pedidos.push(f.pedido)
-    g.bultos += f.pedido.bultos
-    m.set(f.destino.id, g)
-  }
-  return [...m.values()].sort((a, b) => b.bultos - a.bultos)
+/** Hoy; pasado el mediodía, el próximo día hábil (se planifica el día siguiente). */
+export function fechaPorDefecto(ahora = new Date()): string {
+  const hoy = fechaBA(ahora)
+  if (minutoBA(ahora) < 13 * 60) return hoy
+  return proximoHabil(hoy, 1)
 }
 
-function CapasDestinos({ grupos }: { grupos: GrupoDestino[] }) {
-  const fc = useMemo<FeatureCollection>(
-    () => ({
-      type: 'FeatureCollection',
-      features: grupos
-        .filter((g) => g.destino.lat != null)
-        .map((g) => ({
-          type: 'Feature',
-          geometry: { type: 'Point', coordinates: [g.destino.lng!, g.destino.lat!] },
-          properties: { id: g.destino.id, bultos: g.bultos, expreso: g.destino.esExpreso, revisar: g.destino.geoRevisar },
-        })),
-    }),
-    [grupos],
-  )
-  useFuente('destinos', fc)
-  useCapa({
-    id: 'destinos-halo',
-    type: 'circle',
-    source: 'destinos',
-    paint: { 'circle-radius': ['interpolate', ['linear'], ['get', 'bultos'], 1, 9, 400, 26], 'circle-color': '#df1484', 'circle-opacity': 0.18, 'circle-blur': 0.6 },
-  })
-  useCapa({
-    id: 'destinos-punto',
-    type: 'circle',
-    source: 'destinos',
-    paint: {
-      'circle-radius': ['interpolate', ['linear'], ['get', 'bultos'], 1, 4, 400, 12],
-      'circle-color': ['case', ['get', 'revisar'], '#f08a01', ['get', 'expreso'], '#00a8e2', '#df1484'],
-      'circle-stroke-color': '#ffffff',
-      'circle-stroke-width': 1.5,
-    },
-  })
-  return null
+function proximoHabil(fecha: string, paso: 1 | -1): string {
+  const d = new Date(`${fecha}T12:00:00Z`)
+  do d.setUTCDate(d.getUTCDate() + paso)
+  while (d.getUTCDay() === 0 || d.getUTCDay() === 6)
+  return d.toISOString().slice(0, 10)
 }
 
 export function Planificar() {
-  const { datos, cargando, recargar } = useDatos<Fila[]>('/api/pedidos?estados=pendiente')
-  useVivo(['pedidos'], (e) => {
-    if (e.tipo === 'sincronizado' || e.tipo === 'destino-ubicado') void recargar()
-  })
-  const grupos = useMemo(() => agrupar(datos ?? []), [datos])
-  const sinUbicar = grupos.filter((g) => g.destino.lat == null).length
-  const bultos = grupos.reduce((s, g) => s + g.bultos, 0)
+  const params = useParams<{ fecha?: string }>()
+  const fecha = params.fecha && RX_FECHA.test(params.fecha) ? params.fecha : fechaPorDefecto()
+  return <PantallaPlan key={fecha} fecha={fecha} />
+}
 
-  const sincronizar = async () => {
+function PantallaPlan({ fecha }: { fecha: string }) {
+  const plan = usePlan(fecha)
+  const { dia, propuesta } = plan
+  const { puedeEditar } = useSesion()
+  const editable = plan.editable && puedeEditar && !propuesta
+  const [, navegar] = useLocation()
+
+  const [tab, setTab] = useRecordado<'pendientes' | 'camiones'>('tms:planificar:tab', 'pendientes')
+  const [filtros, setFiltrosCrudo] = useRecordado<Filtros>('tms:planificar:filtros', FILTROS_INICIALES)
+  const setFiltros = useCallback((fn: (p: Filtros) => Filtros) => setFiltrosCrudo((p) => fn(p)), [setFiltrosCrudo])
+  const [sel, setSel] = useState<number | null>(null)
+  const [vueltaActiva, setVueltaActiva] = useState<Record<number, number>>({})
+  const [hover, setHover] = useState<number | null>(null)
+  const [ubicando, setUbicando] = useState<number | null>(null)
+  const [menu, setMenu] = useState<EstadoMenu | null>(null)
+  const [editar, setEditar] = useState<number | null>(null)
+  const [confirmar, setConfirmar] = useState<{ fase: 'revisar' | 'listo'; resultado?: ResultadoConfirmar } | null>(null)
+  const [hojas, setHojas] = useState<{ ids: number[]; tipo: 'ruta' | 'carga' } | null>(null)
+  const [sugiriendo, setSugiriendo] = useState(false)
+  const [optimizandoOrden, setOptimizandoOrden] = useState(false)
+  const [altoTiempo, setAltoTiempo] = useState(150)
+  const mapaRef = useRef<MapaML | null>(null)
+
+  // ── Derivados
+  const indice = useMemo(() => indiceBusqueda(dia?.destinos ?? [], dia?.pedidos ?? []), [dia?.destinos, dia?.pedidos])
+  const pendientesFiltrados = useMemo(() => filtrar(plan.pendientes, filtros, fecha, indice), [plan.pendientes, filtros, fecha, indice])
+  const remitosPorDestino = useMemo(() => {
+    const m = new Map<number, PedidoPlan[]>()
+    for (const p of dia?.pedidos ?? []) m.set(p.destinoId, [...(m.get(p.destinoId) ?? []), p])
+    return m
+  }, [dia?.pedidos])
+  const jornadaSel = dia?.jornadas.find((j) => j.id === sel) ?? null
+  const vueltasSel = useMemo(() => plan.vista.find((a) => a.jornadaId === sel)?.vueltas ?? [], [plan.vista, sel])
+  const vueltaDe = useCallback(
+    (jornadaId: number) => {
+      const vs = plan.asignacion.find((a) => a.jornadaId === jornadaId)?.vueltas ?? []
+      const v = vueltaActiva[jornadaId]
+      return v != null && v < Math.max(vs.length, 1) ? v : Math.max(0, vs.length - 1)
+    },
+    [plan.asignacion, vueltaActiva],
+  )
+
+  // Si el camión elegido desaparece (lo sacaron), se suelta.
+  useEffect(() => {
+    if (sel != null && dia && !dia.jornadas.some((j) => j.id === sel)) setSel(null)
+  }, [dia, sel])
+
+  // ── Mapa: encuadre inicial y "volar a"
+  const margenMapa = useCallback(() => ({ left: IZQ + MARGEN * 3, right: sel != null ? IZQ + MARGEN * 3 : 60, top: 110, bottom: altoTiempo + 40 }), [sel, altoTiempo])
+  const encuadrado = useRef(false)
+  useEffect(() => {
+    const m = mapaRef.current
+    if (!m || !dia || encuadrado.current) return
+    encuadrado.current = true
+    // Lo que está a más de ~70 km del depósito (algún expreso del interior mal ubicado) no manda en el encuadre.
+    const cerca = (lat: number, lng: number) => Math.abs(lat - dia.deposito.lat) < 0.65 && Math.abs(lng - dia.deposito.lng) < 0.8
+    const puntos: [number, number][] = [[dia.deposito.lng, dia.deposito.lat]]
+    for (const d of dia.destinos)
+      if (d.lat != null && d.lng != null && cerca(d.lat, d.lng) && (plan.ubic.has(d.id) || pendientesFiltrados.some((x) => x.id === d.id))) puntos.push([d.lng, d.lat])
+    encuadrar(m, puntos, margenMapa())
+  }, [dia, plan.ubic, pendientesFiltrados, margenMapa])
+
+  const enfocar = useCallback(
+    (destinoId: number) => {
+      const d = plan.destinosPorId.get(destinoId)
+      const m = mapaRef.current
+      if (!d || d.lat == null || !m) return
+      m.easeTo({ center: [d.lng!, d.lat], zoom: Math.max(m.getZoom(), 13.5), padding: margenMapa(), duration: 500 })
+      setHover(destinoId)
+    },
+    [plan.destinosPorId, margenMapa],
+  )
+
+  // ── Acciones sobre la asignación
+  const sumarA = useCallback(
+    (jornadaId: number, destinoIds: number[], vuelta?: number) => {
+      const vi = vuelta ?? vueltaDe(jornadaId)
+      plan.cambiar((a) => {
+        const r = sumar(a, jornadaId, vi, destinoIds)
+        if (r.vuelta !== vi) setVueltaActiva((x) => ({ ...x, [jornadaId]: r.vuelta }))
+        return r.asig
+      })
+    },
+    [plan, vueltaDe],
+  )
+
+  const clicDestino = useCallback(
+    (destinoId: number, x: number, y: number) => {
+      const u = plan.ubic.get(destinoId)
+      if (editable && sel != null) {
+        if (u?.jornadaId === sel) plan.cambiar((a) => quitar(a, [destinoId]))
+        else {
+          if (u) {
+            const otro = dia?.jornadas.find((j) => j.id === u.jornadaId)
+            toast.message(`Pasó de ${otro?.vehiculo.nombre ?? 'otro camión'} a ${jornadaSel?.vehiculo.nombre}`)
+          }
+          sumarA(sel, [destinoId])
+        }
+        return
+      }
+      if (u) {
+        setSel(u.jornadaId)
+        setHover(destinoId)
+      } else if (editable) setMenu({ destinoId, x, y })
+    },
+    [plan, editable, sel, dia, jornadaSel, sumarA],
+  )
+
+  const lazo = useCallback(
+    (ids: number[]) => {
+      if (!editable || sel == null) {
+        toast.message('Para tomar varios: elegí un camión (1–9) y arrastrá con Shift.')
+        return
+      }
+      const nuevos = ids.filter((id) => !plan.ubic.has(id))
+      if (!nuevos.length) return
+      const m = plan.matriz
+      let orden = nuevos
+      if (m) {
+        const nodos = indiceNodos(m)
+        const vs = plan.asignacion.find((a) => a.jornadaId === sel)?.vueltas ?? []
+        const ultima = vs[vueltaDe(sel)]?.at(-1)
+        const desde = ultima ? (nodos.get(ultima.destinoId) ?? 0) : 0
+        const conNodo = nuevos.filter((id) => nodos.has(id))
+        const ordenados = ordenMasCorto(
+          desde,
+          conNodo.map((id) => nodos.get(id)!),
+          m.duracion,
+        )
+        const deNodo = new Map(conNodo.map((id) => [nodos.get(id)!, id]))
+        orden = [...ordenados.map((n) => deNodo.get(n)!), ...nuevos.filter((id) => !nodos.has(id))]
+      }
+      sumarA(sel, orden)
+      toast.success(`${orden.length} destino${orden.length === 1 ? '' : 's'} sumado${orden.length === 1 ? '' : 's'} en el orden más corto`)
+    },
+    [editable, sel, plan, vueltaDe, sumarA],
+  )
+
+  const ubicar = useCallback(
+    async (lng: number, lat: number) => {
+      if (ubicando == null) return
+      const d = plan.destinosPorId.get(ubicando)
+      try {
+        await patch(`/api/destinos/${ubicando}`, { lat, lng })
+        toast.success(`${d?.nombre ?? 'El destino'} quedó ubicado`)
+        setUbicando(null)
+        await plan.refrescar()
+        void plan.cargarMatriz()
+      } catch (e) {
+        toast.error((e as Error).message)
+      }
+    },
+    [ubicando, plan],
+  )
+
+  const accionesMapa = useMemo<AccionesMapa>(
+    () => ({
+      alClic: clicDestino,
+      alMenu: (destinoId, x, y) => editable && setMenu({ destinoId, x, y }),
+      alLazo: lazo,
+      alUbicar: (lng, lat) => void ubicar(lng, lat),
+      alHover: setHover,
+    }),
+    [clicDestino, editable, lazo, ubicar],
+  )
+
+  const accionesMenu = useMemo<AccionesMenu>(
+    () => ({
+      alFijar: (id, campo) => plan.cambiar((a) => alternarFija(a, id, campo)),
+      alMover: (id, jornadaId) => {
+        sumarA(jornadaId, [id])
+      },
+      alVueltaDesde: (id) => plan.cambiar((a) => vueltaDesde(a, id)),
+      alQuitar: (id) => plan.cambiar((a) => quitar(a, [id])),
+      alEnfocar: enfocar,
+    }),
+    [plan, sumarA, enfocar],
+  )
+
+  const optimizarOrden = useCallback(async () => {
+    if (sel == null) return
+    setOptimizandoOrden(true)
     try {
-      await post('/api/sistema/sincronizar')
-      toast.success('Odoo leído')
-      void recargar()
+      const p = await pedir<Propuesta>(`/api/planes/${fecha}/sugerir`, 'POST', { modo: 'orden', jornadaIds: [sel], asignacion: limpia(plan.asignacion) })
+      const nueva = p.asignacion.find((a) => a.jornadaId === sel)
+      if (!nueva) return
+      plan.cambiar((a) => reemplazarVueltas(a, sel, nueva.vueltas))
+      const ahorro = p.antes.metros - p.despues.metros
+      const minutos = p.antes.pagoMin + p.antes.extraMin - (p.despues.pagoMin + p.despues.extraMin)
+      toast.success(ahorro > 50 ? `Orden optimizado: ${(ahorro / 1000).toLocaleString('es-AR', { maximumFractionDigits: 1 })} km menos` : 'Ya estaba en el mejor orden', {
+        description: minutos > 0.5 ? `Termina ${Math.round(minutos)} min antes.` : undefined,
+        action: ahorro > 50 ? { label: 'Deshacer', onClick: () => plan.deshacer() } : undefined,
+      })
+    } catch (e) {
+      toast.error((e as Error).message)
+    } finally {
+      setOptimizandoOrden(false)
+    }
+  }, [sel, fecha, plan])
+
+  const accionesRuta = useMemo<AccionesRuta | null>(
+    () =>
+      sel == null
+        ? null
+        : {
+            alReordenar: (vs) => plan.cambiar((a) => reemplazarVueltas(a, sel, vs)),
+            alElegirVuelta: (vi) => setVueltaActiva((x) => ({ ...x, [sel]: vi })),
+            alNuevaVuelta: () =>
+              plan.cambiar((a) => {
+                const r = nuevaVuelta(a, sel)
+                setVueltaActiva((x) => ({ ...x, [sel]: r.vuelta }))
+                return r.asig
+              }),
+            alOptimizarOrden: () => void optimizarOrden(),
+            alEditar: () => setEditar(sel),
+            alVaciar: () => plan.cambiar((a) => vaciar(a, sel)),
+            alQuitarCamion: async () => {
+              const j = dia?.jornadas.find((x) => x.id === sel)
+              if (!j || !window.confirm(`¿Sacar ${j.vehiculo.nombre} del plan? Sus paradas vuelven a pendientes.`)) return
+              try {
+                await plan.guardarYa()
+                plan.aplicarServidor(await pedir<PlanDia>(`/api/planes/${fecha}/jornadas/${sel}`, 'DELETE'))
+                setSel(null)
+              } catch (e) {
+                toast.error((e as Error).message)
+              }
+            },
+            alCerrar: () => setSel(null),
+            alMenu: (destinoId, x, y) => setMenu({ destinoId, x, y }),
+            alFijar: (id) => plan.cambiar((a) => alternarFija(a, id, 'fija')),
+            alEnfocar: enfocar,
+            setHover,
+          },
+    [sel, plan, optimizarOrden, dia, fecha, enfocar],
+  )
+
+  const sugerir = useCallback(
+    async (modo: ModoSugerir, soloElegido: boolean) => {
+      setSugiriendo(true)
+      setSel((s) => (soloElegido ? s : null))
+      try {
+        const p = await pedir<Propuesta>(`/api/planes/${fecha}/sugerir`, 'POST', {
+          modo,
+          jornadaIds: soloElegido && sel != null ? [sel] : undefined,
+          destinoIds: pendientesFiltrados.filter((d) => d.lat != null).map((d) => d.id),
+          asignacion: limpia(plan.asignacion),
+        })
+        plan.setPropuesta(p)
+      } catch (e) {
+        toast.error((e as Error).message)
+      } finally {
+        setSugiriendo(false)
+      }
+    },
+    [fecha, sel, pendientesFiltrados, plan],
+  )
+
+  const aplicarPropuesta = useCallback(() => {
+    const p = plan.propuesta
+    if (!p) return
+    plan.setPropuesta(null)
+    plan.cambiar(() => p.asignacion)
+    toast.success('Propuesta aplicada', { action: { label: 'Deshacer', onClick: () => plan.deshacer() } })
+  }, [plan])
+
+  const volverABorrador = useCallback(async () => {
+    if (!window.confirm('¿Volver el plan a borrador? Los códigos de los choferes se conservan.')) return
+    try {
+      plan.aplicarServidor(await pedir<PlanDia>(`/api/planes/${fecha}/borrador`, 'POST'), true)
+      toast.success('El plan volvió a borrador')
     } catch (e) {
       toast.error((e as Error).message)
     }
-  }
+  }, [fecha, plan])
+
+  const leerOdoo = useCallback(async () => {
+    try {
+      await post('/api/sistema/sincronizar')
+      toast.success('Odoo leído')
+      await plan.refrescar()
+      void plan.cargarMatriz()
+    } catch (e) {
+      toast.error((e as Error).message)
+    }
+  }, [plan])
+
+  // ── Teclado
+  useEffect(() => {
+    const f = (e: KeyboardEvent) => {
+      const t = e.target as HTMLElement | null
+      if (t?.closest('input, textarea, select, [contenteditable="true"]')) return
+      if (document.querySelector('[role="dialog"]')) return
+      const k = e.key.toLowerCase()
+      if ((e.ctrlKey || e.metaKey) && k === 'z' && !e.shiftKey) {
+        e.preventDefault()
+        if (!propuesta) plan.deshacer()
+      } else if ((e.ctrlKey || e.metaKey) && (k === 'y' || (k === 'z' && e.shiftKey))) {
+        e.preventDefault()
+        if (!propuesta) plan.rehacer()
+      } else if (e.key === 'Escape') {
+        if (menu) setMenu(null)
+        else if (ubicando != null) setUbicando(null)
+        else if (propuesta) plan.setPropuesta(null)
+        else setSel(null)
+      } else if (/^[1-9]$/.test(e.key) && !e.ctrlKey && !e.altKey && !e.metaKey) {
+        const j = dia?.jornadas[Number(e.key) - 1]
+        if (j) setSel((s) => (s === j.id ? null : j.id))
+      }
+    }
+    window.addEventListener('keydown', f)
+    return () => window.removeEventListener('keydown', f)
+  }, [plan, propuesta, menu, ubicando, dia])
+
+  // Para medir en desarrollo cuánto tarda la pantalla en reflejar un clic (ver data/pruebas).
+  useLayoutEffect(() => {
+    if (import.meta.env.DEV) ((window as unknown as { __commits?: number[] }).__commits ??= []).push(performance.now())
+  })
+
+  // ── Render
+  const derecha = jornadaSel && accionesRuta
+  const estiloMapa = {
+    '--abajo': `${altoTiempo + MARGEN * 2}px`,
+    '--derecha': `${derecha ? IZQ + MARGEN * 2 : MARGEN}px`,
+  } as CSSProperties
+  const hoverDestino = hover != null ? plan.destinosPorId.get(hover) : undefined
+  const hoverUbic = hover != null ? plan.ubic.get(hover) : undefined
+  const pista =
+    hover == null || !puedeEditar || !plan.editable
+      ? null
+      : sel != null && jornadaSel
+        ? hoverUbic?.jornadaId === sel
+          ? 'Clic: sacarlo de este camión · clic derecho: más opciones'
+          : `Clic: sumarlo a ${jornadaSel.vehiculo.nombre}`
+        : hoverUbic
+          ? 'Clic: ver su camión · clic derecho: más opciones'
+          : 'Clic: elegir a qué camión va'
 
   return (
-    <div className="relative h-full w-full">
-      <Mapa>
-        <CapasDestinos grupos={grupos} />
+    <div
+      className="relative h-full w-full overflow-hidden [&_.maplibregl-ctrl-bottom-right]:right-[var(--derecha)] [&_.maplibregl-ctrl-bottom-right]:bottom-[var(--abajo)] [&_.maplibregl-ctrl-bottom-right]:transition-all"
+      style={estiloMapa}
+    >
+      <Mapa
+        alCrear={(m) => {
+          mapaRef.current = m
+          // Para probar desde la consola en desarrollo.
+          if (import.meta.env.DEV) (window as unknown as { __mapa?: MapaML }).__mapa = m
+        }}
+      >
+        {dia && (
+          <>
+            <CapasPlan plan={plan} pendientesVisibles={pendientesFiltrados} sel={sel} hover={hover} ubicando={ubicando} acciones={accionesMapa} />
+            {!menu && (
+              <TarjetaMapa
+                destino={hoverDestino}
+                ubicacion={hoverUbic}
+                jornadas={dia.jornadas}
+                planes={plan.planes}
+                remitos={hover != null ? (remitosPorDestino.get(hover) ?? []) : []}
+                pista={pista}
+                margen={{ left: IZQ + MARGEN * 2, right: derecha ? IZQ + MARGEN * 2 : MARGEN, top: 92, bottom: altoTiempo + MARGEN * 2 }}
+              />
+            )}
+          </>
+        )}
       </Mapa>
-      <Panel className="absolute top-4 bottom-4 left-4 z-10 flex w-[360px] flex-col overflow-hidden">
-        <div className="flex items-center justify-between gap-2 border-b border-borde p-4">
-          <div>
-            <h1 className="text-base font-semibold">Para entregar</h1>
-            <p className="text-xs text-suave numeros">
-              {entero(datos?.length ?? 0)} remitos · {entero(grupos.length)} destinos · {numero(bultos)} bultos
-            </p>
+
+      {/* Izquierda */}
+      <Panel className="absolute z-10 flex flex-col overflow-hidden" style={{ top: MARGEN, bottom: MARGEN, left: MARGEN, width: IZQ }}>
+        <Encabezado fecha={fecha} dia={dia} plan={plan} alNavegar={(f) => navegar(`/planificar/${f}`)} alLeerOdoo={puedeEditar ? () => void leerOdoo() : undefined} />
+        {plan.error && (
+          <div className="p-3">
+            <MensajeError>{plan.error}</MensajeError>
           </div>
-          <Boton tamano="icono" variante="fantasma" onClick={sincronizar} aria-label="Leer Odoo">
-            <RefreshCw className="size-4" />
-          </Boton>
-        </div>
-        {sinUbicar > 0 && <div className="border-b border-borde bg-naranja/10 px-4 py-2 text-xs text-naranja">Ubicando {sinUbicar} destinos en el mapa…</div>}
-        <div className="min-h-0 flex-1 overflow-auto">
-          {cargando && !datos ? (
-            <Cargando />
-          ) : (
-            grupos.map((g) => (
-              <div key={g.destino.id} className="flex items-start gap-3 border-b border-borde/60 px-4 py-2.5 hover:bg-superficie-2/60">
-                <MapPin className={`mt-0.5 size-4 shrink-0 ${g.destino.esExpreso ? 'text-celeste' : 'text-magenta'}`} />
-                <div className="min-w-0 flex-1">
-                  <div className="truncate text-sm font-medium">{g.destino.nombre}</div>
-                  <div className="truncate text-xs text-tenue">{g.destino.direccion}</div>
-                </div>
-                <div className="flex flex-col items-end gap-1">
-                  <Insignia tono="magenta">
-                    <Package className="size-3" />
-                    {numero(g.bultos)}
-                  </Insignia>
-                  <span className="text-[10px] text-tenue">{g.pedidos.length} rem.</span>
-                </div>
-              </div>
-            ))
-          )}
-        </div>
+        )}
+        {!dia && !plan.error && <Cargando texto="Cargando el plan…" />}
+        {dia && (
+          <>
+            <div className="px-3 pt-2.5">
+              <Segmentado
+                className="flex w-full [&>button]:flex-1"
+                valor={tab}
+                alCambiar={setTab}
+                opciones={[
+                  { valor: 'pendientes', texto: `Pendientes · ${entero(plan.pendientes.length)}` },
+                  { valor: 'camiones', texto: `Camiones · ${dia.jornadas.length}` },
+                ]}
+              />
+            </div>
+            {tab === 'pendientes' ? (
+              <Pendientes
+                fecha={fecha}
+                todos={plan.pendientes}
+                visibles={pendientesFiltrados}
+                filtros={filtros}
+                setFiltros={setFiltros}
+                hover={hover}
+                setHover={setHover}
+                conectando={editable && jornadaSel ? { color: jornadaSel.color, nombre: jornadaSel.vehiculo.nombre } : null}
+                editable={editable}
+                alElegir={(id) => sel != null && sumarA(sel, [id])}
+                alEnfocar={enfocar}
+                ubicando={ubicando}
+                alUbicar={setUbicando}
+              />
+            ) : (
+              <Camiones dia={dia} vista={plan.vista} planes={plan.planes} sel={sel} editable={plan.editable && puedeEditar} alElegir={setSel} alCambiarDia={plan.aplicarServidor} />
+            )}
+          </>
+        )}
       </Panel>
+
+      {/* Arriba */}
+      {dia && (
+        <Barra
+          className="absolute z-10"
+          resumen={plan.resumen}
+          jornadas={dia.jornadas.length}
+          editable={plan.editable}
+          puedeEditar={puedeEditar}
+          estado={dia.plan.estado}
+          puedeDeshacer={plan.puedeDeshacer}
+          puedeRehacer={plan.puedeRehacer}
+          alDeshacer={plan.deshacer}
+          alRehacer={plan.rehacer}
+          sugiriendo={sugiriendo}
+          alSugerir={(m, solo) => void sugerir(m, solo)}
+          selNombre={jornadaSel?.vehiculo.nombre ?? null}
+          pendientesVisibles={pendientesFiltrados.filter((d) => d.lat != null).length}
+          alConfirmar={() => setConfirmar({ fase: 'revisar' })}
+          alCodigos={() => setConfirmar({ fase: 'listo' })}
+          alBorrador={() => void volverABorrador()}
+          hayPropuesta={!!propuesta}
+          style={{ top: MARGEN, left: IZQ + MARGEN * 2, right: MARGEN }}
+        />
+      )}
+
+      {/* Aviso del modo */}
+      <AnimatePresence>
+        {(ubicando != null || (editable && jornadaSel) || propuesta) && (
+          <motion.div
+            key={ubicando != null ? 'ubicar' : propuesta ? 'propuesta' : `conectar-${sel}`}
+            initial={{ opacity: 0, y: -6 }}
+            animate={{ opacity: 1, y: 0 }}
+            exit={{ opacity: 0, y: -6 }}
+            className="pointer-events-none absolute z-10 flex justify-center"
+            style={{ top: 92, left: IZQ + MARGEN * 2, right: derecha ? IZQ + MARGEN * 2 : MARGEN }}
+          >
+            <div className="vidrio pointer-events-auto flex items-center gap-2 rounded-full px-3.5 py-1.5 text-xs shadow-flota">
+              {ubicando != null ? (
+                <>
+                  <Crosshair className="size-3.5 text-naranja" />
+                  Tocá el mapa donde queda <b>{plan.destinosPorId.get(ubicando)?.nombre}</b>
+                  <Tecla>Esc</Tecla>
+                </>
+              ) : propuesta ? (
+                <>
+                  <span className="size-2 animate-pulse rounded-full bg-celeste" /> Vista previa de la propuesta: nada se guarda hasta que la apliques
+                </>
+              ) : (
+                jornadaSel && (
+                  <>
+                    <MousePointerClick className="size-3.5" style={{ color: jornadaSel.color }} />
+                    Conectando <b style={{ color: jornadaSel.color }}>{jornadaSel.vehiculo.nombre}</b>
+                    <span className="text-tenue">
+                      · vuelta {Math.min(vueltaDe(jornadaSel.id), Math.max(0, vueltasSel.length - 1)) + 1} · clic suma o saca · <Tecla>Shift</Tecla> + arrastrar: lazo · <Tecla>Esc</Tecla> salir
+                    </span>
+                  </>
+                )
+              )}
+            </div>
+          </motion.div>
+        )}
+      </AnimatePresence>
+
+      {/* Propuesta */}
+      {propuesta && <PanelPropuesta className="absolute z-20" propuesta={propuesta} alAplicar={aplicarPropuesta} alDescartar={() => plan.setPropuesta(null)} style={{ top: 92, right: MARGEN }} />}
+
+      {/* Derecha */}
+      {derecha && !propuesta && (
+        <Ruta
+          className="absolute z-10"
+          jornada={jornadaSel}
+          vueltas={vueltasSel}
+          plan={plan.planes.get(jornadaSel.id)}
+          destinos={plan.destinosPorId}
+          remitos={remitosPorDestino}
+          vueltaActiva={vueltaDe(jornadaSel.id)}
+          editable={editable}
+          hover={hover}
+          optimizando={optimizandoOrden}
+          acciones={accionesRuta}
+          style={{ top: 92, right: MARGEN, width: IZQ, bottom: altoTiempo + MARGEN * 2 }}
+        />
+      )}
+
+      {/* Abajo */}
+      {dia && (
+        <LineaTiempo
+          className="absolute z-10"
+          style={{ left: IZQ + MARGEN * 2, right: MARGEN, bottom: MARGEN }}
+          fecha={fecha}
+          jornadas={dia.jornadas}
+          planes={plan.planes}
+          destinos={plan.destinosPorId}
+          sel={sel}
+          alElegir={(id) => setSel(id)}
+          alEnfocar={enfocar}
+          alMedir={setAltoTiempo}
+        />
+      )}
+
+      {/* Menús y diálogos */}
+      {menu && dia && (
+        <MenuParada menu={menu} destino={plan.destinosPorId.get(menu.destinoId)} ubicacion={plan.ubic.get(menu.destinoId)} jornadas={dia.jornadas} acciones={accionesMenu} alCerrar={() => setMenu(null)} />
+      )}
+      {editar != null && dia && dia.jornadas.some((j) => j.id === editar) && (
+        <EditarJornada
+          jornada={dia.jornadas.find((j) => j.id === editar)!}
+          fecha={fecha}
+          editable={plan.editable}
+          alCerrar={() => setEditar(null)}
+          alGuardar={async (d) => {
+            plan.aplicarServidor(d)
+          }}
+        />
+      )}
+      {confirmar && dia && (
+        <Confirmar
+          dia={dia}
+          planes={plan.planes}
+          fase={confirmar.fase}
+          resultado={confirmar.resultado}
+          puedeEditar={puedeEditar}
+          antesDeConfirmar={plan.guardarYa}
+          alConfirmado={async () => {
+            await plan.cargar(true)
+          }}
+          alCambiarDia={plan.aplicarServidor}
+          alHojas={(ids, tipo) => setHojas({ ids, tipo })}
+          alCerrar={() => setConfirmar(null)}
+        />
+      )}
+      {hojas && <Hojas fecha={fecha} jornadaIds={hojas.ids} tipo={hojas.tipo} alCerrar={() => setHojas(null)} />}
+      {plan.conflicto && (
+        <Dialogo
+          abierto
+          alCambiar={() => {}}
+          titulo={
+            <span className="flex items-center gap-2">
+              <TriangleAlert className="size-5 text-naranja" /> {plan.conflicto.por ?? 'Otro analista'} cambió el plan
+            </span>
+          }
+          descripcion="Mientras editabas, se guardó otra versión de este plan. ¿Con cuál te quedás?"
+          pie={
+            <>
+              <Boton variante="secundario" onClick={() => void plan.resolverConflicto('suyo')}>
+                Ver lo suyo (descarto lo mío)
+              </Boton>
+              <Boton variante="primario" onClick={() => void plan.resolverConflicto('mio')}>
+                Guardar lo mío encima
+              </Boton>
+            </>
+          }
+        >
+          <p className="text-sm text-suave">Si guardás lo tuyo, se pisa lo que hizo la otra persona en la asignación (los camiones que sumó se mantienen).</p>
+        </Dialogo>
+      )}
     </div>
+  )
+}
+
+function Encabezado({
+  fecha,
+  dia,
+  plan,
+  alNavegar,
+  alLeerOdoo,
+}: {
+  fecha: string
+  dia: PlanDia | null
+  plan: ReturnType<typeof usePlan>
+  alNavegar: (f: string) => void
+  alLeerOdoo?: () => void
+}) {
+  const hoy = fechaBA()
+  const relativo = fecha === hoy ? 'hoy' : fecha === proximoHabil(hoy, 1) ? 'próximo hábil' : fecha < hoy ? 'pasado' : null
+  const estado = dia?.plan.estado
+  return (
+    <div className="border-b border-borde px-3 pt-3 pb-2.5">
+      <div className="flex items-center gap-2">
+        <h1 className="font-display text-base font-bold">Planificar</h1>
+        {estado && (
+          <Insignia tono={estado === 'borrador' ? 'neutro' : estado === 'confirmado' ? 'verde' : 'celeste'}>
+            {estado === 'confirmado' && <Lock className="size-3" />}
+            {estado === 'borrador' ? 'Borrador' : estado === 'confirmado' ? 'Confirmado' : estado === 'en_curso' ? 'En curso' : 'Cerrado'}
+          </Insignia>
+        )}
+        <div className="flex-1" />
+        <IndicadorGuardado estado={plan.guardado} editable={plan.editable} />
+        {alLeerOdoo && (
+          <Pista texto="Leer Odoo ahora">
+            <Boton tamano="icono" variante="fantasma" className="size-7" onClick={alLeerOdoo} aria-label="Leer Odoo">
+              <RefreshCw className="size-3.5" />
+            </Boton>
+          </Pista>
+        )}
+      </div>
+      <div className="mt-2 flex items-center gap-1">
+        <Boton tamano="icono" variante="fantasma" className="size-8" onClick={() => alNavegar(proximoHabil(fecha, -1))} aria-label="Día hábil anterior">
+          <ChevronLeft className="size-4" />
+        </Boton>
+        <label className="relative flex h-8 flex-1 cursor-pointer items-center justify-center gap-2 rounded-lg border border-borde bg-superficie-2/60 text-sm font-semibold hover:bg-superficie-2">
+          <span className="font-display capitalize">{fechaCorta(fecha)}</span>
+          {relativo && <span className="text-[11px] font-normal text-tenue">{relativo}</span>}
+          <input
+            type="date"
+            value={fecha}
+            onChange={(e) => e.target.value && alNavegar(e.target.value)}
+            className="absolute inset-0 cursor-pointer opacity-0"
+            aria-label="Elegir fecha"
+          />
+        </label>
+        <Boton tamano="icono" variante="fantasma" className="size-8" onClick={() => alNavegar(proximoHabil(fecha, 1))} aria-label="Próximo día hábil">
+          <ChevronRight className="size-4" />
+        </Boton>
+      </div>
+      {estado && estado !== 'borrador' && (
+        <div className="mt-2 rounded-lg bg-verde/10 px-2.5 py-1.5 text-[11px] text-verde">
+          {dia?.plan.confirmadoPor ? `Confirmado por ${dia.plan.confirmadoPor}. ` : ''}Para cambiarlo, volvelo a borrador.
+        </div>
+      )}
+    </div>
+  )
+}
+
+function IndicadorGuardado({ estado, editable }: { estado: string; editable: boolean }) {
+  if (!editable) return null
+  const cfg: Record<string, { icono: React.ReactNode; texto: string; clase: string }> = {
+    guardado: { icono: <CloudCheck className="size-3.5" />, texto: 'Guardado', clase: 'text-tenue' },
+    pendiente: { icono: <Loader2 className="size-3.5 animate-spin" />, texto: 'Guardando…', clase: 'text-tenue' },
+    guardando: { icono: <Loader2 className="size-3.5 animate-spin" />, texto: 'Guardando…', clase: 'text-tenue' },
+    error: { icono: <CloudOff className="size-3.5" />, texto: 'Sin guardar', clase: 'text-rojo' },
+    conflicto: { icono: <TriangleAlert className="size-3.5" />, texto: 'Conflicto', clase: 'text-naranja' },
+  }
+  const c = cfg[estado] ?? cfg.guardado
+  return (
+    <span className={cn('inline-flex items-center gap-1 text-[11px]', c.clase)} aria-live="polite">
+      {c.icono}
+      {c.texto}
+    </span>
   )
 }

@@ -6,7 +6,7 @@
  */
 import { evaluarJornada } from '../optimizador/evaluar'
 import type { JornadaPlan, ParadaOpt } from '../optimizador/tipos'
-import type { AsignacionJornada, DestinoPlan, ItemAsignacion, JornadaDia, MatrizPlan, ParametrosPlan, ResumenPlan } from './tipos'
+import type { AsignacionJornada, DestinoPlan, ItemAsignacion, JornadaDia, MatrizPlan, ParadaDia, ParametrosPlan, ResumenPlan } from './tipos'
 
 /** destinoId → nodo de la matriz (1..n). */
 export function indiceNodos(matriz: Pick<MatrizPlan, 'nodos'>): Map<number, number> {
@@ -127,4 +127,23 @@ export function normalizarAsignacion(asignacion: AsignacionJornada[]): Asignacio
       )
       .filter((v) => v.length > 0),
   }))
+}
+
+/** La asignación guardada (de las paradas), una entrada por jornada en el orden del plan. */
+export function asignacionDeParadas(jornadas: Pick<JornadaDia, 'id'>[], paradas: ParadaDia[]): AsignacionJornada[] {
+  return jornadas.map((j) => {
+    const vueltas: ItemAsignacion[][] = []
+    const propias = paradas.filter((p) => p.jornadaId === j.id).sort((a, b) => a.vuelta - b.vuelta || a.orden - b.orden)
+    let numero = 0
+    let actual: ItemAsignacion[] | null = null
+    for (const p of propias) {
+      if (p.vuelta !== numero) {
+        numero = p.vuelta
+        actual = []
+        vueltas.push(actual)
+      }
+      actual!.push({ destinoId: p.destinoId, fija: p.fija, ordenFijo: p.ordenFijo })
+    }
+    return { jornadaId: j.id, vueltas }
+  })
 }

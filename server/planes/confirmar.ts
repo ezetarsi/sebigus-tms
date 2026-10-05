@@ -23,6 +23,7 @@ const pesos = new Intl.NumberFormat('es-AR', { style: 'currency', currency: 'ARS
 export function validarPlan(dto: PlanDia, asignacion: AsignacionJornada[], planesJ: Map<number, JornadaPlan>): Validacion {
   const errores: string[] = []
   const avisos: string[] = []
+  const extras: string[] = []
   const destinos = new Map(dto.destinos.map((d) => [d.id, d]))
   if (dto.plan.estado !== 'borrador') errores.push('El plan ya está confirmado.')
   if (!dto.jornadas.length) errores.push('No hay camiones en el plan.')
@@ -48,12 +49,11 @@ export function validarPlan(dto: PlanDia, asignacion: AsignacionJornada[], plane
     }
     if (plan.vueltas.length > j.vueltasMax) errores.push(`${nombre} tiene ${plan.vueltas.length} vueltas y el máximo es ${j.vueltasMax}.`)
     if (plan.extraMin > 0.5) {
-      const paga = plan.extraPagaMin > 0 ? `se pagan ${duracion(plan.extraPagaMin)} extra (${pesos.format(plan.costo.extra)})` : 'dentro de la tolerancia, no se paga'
-      const tono = plan.extraMin > j.extraMaxMin + 0.5 ? ` y se pasa del máximo permitido (${duracion(j.extraMaxMin)})` : ''
-      avisos.push(`${nombre} termina a las ${hhmm(plan.fin)}: se pasa ${duracion(plan.extraMin)} de las ${duracion(j.pagasMin)} pagas; ${paga}${tono}.`)
+      const paga = plan.extraPagaMin > 0 ? `se pagan ${duracion(plan.extraPagaMin)} extra (${pesos.format(plan.costo.extra)})` : 'está dentro de la tolerancia, no se paga'
+      extras.push(`${nombre} termina a las ${hhmm(plan.fin)}: se pasa ${duracion(plan.extraMin)} de las ${duracion(j.pagasMin)} pagas y ${paga}.`)
     }
   }
-  return { errores, avisos: [...new Set(avisos)] }
+  return { errores, avisos: [...extras, ...new Set(avisos)] }
 }
 
 export async function validar(ctx: Contexto, fecha: string): Promise<Validacion> {

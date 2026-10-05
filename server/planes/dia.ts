@@ -5,6 +5,7 @@
  */
 import { and, asc, eq, inArray, isNotNull, isNull, or } from 'drizzle-orm'
 import type { JornadaOpt, JornadaPlan } from '../../shared/optimizador/tipos'
+import { asignacionDeParadas } from '../../shared/planes/armar'
 import type { DestinoPlan, JornadaDia, ParadaDia, PedidoPlan, PlanDia } from '../../shared/planes/tipos'
 import type { Executor } from '../db/client'
 import { depositos, destinos, jornadas, paradas, pedidos, planes, transportistas, usuarios, vehiculos } from '../db/schema'
@@ -290,12 +291,5 @@ export async function cargarDia(db: Executor, fecha: string, usuarioId: number |
 
 /** La asignación guardada (de las paradas), en el formato de la API. */
 export function asignacionGuardada(dto: PlanDia) {
-  return dto.jornadas.map((j) => {
-    const vueltas: { destinoId: number; fija: boolean; ordenFijo: boolean }[][] = []
-    for (const p of dto.paradas.filter((x) => x.jornadaId === j.id)) {
-      while (vueltas.length < p.vuelta) vueltas.push([])
-      vueltas[p.vuelta - 1].push({ destinoId: p.destinoId, fija: p.fija, ordenFijo: p.ordenFijo })
-    }
-    return { jornadaId: j.id, vueltas: vueltas.filter((v) => v.length) }
-  })
+  return asignacionDeParadas(dto.jornadas, dto.paradas)
 }
