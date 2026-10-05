@@ -15,6 +15,46 @@ export function factible(plan: JornadaPlan, j: JornadaOpt): boolean {
   return !plan.avisos.some((a) => a.startsWith('El vehículo no puede'))
 }
 
+/**
+ * Mejor orden de las paradas de UNA jornada sin cambiar qué paradas lleva ni en qué vuelta va cada
+ * una (botón "Optimizar orden" del modo manual). Respeta `fijaOrden`. Versión inicial: 2-opt sobre
+ * el costo de evaluarJornada; el ALNS la reemplaza con la misma firma.
+ */
+export function optimizarOrden(problema: ProblemaRuteo, asignacion: AsignacionManual): AsignacionManual {
+  const j = problema.jornadas.find((x) => x.id === asignacion.jornadaId)
+  if (!j) return asignacion
+  const porId = new Map(problema.paradas.map((p) => [p.id, p]))
+  const vueltas = asignacion.vueltas.map((v) => v.map((id) => porId.get(id)).filter((p): p is ParadaOpt => !!p))
+  const costo = (vs: ParadaOpt[][]) => {
+    const plan = evaluarJornada(problema, j, vs)
+    const penal = plan.vueltas.some((v) => v.paradas.some((p) => p.fueraDeVentana)) ? problema.objetivo.penalidadSinAsignar : 0
+    return plan.costo.total + (plan.metros / 1000) * Math.max(problema.objetivo.pesoKm, 1) + plan.fin * 0.01 + penal
+  }
+  for (let vi = 0; vi < vueltas.length; vi++) {
+    let mejorCosto = costo(vueltas)
+    let mejoro = true
+    while (mejoro) {
+      mejoro = false
+      const v = vueltas[vi]
+      for (let a = 0; a < v.length - 1; a++) {
+        for (let b = a + 1; b < v.length; b++) {
+          const tramo = v.slice(a, b + 1)
+          if (tramo.some((p) => p.fijaOrden != null)) continue
+          const nueva = [...v.slice(0, a), ...tramo.reverse(), ...v.slice(b + 1)]
+          const prueba = vueltas.map((x, k) => (k === vi ? nueva : x))
+          const c = costo(prueba)
+          if (c < mejorCosto - 1e-6) {
+            vueltas[vi] = nueva
+            mejorCosto = c
+            mejoro = true
+          }
+        }
+      }
+    }
+  }
+  return { jornadaId: j.id, vueltas: vueltas.map((v) => v.map((p) => p.id)) }
+}
+
 export function optimizar(problema: ProblemaRuteo, inicial: AsignacionManual[] = []): SolucionRuteo {
   const t0 = Date.now()
   const porId = new Map(problema.paradas.map((p) => [p.id, p]))
