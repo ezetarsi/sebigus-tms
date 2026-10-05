@@ -9,9 +9,10 @@ cuándo un remito está **listo para despachar** y consulte **en qué anda un re
 - JSON en UTF-8. Las horas del plan van como `"HH:MM"` (Buenos Aires); los instantes, ISO 8601.
 - Errores: `{ "error": "mensaje para una persona", "detalle"?: … }`.
 
-La clave se genera en el servidor (`openssl rand -base64 32`) y se carga con
-`sudo /opt/tms/cargar-variable.sh TMS_API_KEY` (ver [deploy.md](deploy.md)). Para cambiarla, lo mismo:
-la anterior deja de andar al reiniciar.
+La clave se genera y se carga en el servidor, sin que pase por el historial:
+`openssl rand -hex 32 | sudo /opt/tms/cargar-variable.sh TMS_API_KEY`; para dársela a quien programa el
+WMS: `sudo grep ^TMS_API_KEY= /opt/tms/.env` (ver [deploy.md](deploy.md)). Para cambiarla, lo mismo: la
+anterior deja de andar al reiniciar.
 
 ## `GET /salud`
 
