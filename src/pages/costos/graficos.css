@@ -1,0 +1,39 @@
+/*
+ * Colores de las series de los gráficos de costos: los de la marca, en un orden que se distingue con
+ * daltonismo (servicio celeste, extra naranja, otros magenta, bultos verde; verde y naranja nunca
+ * van al lado). En oscuro, un paso más oscuro de celeste y naranja para que no encandilen.
+ * Validado con la guía de visualización (lightness, CVD y contraste contra la superficie).
+ */
+:root,
+[data-theme='light'] {
+  --g-1: #00a8e2;
+  --g-2: #f08a01;
+  --g-3: #df1484;
+  --g-4: #41ab34;
+  --g-grilla: rgb(42 34 48 / 0.08);
+}
+
+[data-theme='dark'] {
+  --g-1: #0099cf;
+  --g-2: #d47800;
+  --g-3: #df1484;
+  --g-4: #41ab34;
+  --g-grilla: rgb(224 224 232 / 0.07);
+}
+
+/* Trama del regreso al depósito (lo que se paga sólo para volver). */
+.trama-regreso {
+  background-image: repeating-linear-gradient(135deg, var(--g-2) 0 2px, transparent 2px 5px);
+}
+
+/* El panel del detalle entra desde la derecha. */
+@keyframes entrar {
+  from {
+    transform: translateX(24px);
+    opacity: 0;
+  }
+  to {
+    transform: none;
+    opacity: 1;
+  }
+}

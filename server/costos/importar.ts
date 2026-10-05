@@ -255,11 +255,17 @@ export async function importarHistoriaOdoo(db: Db, l: LecturaOdoo, p: Parametros
           origen: 'odoo' as const,
         }
         if (previa) {
-          // Se conserva el regreso ya estimado (lo recalcula estimarRegresos si cambió algo).
+          // Lo que Odoo tiene manda; lo que no tiene y el analista completó en el TMS, se conserva.
+          // Se conserva también el regreso ya estimado (lo recalcula estimarRegresos si cambió algo).
           await tx
             .update(jornadas)
             .set({
               ...valores,
+              costoRealServicio: c.amount_service ?? sql`${jornadas.costoRealServicio}`,
+              costoRealExtra: c.amount_extra_hours ?? sql`${jornadas.costoRealExtra}`,
+              peajes: c.tolls_amount ?? sql`${jornadas.peajes}`,
+              finReal: valores.finReal ?? sql`${jornadas.finReal}`,
+              notas: valores.notas ?? sql`${jornadas.notas}`,
               odoo: sql`${JSON.stringify(datos)}::jsonb || case when ${jornadas.odoo} ? 'regreso' then jsonb_build_object('regreso', ${jornadas.odoo} -> 'regreso') else '{}'::jsonb end`,
             })
             .where(eq(jornadas.id, previa.id))

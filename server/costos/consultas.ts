@@ -163,7 +163,7 @@ export async function filasDeCostos(db: Executor, f: FiltroCostos): Promise<Fila
         costoRealServicio: j.costoRealServicio,
         costoRealExtra: j.costoRealExtra,
         peajes: j.peajes,
-        finRealMin: j.origen === 'tms' && j.finReal ? Math.round((j.finReal.getTime() - instanteBA(fecha, 0).getTime()) / 60_000) : null,
+        finRealMin: j.finReal ? Math.round((j.finReal.getTime() - instanteBA(fecha, 0).getTime()) / 60_000) : null,
         plan: j.plan,
         odoo: j.odoo,
         volumen: volumen.get(j.id) ?? volumenVacio(),

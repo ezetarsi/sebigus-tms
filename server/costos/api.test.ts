@@ -123,6 +123,10 @@ describe('costos', () => {
     expect(det.fila.otros).toBe(3_000)
     expect(det.hojas[0].lineas).toHaveLength(4)
     expect(det.gastos).toHaveLength(1)
+    // Volver a leer Odoo no pisa lo que el analista completó y Odoo no tenía.
+    await importarHistoria(ctx)
+    const otra = await json(await pedir(`/api/costos/jornadas/${j.id}`))
+    expect(otra.fila).toMatchObject({ extra: 120_000, extraFuente: 'real' })
   })
 
   it('exporta un Excel de verdad y un CSV para el Excel en castellano', async () => {

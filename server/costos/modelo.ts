@@ -20,6 +20,7 @@ import {
   type Fuente,
   type Grupo,
   type NivelAviso,
+  type PuntoSerie,
   type RegresoJornada,
   type Totales,
 } from '../../shared/costos'
@@ -120,6 +121,13 @@ export function filaCosto(e: EntradaFila): FilaCosto {
     finFuente = x.finMin != null ? 'real' : 'sin_dato'
     pagoMin = x.pagoMin
     extraMin = x.extraMin
+    // Odoo no tenía la hora de llegada y el analista la cargó en el TMS.
+    if (finMin == null && e.finRealMin != null && e.finRealMin > x.inicioMin) {
+      finMin = e.finRealMin
+      finFuente = 'real'
+      pagoMin = finMin - x.inicioMin
+      if (!e.odoo?.horasExtra) extraMin = Math.max(0, pagoMin - e.pagasMin)
+    }
     extraPagaMin = redondearExtra(extraMin, e.redondeo)
     servicio = e.costoRealServicio ?? 0
     servicioFuente = e.costoRealServicio != null ? 'real' : 'sin_dato'
@@ -405,18 +413,22 @@ export function agrupar(filas: FilaCosto[], por: Agrupacion): Grupo[] {
 }
 
 /** Un punto por día del rango (los días sin jornadas van en cero: el eje del tiempo no saltea días). */
-export function serieDiaria(filas: FilaCosto[], desde: string, hasta: string) {
+export function serieDiaria(filas: FilaCosto[], desde: string, hasta: string): PuntoSerie[] {
   const porDia = new Map<string, FilaCosto[]>()
   for (const f of filas) porDia.set(f.fecha, [...(porDia.get(f.fecha) ?? []), f])
-  const serie: { fecha: string; total: number; bultos: number; jornadas: number; extra: number }[] = []
+  const serie: PuntoSerie[] = []
+  const suma = (fs: FilaCosto[], k: (f: FilaCosto) => number) => fs.reduce((s, f) => s + k(f), 0)
   for (let d = desde, n = 0; d <= hasta && n < 800; d = sumarDias(d, 1), n++) {
     const fs = porDia.get(d) ?? []
     serie.push({
       fecha: d,
-      total: fs.reduce((s, f) => s + f.total, 0),
-      bultos: fs.reduce((s, f) => s + f.bultos, 0),
+      total: suma(fs, (f) => f.total),
+      servicio: suma(fs, (f) => f.servicio),
+      extra: suma(fs, (f) => f.extra),
+      otros: suma(fs, (f) => f.peajes + f.otros + f.regresoOperario),
+      bultos: suma(fs, (f) => f.bultos),
+      paradas: suma(fs, (f) => f.paradas),
       jornadas: fs.length,
-      extra: fs.reduce((s, f) => s + f.extra, 0),
     })
   }
   return serie

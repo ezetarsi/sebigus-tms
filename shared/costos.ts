@@ -199,6 +199,9 @@ export type Totales = {
   avisos: Record<NivelAviso, number>
 }
 
+/** Un día de la curva: el costo partido (servicio, extra y el resto) y lo que se llevó. */
+export type PuntoSerie = { fecha: string; total: number; servicio: number; extra: number; otros: number; bultos: number; paradas: number; jornadas: number }
+
 export type Agrupacion = 'dia' | 'semana' | 'mes' | 'transportista' | 'vehiculo' | 'area'
 
 export type Grupo = Totales & { clave: string; nombre: string; color?: string; desde?: string; hasta?: string }
@@ -209,7 +212,7 @@ export type ResumenCostos = {
   filtros: { areas: Area[]; retiros: boolean }
   totales: Totales
   /** Un punto por día del rango (también los vacíos). */
-  serie: { fecha: string; total: number; bultos: number; jornadas: number; extra: number }[]
+  serie: PuntoSerie[]
   porTransportista: Grupo[]
   porVehiculo: Grupo[]
   porArea: Grupo[]
