@@ -107,6 +107,13 @@ export type ProblemaRuteo = {
   }
   /** Corte del ALNS en milisegundos. */
   tiempoLimiteMs: number
+  /**
+   * Tope de iteraciones del ALNS (opcional; por defecto depende del tamaño). El enfriamiento se mide
+   * en iteraciones: con el mismo problema, semilla y tope la respuesta es idéntica en cualquier
+   * máquina, siempre que el tope se alcance antes de `tiempoLimiteMs` (si corta el tiempo, manda el
+   * tiempo).
+   */
+  iteracionesMax?: number
   /** Semilla del azar (mismo problema + misma semilla = misma respuesta). */
   semilla: number
 }
