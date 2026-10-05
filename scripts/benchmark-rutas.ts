@@ -20,6 +20,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { evaluarJornada, redondearExtra } from '../shared/optimizador/evaluar'
+import { iteracionesPorDefecto } from '../shared/optimizador/alns'
 import { optimizar, optimizarOrden } from '../shared/optimizador/optimizar'
 import type { AsignacionManual, JornadaOpt, JornadaPlan, Matriz, ParadaOpt, ProblemaRuteo, RedondeoExtra, SolucionRuteo } from '../shared/optimizador/tipos'
 import { hhmm } from '../shared/tiempo'
@@ -461,7 +462,7 @@ function paradasDelDia(b: Base, dia: Dia, cal: Cal): ParadaOpt[] {
   return paradas
 }
 
-function optimizado(b: Base, dia: Dia, finModo: JornadaOpt['finModo'], cal: Cal): SolucionRuteo {
+function problemaOptimizado(b: Base, dia: Dia, finModo: JornadaOpt['finModo'], cal: Cal): ProblemaRuteo {
   const medio = dia.citaciones.reduce((s, c) => s + (c.amount_service ?? 0), 0) / dia.citaciones.length
   // Los mismos camiones que se citaron, más uno de reserva: el optimizador decide cuántos usa.
   const jornadas = [...dia.citaciones.map((c) => jornadaDe(c, c.amount_service ?? 0, finModo, c.name, cal)), jornadaDe(null, Math.round(medio), finModo, 'reserva', cal)]
@@ -470,7 +471,20 @@ function optimizado(b: Base, dia: Dia, finModo: JornadaOpt['finModo'], cal: Cal)
     fs.mkdirSync('data/problemas', { recursive: true })
     fs.writeFileSync(`data/problemas/${dia.fecha}-${finModo}-${cal === SIN_CALIBRAR ? 'sin' : 'cal'}.json`, JSON.stringify(prob))
   }
-  return optimizar(prob)
+  return prob
+}
+
+function optimizado(b: Base, dia: Dia, finModo: JornadaOpt['finModo'], cal: Cal): SolucionRuteo {
+  return optimizar(problemaOptimizado(b, dia, finModo, cal))
+}
+
+/** ¿Cuánto deja sobre la mesa la corrida por defecto? Lo mejor de 3 semillas más con 5 veces las iteraciones. */
+function mejorConMasTiempo(prob: ProblemaRuteo): number {
+  let mejor = Infinity
+  for (const semilla of [2, 3, 4]) {
+    mejor = Math.min(mejor, optimizar({ ...prob, semilla, iteracionesMax: iteracionesPorDefecto(prob.paradas.length) * 5, tiempoLimiteMs: 60_000 }).costoTotal)
+  }
+  return mejor
 }
 
 // ─── Corrida ───────────────────────────────────────────────────────────────────────────────────
@@ -560,6 +574,14 @@ const horasTxt = (hs: number[]) => hs.map((h) => hhmm(h * 60)).join(' · ')
 const afuera = (x: Resumen) => (x.sinAsignar ? ` · **${x.sinAsignar} sin asignar**` : '')
 const mejorRegla = (e: Escenario) => (e.ult.costo < e.dep.costo ? e.ult : e.dep)
 
+function robustezTxt(rs: { fecha: string; finModo: string; base: number; mejor: number }[]): string {
+  const peor = rs.reduce((a, r) => ((r.base - r.mejor) / r.mejor > (a.base - a.mejor) / a.mejor ? r : a), rs[0])
+  const total = rs.reduce((a, r) => a + r.base - r.mejor, 0)
+  if (!peor || total < 1) return 'Con 3 semillas más y 5 veces las iteraciones no se encontró nada mejor en ningún día: la corrida por defecto ya da lo mejor que encuentra el algoritmo.'
+  const iguales = rs.filter((r) => r.base - r.mejor < 1).length
+  return `Con 3 semillas más y 5 veces las iteraciones, ${iguales} de ${rs.length} corridas no mejoran; la que más mejora es el ${peor.fecha} (${peor.finModo === 'deposito' ? 'fin en el depósito' : 'fin en la última entrega'}): ${pct(peor.mejor, peor.base)} (${pesos(peor.base - peor.mejor)}). O sea que el ahorro de arriba es, si algo, un piso.`
+}
+
 async function main() {
   const t0 = Date.now()
   const { dias, excluidas } = await armarDias()
@@ -598,11 +620,22 @@ async function main() {
     const e = fila.cal
     console.log(`${dia.fecha}: real ${pesos(fila.real.costo)} · rutas reales ${pesos(e.modeloReal.costo)} · depósito ${pesos(e.dep.costo)} · última entrega ${pesos(e.ult.costo)}`)
   }
-  escribir(filas, excluidas, dias, cal)
+  // Robustez: lo mismo, con más búsqueda.
+  const robustez: { fecha: string; finModo: string; base: number; mejor: number }[] = []
+  for (const dia of dias) {
+    const fila = filas.find((f) => f.fecha === dia.fecha)!
+    for (const finModo of ['deposito', 'ultima_entrega'] as const) {
+      const base = finModo === 'deposito' ? fila.cal.dep.costo : fila.cal.ult.costo
+      const mejor = Math.min(base, mejorConMasTiempo(problemaOptimizado(bases.get(dia.fecha)!, dia, finModo, cal)))
+      robustez.push({ fecha: dia.fecha, finModo, base, mejor })
+    }
+  }
+  console.log(`Robustez: la corrida por defecto queda a ${(Math.max(...robustez.map((r) => (r.base - r.mejor) / r.mejor)) * 100).toFixed(1)} % como mucho`)
+  escribir(filas, excluidas, dias, cal, robustez)
   console.log(`Listo: ${path.relative(process.cwd(), SALIDA)} (${Math.round((Date.now() - t0) / 1000)} s)`)
 }
 
-function escribir(filas: Fila[], excluidas: { c: Citacion; motivo: string }[], dias: Dia[], cal: Cal) {
+function escribir(filas: Fila[], excluidas: { c: Citacion; motivo: string }[], dias: Dia[], cal: Cal, robustez: { fecha: string; finModo: string; base: number; mejor: number }[]) {
   const n = filas.length
   const suma = (f: (x: Fila) => number) => filas.reduce((a, x) => a + f(x), 0)
   const totales = (cual: 'sin' | 'cal') => {
@@ -720,7 +753,7 @@ function escribir(filas: Fila[], excluidas: { c: Citacion; motivo: string }[], d
     `- **Ubicación** de los ${puntos.size} puntos: ${cuenta('exacta')} por calle y altura, ${cuenta('calle')} aproximados, ${cuenta('localidad')} sólo por localidad. Primero el destino geocodificado del remito; si el renglón no tiene remito TMS, un destino conocido con la misma calle, altura y localidad; si no, Georef, Nominatim y el centro de la localidad. Cada punto se valida contra lo que dice el texto (un barrio porteño tiene que caer en CABA; el resto, en el AMBA a menos de 90 km del depósito).${corregidos.size ? ` El archivo de destinos tiene ${corregidos.size} ubicaciones imposibles (${[...corregidos.values()].map((c) => `${c.texto.split(',')[0]}: a ${Math.round(metrosEntre(DEPOSITO, c.antes) / 1000)} km${c.despues ? '' : ', sin corregir'}`).join('; ')}), corregidas acá: **hay que corregirlas en Destinos**.` : ''}`,
   )
   w(
-    `- **Atención** por parada: \`atencionEstimada\` de los parámetros (${P.atencionBaseMin} min + ${P.atencionPorBultoMin} por bulto; ${P.atencionExpresoMin} min de base en los expresos, detectados como al sincronizar), más lo calibrado.`,
+    `- **Atención** por parada: \`atencionEstimada\` de los parámetros (${P.atencionBaseMin} min + ${P.atencionPorBultoMin.toLocaleString('es-AR')} min por bulto; ${P.atencionExpresoMin} min de base en los expresos, detectados como al sincronizar), más lo calibrado.`,
   )
   w(
     `- **Camiones**: los mismos que se citaron ese día (mismo servicio y hora de citación) más uno de reserva, ninguno citado de antemano: el optimizador decide cuántos usa. Capacidad **${CAPACIDAD} bultos por vuelta** (el máximo que se vio en una vuelta; Odoo no tiene capacidades), hasta ${VUELTAS_MAX} vueltas, ${P.cargaMin} min de carga por vuelta (+ lo calibrado por bulto), 8 h pagas, extra hasta ${EXTRA_MAX / 60} h al ${P.pctHoraExtra} % del servicio la hora. Con la regla nueva, ${pesos(P.costoRegresoOperario)} de Uber por camión.`,
@@ -730,7 +763,7 @@ function escribir(filas: Fila[], excluidas: { c: Citacion; motivo: string }[], d
   w('- **Sin ventanas horarias**: no las conocemos. Si los expresos reciben sólo en ciertos horarios, el ahorro baja.')
   w('- **Orden real**: Odoo no guarda en qué orden se entregó; las rutas reales en el modelo usan el mejor orden posible de cada vuelta, o sea que lo real "en el modelo" ya sale favorecido: el ahorro de rutear es, si algo, conservador.')
   w(
-    `- **Optimizador**: semilla 1, iteraciones por defecto (${Math.min(...its)}–${Math.max(...its)} por día), ${Math.round(media(ms))} ms por corrida en promedio (máximo ${Math.max(...ms)} ms). ${T.sinAsignar + S.sinAsignar ? `**Quedaron ${T.sinAsignar + S.sinAsignar} paradas sin asignar entre todas las corridas: revisar.**` : 'Todas las paradas quedaron asignadas en todas las corridas.'}`,
+    `- **Optimizador**: semilla 1, iteraciones por defecto (${Math.min(...its)}–${Math.max(...its)} por día), ${Math.round(media(ms))} ms por corrida en promedio (máximo ${Math.max(...ms)} ms). ${robustezTxt(robustez)} ${T.sinAsignar + S.sinAsignar ? `**Quedaron ${T.sinAsignar + S.sinAsignar} paradas sin asignar entre todas las corridas: revisar.**` : 'Todas las paradas quedaron asignadas en todas las corridas.'}`,
   )
   w()
   w('## Qué tan confiable es')
