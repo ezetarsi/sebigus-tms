@@ -55,6 +55,7 @@ export function TarjetaParada({
   alLlegar,
   alEntregar,
   alNoPude,
+  cerca = false,
 }: {
   j: MiJornada
   p: ParadaChofer
@@ -64,9 +65,11 @@ export function TarjetaParada({
   alLlegar: () => void
   alEntregar: () => void
   alNoPude: () => void
+  /** El GPS dice que está en el cliente (dentro de ~120 m): no hace falta tocar Llegué. */
+  cerca?: boolean
 }) {
   const [verRemitos, setVerRemitos] = useState(false)
-  const enDestino = p.estado === 'en_destino'
+  const enDestino = p.estado === 'en_destino' || cerca
   const atraso = p.etaLlegada != null && !enDestino ? Math.round(minutoDelPlan(j.fecha, ahora) - p.etaLlegada) : 0
   const ventana = ventanasTexto(p)
   const variasVueltas = j.vueltas.length > 1
@@ -79,7 +82,7 @@ export function TarjetaParada({
         </span>
         {variasVueltas && <span className="rounded-full border-2 border-borde px-2.5 py-0.5 text-sm font-semibold text-suave">Vuelta {p.vuelta}</span>}
         {enDestino ? (
-          <span className="rounded-full bg-naranja/15 px-3 py-1 text-sm font-bold text-naranja">Estás acá desde las {p.llegadaReal ? horaDe(p.llegadaReal) : '—'}</span>
+          <span className="rounded-full bg-naranja/15 px-3 py-1 text-sm font-bold text-naranja">{p.llegadaReal ? `Estás acá desde las ${horaDe(p.llegadaReal)}` : 'Llegaste'}</span>
         ) : (
           <span className="rounded-full bg-celeste/15 px-3 py-1 text-sm font-bold text-celeste">En camino</span>
         )}

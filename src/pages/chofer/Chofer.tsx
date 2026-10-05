@@ -13,7 +13,7 @@ import { AnimatePresence, motion } from 'motion/react'
 import { cn } from '@/lib/cn'
 import { pesos } from '@/lib/formato'
 import { duracion, hhmm } from '@shared/tiempo'
-import { estaCerrada, type MiJornada, type OpChofer, type ParadaChofer } from '@shared/chofer'
+import { estaCerrada, metrosEntre, type MiJornada, type OpChofer, type ParadaChofer } from '@shared/chofer'
 import { colaVaciar, guardar, leer } from './almacen'
 import { cola, useCola } from './cola'
 import { esSinConexion, esSinSesion, guardarSesion, leerSesion, nuevoId, pedir, type Sesion } from './conexion'
@@ -323,6 +323,7 @@ function PantallaJornada({ sesion, oscuro, alternarTema, alVencer, alSalir }: { 
               alLlegar={() => void hacer({ tipo: 'llegue', id: nuevoId(), ts: Date.now(), paradaId: actual.id, lat: gps.posicion?.lat, lng: gps.posicion?.lng, precision: gps.posicion?.precision })}
               alEntregar={() => abrir('entrega')}
               alNoPude={() => abrir('nopude')}
+              cerca={!!gps.posicion && actual.destino.lat != null && actual.destino.lng != null && metrosEntre(gps.posicion, { lat: actual.destino.lat, lng: actual.destino.lng }) < 120}
             />
             <button onClick={() => setHoja('paradas')} className="mt-3 flex w-full items-center justify-center gap-2 py-2 text-base font-semibold text-suave">
               <Route className="size-5" /> Ver toda la ruta ({pr.total - pr.cerradas} por hacer)
