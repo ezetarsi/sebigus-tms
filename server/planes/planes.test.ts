@@ -14,6 +14,7 @@ import type { AppEnv, Contexto } from '../contexto'
 import { openDatabase, type Database } from '../db/client'
 import { depositos, destinos, jornadas, paradas, pedidos, planes, transportistas, vehiculos } from '../db/schema'
 import { MotorDistancia } from '../geo/motores'
+import { PARAMETROS_POR_DEFECTO } from '../parametros'
 import { silentLogger } from '../log'
 import type { CitacionOdoo, LecturaOdoo, OdooTms } from '../odoo/tipos'
 
@@ -157,7 +158,7 @@ describe('jornadas', () => {
     r = await api<PlanDia>('POST', `/api/planes/${FECHA}/jornadas`, { vehiculoId: ids.v2 })
     const [j1, j2] = r.json.jornadas
     expect(j1.inicioMin).toBe(420)
-    expect(j1.capacidadBultos).toBe(400)
+    expect(j1.capacidadBultos).toBe(PARAMETROS_POR_DEFECTO.capacidadBultos)
     expect(j1.costoServicio).toBe(676_141)
     expect(j1.costoHoraExtra).toBe(67_614)
     expect(j1.color).toBe('#df1484')
