@@ -25,6 +25,11 @@ export type Config = {
     clave?: string
     /** Escribe citaciones, hojas de ruta y entregas en Odoo. Apagado por defecto. */
     escritura: boolean
+    /**
+     * Cuántas hojas de ruta por citación: 'jornada' (una sola, con la vuelta en el `in_ruta` de cada
+     * renglón: es como se trabaja hoy en Producción) o 'vuelta' (una hoja por vuelta).
+     */
+    hojaPor: 'jornada' | 'vuelta'
     snapshot: string
     /** Cada cuántos minutos se lee Odoo (0 = sólo a mano). */
     cadaMin: number
@@ -71,6 +76,7 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
       usuario: env.ODOO_USUARIO,
       clave: env.ODOO_CLAVE,
       escritura: bool(env.ODOO_ESCRITURA, false),
+      hojaPor: env.ODOO_HOJA_POR?.trim().toLowerCase() === 'vuelta' ? 'vuelta' : 'jornada',
       snapshot: path.resolve(env.ODOO_SNAPSHOT ?? path.join('data', 'snapshot-odoo.json')),
       cadaMin: Number(env.ODOO_CADA_MIN ?? (isProduction ? 5 : 0)),
     },

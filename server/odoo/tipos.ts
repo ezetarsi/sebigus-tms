@@ -109,20 +109,86 @@ export type LecturaOdoo = {
   citaciones: CitacionOdoo[]
 }
 
-/** Lo que se manda a Odoo al confirmar un plan: una citación por jornada y una hoja de ruta por vuelta. */
-export type JornadaParaOdoo = {
-  fecha: string
-  citacionId: number | null
-  transportistaOdooId: number
-  vehiculoOdooId: number
-  servicioOdooId: number
-  area: 'pg' | 'gc' | 'millan' | 'other'
-  horaCitacion: number
-  vueltas: { numero: number; remitos: { remitoOdooId: number; partnerOdooId: number | null; bultos: number }[] }[]
-  observaciones?: string
+/** Un remito dentro de una vuelta: un renglón de la hoja de ruta (tms.roadmap.line). */
+export type RemitoParaOdoo = {
+  /** tms.stock.picking. */
+  remitoOdooId: number
+  /** Cliente del remito (res.partner): el `partner_id` del renglón. */
+  partnerOdooId: number | null
+  /** Bultos del remito: `bulk_defendant` (los demandados) del renglón. */
+  bultos: number
+  /** Dirección de entrega tal como la ve el chofer: `direction` del renglón. */
+  direccion?: string | null
 }
 
-export type ResultadoEscritura = { citacionId: number; hojasRuta: number[] }
+/**
+ * Lo que se manda a Odoo al confirmar un plan: una citación (tms.citation) por jornada y sus hojas
+ * de ruta (tms.roadmap) con un renglón por remito; `in_ruta` del renglón = número de vuelta.
+ * Ver docs/odoo.md.
+ */
+export type JornadaParaOdoo = {
+  /** YYYY-MM-DD (Buenos Aires). */
+  fecha: string
+  /** La citación que ya se escribió antes (para actualizarla en vez de crear otra). */
+  citacionId: number | null
+  /** tms.transportista: la "Empresa" de la citación. */
+  transportistaOdooId: number
+  /** tms.transport: el "Vehículo". Tipo y patentes se copian de él, como hace el formulario de Odoo. */
+  vehiculoOdooId: number
+  /** tms.service; null = el de código PG ("PEDIDOS GENERALES"). */
+  servicioOdooId: number | null
+  area: 'pg' | 'gc' | 'millan' | 'other'
+  /** Hora de citación en minutos del día (420 = 7:00). En Odoo va como 7.0. */
+  horaCitacion: number
+  vueltas: { numero: number; remitos: RemitoParaOdoo[] }[]
+  observaciones?: string | null
+  /** Ayudantes (acompañantes del chofer): `assistants` de la hoja de ruta. */
+  ayudantes?: number
+  /** Deja la citación confirmada (estado "Pendiente", como el botón Confirmar). Por defecto sí. */
+  confirmar?: boolean
+}
+
+export type ResultadoEscritura = {
+  citacionId: number
+  /** Número de la citación en Odoo (CT/00042). */
+  citacion?: string
+  /** Hojas de ruta de la citación que escribió el TMS (sin repetir). */
+  hojasRuta: number[]
+  /** En qué hoja de ruta quedó cada vuelta. */
+  hojaPorVuelta: Record<number, number>
+  lineas?: { creadas: number; actualizadas: number; borradas: number }
+  /** Cosas para avisarle al analista (un remito que no existe en Odoo, una citación cancelada…). */
+  avisos?: string[]
+  /** Remitos que en Odoo ya estaban en otra citación (quedan en las dos: lo resuelve una persona). */
+  enOtraCitacion?: RemitoEnOtraCitacion[]
+}
+
+/** Un remito que el TMS mete en su citación y que en Odoo ya estaba en otra. */
+export type RemitoEnOtraCitacion = { remitoOdooId: number; remito: string; citacionId: number; citacion: string }
+
+/** Lo que pasó con un remito (va al chatter del remito en Odoo). */
+export type DetalleEntrega = {
+  receptor?: string | null
+  motivo?: string | null
+  nota?: string | null
+  bultos?: number | null
+}
+
+/** Al terminar la jornada: la hora de llegada (liberación) y las horas extra de la citación. */
+export type CierreParaOdoo = {
+  citacionId: number
+  /** Minuto del día en que se liberó el vehículo: `hour_arrival` (15:29 → 15.4833). */
+  horaFin: number
+  /** Minutos de extra reales, sin redondear (Odoo guarda las horas extra reales: 29 min → 0.4833). */
+  extraMin: number
+  peajes?: { cantidad: number; importe: number } | null
+  /** Lo que se pagó de verdad, si el analista lo cerró. Si no, Odoo queda como está (se carga a mano). */
+  importeServicio?: number | null
+  importeExtra?: number | null
+  observaciones?: string | null
+  /** Pasa la citación a "Despachado" (completed), como el botón Completar Citación. Por defecto sí. */
+  completar?: boolean
+}
 
 export interface OdooTms {
   readonly modo: 'apagado' | 'snapshot' | 'jsonrpc'
@@ -130,12 +196,14 @@ export interface OdooTms {
   readonly escribe: boolean
   /** Remitos pendientes de entrega y todo lo que hace falta para rutearlos. */
   leer(): Promise<LecturaOdoo>
-  /** Crea o actualiza la citación y sus hojas de ruta. */
+  /** Crea o actualiza la citación y sus hojas de ruta. Idempotente. */
   escribirJornada(j: JornadaParaOdoo): Promise<ResultadoEscritura>
-  /** Marca la entrega de un remito (delivery_state) con su fecha. */
-  marcarEntrega(remitoOdooId: number, estado: 'delivered' | 'returned' | 'no', cuando: Date): Promise<void>
+  /** Marca la entrega de un remito (delivery_state) y deja la constancia en su chatter. */
+  marcarEntrega(remitoOdooId: number, estado: 'delivered' | 'returned' | 'no', cuando: Date, detalle?: DetalleEntrega): Promise<void>
   /** Cierra la citación con la hora real de llegada/liberación y las horas extra. */
-  cerrarCitacion(citacionId: number, horaFin: number, horasExtra: number): Promise<void>
+  cerrarCitacion(c: CierreParaOdoo): Promise<void>
+  /** La jornada se canceló en el TMS: suelta sus remitos (borra los renglones) y cancela la citación. */
+  cancelarCitacion(citacionId: number): Promise<void>
 }
 
 export class OdooSinEscritura extends Error {

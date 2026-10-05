@@ -10,7 +10,7 @@
  */
 import fs from 'node:fs'
 import type { Logger } from '../log'
-import type { JornadaParaOdoo, LecturaOdoo, OdooTms, RemitoOdoo, ResultadoEscritura } from './tipos'
+import type { CierreParaOdoo, DetalleEntrega, JornadaParaOdoo, LecturaOdoo, OdooTms, RemitoOdoo, ResultadoEscritura } from './tipos'
 
 type Foto = {
   extraido: string
@@ -26,6 +26,7 @@ export class OdooSnapshot implements OdooTms {
   readonly modo = 'snapshot' as const
   readonly escribe = true
   private proximoId = 900_000
+  private hojas = new Map<number, number>()
   readonly escrituras: { tipo: string; datos: unknown }[] = []
 
   constructor(
@@ -66,20 +67,30 @@ export class OdooSnapshot implements OdooTms {
     }
   }
 
+  /** Una citación por jornada y, como en Producción, una sola hoja de ruta con todas las vueltas. */
   async escribirJornada(j: JornadaParaOdoo): Promise<ResultadoEscritura> {
     const citacionId = j.citacionId ?? this.proximoId++
-    const hojasRuta = j.vueltas.map(() => this.proximoId++)
-    this.escrituras.push({ tipo: 'jornada', datos: { ...j, citacionId, hojasRuta } })
-    this.log.info(`[Odoo de la foto] citación ${citacionId} con ${hojasRuta.length} hoja(s) de ruta (no sale de la PC)`)
-    return { citacionId, hojasRuta }
+    const conRemitos = j.vueltas.filter((v) => v.remitos.length)
+    const hoja = conRemitos.length ? (this.hojas.get(citacionId) ?? this.proximoId++) : null
+    if (hoja) this.hojas.set(citacionId, hoja)
+    const hojaPorVuelta: Record<number, number> = {}
+    for (const v of conRemitos) hojaPorVuelta[v.numero] = hoja!
+    this.escrituras.push({ tipo: 'jornada', datos: { ...j, citacionId, hojaPorVuelta } })
+    this.log.info(`[Odoo de la foto] citación ${citacionId} con ${conRemitos.length} vuelta(s) (no sale de la PC)`)
+    return { citacionId, citacion: `CT/F${citacionId}`, hojasRuta: hoja ? [hoja] : [], hojaPorVuelta }
   }
 
-  async marcarEntrega(remitoOdooId: number, estado: 'delivered' | 'returned' | 'no', cuando: Date): Promise<void> {
-    this.escrituras.push({ tipo: 'entrega', datos: { remitoOdooId, estado, cuando } })
+  async marcarEntrega(remitoOdooId: number, estado: 'delivered' | 'returned' | 'no', cuando: Date, detalle?: DetalleEntrega): Promise<void> {
+    this.escrituras.push({ tipo: 'entrega', datos: { remitoOdooId, estado, cuando, detalle } })
   }
 
-  async cerrarCitacion(citacionId: number, horaFin: number, horasExtra: number): Promise<void> {
-    this.escrituras.push({ tipo: 'cierre', datos: { citacionId, horaFin, horasExtra } })
+  async cerrarCitacion(c: CierreParaOdoo): Promise<void> {
+    this.escrituras.push({ tipo: 'cierre', datos: c })
+  }
+
+  async cancelarCitacion(citacionId: number): Promise<void> {
+    this.hojas.delete(citacionId)
+    this.escrituras.push({ tipo: 'cancelacion', datos: { citacionId } })
   }
 }
 
@@ -95,4 +106,5 @@ export class OdooApagado implements OdooTms {
   }
   async marcarEntrega(): Promise<void> {}
   async cerrarCitacion(): Promise<void> {}
+  async cancelarCitacion(): Promise<void> {}
 }
