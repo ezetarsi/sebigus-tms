@@ -23,10 +23,26 @@ export type ResultadoGeo = LatLng & {
   normalizada?: string
   /** Hubo que adivinar algo: que la mire una persona. */
   dudosa: boolean
+  /** Por qué hay que mirarla ("la dirección no dice la localidad", "queda fuera del AMBA"…). */
+  motivo?: string
+  /** Partido o comuna donde cayó. */
+  departamento?: string
+}
+
+/** Un resultado posible para que el analista elija (búsqueda de Destinos). */
+export type CandidatoGeo = LatLng & {
+  etiqueta: string
+  precision: PrecisionGeo
+  fuente: 'georef' | 'nominatim'
+  departamento?: string
+  provincia?: string
 }
 
 export interface Geocodificador {
-  geocodificar(d: DireccionGeo): Promise<ResultadoGeo | null>
+  /** sinCache: vuelve a preguntar aunque esté en el caché ("volver a geocodificar"). */
+  geocodificar(d: DireccionGeo, opciones?: { sinCache?: boolean }): Promise<ResultadoGeo | null>
+  /** Varios candidatos para un texto libre (opcional: los dobles de prueba no lo necesitan). */
+  buscar?(q: string, max?: number): Promise<CandidatoGeo[]>
 }
 
 export interface MotorRuteo {

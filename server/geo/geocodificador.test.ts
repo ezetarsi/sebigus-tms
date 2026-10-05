@@ -1,0 +1,183 @@
+/**
+ * Cómo se leen las direcciones de Odoo y cómo se elige el punto (Georef y Nominatim falsos).
+ */
+import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { openDatabase, type Database } from '../db/client'
+import { silentLogger } from '../log'
+import { partirDireccion, variantesCalle } from './direcciones'
+import { GeocodificadorEncadenado } from './geocodificador'
+
+describe('partirDireccion', () => {
+  const casos: [string, Partial<ReturnType<typeof partirDireccion>>][] = [
+    ['Av. Int. Francisco Rabanal 2886, C1437 Cdad. Autónoma de Buenos Aires', { nombreCalle: 'INT FRANCISCO RABANAL', altura: 2886, cp: 'C1437', esCaba: true }],
+    ['CALLE 11 NUMERO 4878/80/82 BERAZATEGUI BERAZATEGUI, 1884, BERAZATEGUI', { nombreCalle: 'CALLE 11', altura: 4878, partido: 'Berazategui', esCaba: false }],
+    ['CALLE 15 Nº 4697 BERAZATEGUI, 1884, BERAZATEGUI', { nombreCalle: 'CALLE 15', altura: 4697, partido: 'Berazategui' }],
+    ['PADILLA 422 - Piso 2, Depto 5, 1414, CABA', { calle: 'PADILLA 422', esCaba: true, localidad: null }],
+    ['AV LIRIO 603 SAN FRANCISCO SOLANO - ALTE BROWN, -, SAN FRANCISCO SOLANO - ALTE BROWN', { calle: 'LIRIO 603', localidad: 'SAN FRANCISCO SOLANO', partido: 'Almirante Brown' }],
+    ['Diagonal Lisandro de la Torre entre la Calle 24 y la Calle 26, 1880, PLATANOS (Berazategui)', { nombreCalle: 'LISANDRO DE LA TORRE', altura: null, entre: ['CALLE 24', 'CALLE 26'], partido: 'Berazategui' }],
+    // El CP dice CABA, la localidad dice La Matanza: manda la localidad.
+    ['JUAN MANUEL DE ROSAS 5158, 1174, SAN JUSTO', { esCaba: false, localidad: 'SAN JUSTO', partido: 'La Matanza', provincia: '06' }],
+    // Un barrio porteño gana aunque haya calles con ese nombre en el conurbano.
+    ['LUJAN 2968, -, BARRACAS', { esCaba: true, comuna: 4, localidad: 'BARRACAS' }],
+    ['RAMON FALCON 7283 , 1609, LINIERS', { esCaba: true, comuna: 9 }],
+    // "Provincia de Buenos Aires" con un CP porteño: manda el CP.
+    ['Av. San Pedrito 3434, C1437 Buenos Aires, Provincia de Buenos Aires', { calle: 'SAN PEDRITO 3434', esCaba: true }],
+    ['C. Carlos M. Ramirez 2176, C1437FMY Cdad. Autónoma de Buenos Aires', { nombreCalle: 'CARLOS M RAMIREZ', cp: 'C1437FMY', esCaba: true }],
+    ['MONTEAGUDO 663 PARQUE PATRICIOS CABA', { calle: 'MONTEAGUDO 663', esCaba: true, comuna: 4 }],
+    ['DE LOS CONSTITUYENTES AV. 3100 CABA, 1427, CABA', { nombreCalle: 'DE LOS CONSTITUYENTES', altura: 3100 }],
+    ['Maipu 7474 MORENO MORENO MORENO, 1664, MORENO', { calle: 'MAIPU 7474', partido: 'Moreno' }],
+    ['GENERAL MARTIN DE GAINZA 801, UNIDAD FUNCIONAL 32, 1736, MORENO', { altura: 801, partido: 'Moreno' }],
+    ['JUAN BAUTISTA ALBERDI 460 - PERICO, JUJUY, -, -', { localidad: 'PERICO', provincia: '38', esCaba: false }],
+    ['Juncal 2869 - BARRIO : CC MIRAFLORES, 1640, Martinez', { calle: 'JUNCAL 2869', partido: 'San Isidro' }],
+    ['Villegas 2071, 1686, Williams Morris', { localidad: 'WILLIAM C MORRIS', partido: 'Hurlingham' }],
+    ['NAHUEL HUAPI 5447 (ENCALADA 2), -, Capital Federal', { calle: 'NAHUEL HUAPI 5447', esCaba: true }],
+    ['25 de Mayo 1234, 1702, Ciudadela', { nombreCalle: '25 DE MAYO', altura: 1234, partido: 'Tres de Febrero' }],
+    ['Castañon 3681/85, C1437 Cdad. Autónoma de Buenos Aires', { calle: 'CASTANON 3681' }],
+  ]
+  for (const [texto, esperado] of casos) {
+    it(texto, () => expect(partirDireccion(texto)).toMatchObject(esperado))
+  }
+
+  it('las variantes van de la más fiel a la más suelta', () => {
+    expect(variantesCalle('TTE GRAL JUAN DOMINGO PERON')).toEqual([
+      { texto: 'TTE GRAL JUAN DOMINGO PERON', suelta: false },
+      { texto: 'JUAN DOMINGO PERON', suelta: false },
+      { texto: 'JUAN PERON', suelta: false },
+      { texto: 'PERON', suelta: true },
+    ])
+    expect(variantesCalle('CARLOS M RAMIREZ').map((v) => v.texto)).toContain('CARLOS RAMIREZ')
+    expect(variantesCalle('MONTE VERDE').map((v) => v.texto)).toContain('MONTEVERDE')
+  })
+})
+
+// ───────────────────────────── Georef y Nominatim falsos ─────────────────────────────
+
+type Dir = { calle: string; altura: number | null; lat: number; lng: number; dep: string; prov: string; provNombre?: string }
+const calles: Dir[] = [
+  { calle: 'AV INT RABANAL', altura: 2886, lat: -34.6628, lng: -58.4359, dep: 'Comuna 8', prov: '02' },
+  { calle: 'COLON', altura: 1958, lat: -29.14, lng: -59.26, dep: 'Goya', prov: '18' },
+  { calle: 'PERGAMINO', altura: 3751, lat: -34.668, lng: -58.436, dep: 'Comuna 8', prov: '02' },
+  { calle: 'PERGAMINO', altura: 3751, lat: -34.9, lng: -58.0, dep: 'La Plata', prov: '06' },
+  { calle: 'BELGRANO', altura: 3250, lat: -34.57, lng: -58.53, dep: 'General San Martín', prov: '06' },
+  { calle: 'BELGRANO', altura: 3250, lat: -34.53, lng: -58.56, dep: 'General San Martín', prov: '06' },
+]
+const llamadas: string[] = []
+let georefCaido = false
+
+const fetchFalso: typeof fetch = async (entrada) => {
+  const url = new URL(String(entrada))
+  llamadas.push(url.pathname + url.search)
+  const q = url.searchParams
+  const json = (x: unknown) => new Response(JSON.stringify(x), { status: 200, headers: { 'Content-Type': 'application/json' } })
+  if (url.hostname === 'georef.falso') {
+    if (georefCaido) return new Response('caído', { status: 503 })
+    if (url.pathname.endsWith('/localidades')) {
+      const nombre = (q.get('nombre') ?? '').toUpperCase()
+      if (nombre === 'GOYA') return json({ localidades: [{ nombre: 'Goya', provincia_id: '18', departamento_nombre: 'Goya' }] })
+      return json({ localidades: [] })
+    }
+    if (url.pathname.endsWith('/direcciones')) {
+      const texto = (q.get('direccion') ?? '').toUpperCase()
+      const m = /^(.*?)\s*(\d+)?$/.exec(texto)!
+      const nombre = m[1]
+      const altura = m[2] ? Number(m[2]) : null
+      // Como Georef: todas las palabras buscadas (con tolerancia de una letra) y la altura.
+      const parecida = (a: string, b: string) => a === b || (a.length === b.length && [...a].filter((c, i) => c !== b[i]).length <= 1)
+      const encontradas = calles.filter(
+        (c) =>
+          nombre.split(' ').every((w) => c.calle.split(' ').some((x) => parecida(w, x))) &&
+          (altura == null || c.altura === altura) &&
+          (!q.get('provincia') || q.get('provincia') === c.prov) &&
+          (!q.get('departamento') || q.get('departamento') === c.dep),
+      )
+      return json({
+        direcciones: encontradas.map((c) => ({
+          ubicacion_lat: c.lat,
+          ubicacion_lon: c.lng,
+          nomenclatura: `${c.calle} ${altura ?? ''}, ${c.dep}`,
+          altura_valor: altura,
+          calle_nombre: c.calle,
+          departamento_nombre: c.dep,
+          provincia_id: c.prov,
+          provincia_nombre: c.prov === '02' ? 'Ciudad Autónoma de Buenos Aires' : 'Buenos Aires',
+        })),
+      })
+    }
+  }
+  if (url.hostname === 'nominatim.falso') {
+    const texto = q.get('q') ?? ''
+    if (texto.startsWith('COLECTORA ESTE')) return json([{ lat: '-34.35', lon: '-58.78', display_name: 'Colectora Este 2348, Escobar, Buenos Aires', addresstype: 'building' }])
+    return json([])
+  }
+  return new Response('no', { status: 404 })
+}
+
+let database: Database
+let geo: GeocodificadorEncadenado
+beforeAll(async () => {
+  database = await openDatabase({ pgliteDir: null })
+  geo = new GeocodificadorEncadenado(database.db, silentLogger, {
+    orden: ['georef', 'nominatim'],
+    fetch: fetchFalso,
+    georefUrl: 'http://georef.falso/api',
+    nominatimUrl: 'http://nominatim.falso',
+    pausaNominatimMs: 0,
+  })
+})
+afterAll(async () => database?.close())
+
+describe('GeocodificadorEncadenado', () => {
+  it('encuentra "Av. Int. Francisco Rabanal" sacando el tipo y el título', async () => {
+    const r = await geo.geocodificar({ texto: 'Av. Int. Francisco Rabanal 2886, C1437 Cdad. Autónoma de Buenos Aires' })
+    expect(r).toMatchObject({ fuente: 'georef', precision: 'exacta', dudosa: false, departamento: 'Comuna 8' })
+  })
+
+  it('no acepta una calle parecida que no es (ROLON ≠ COLON)', async () => {
+    const r = await geo.geocodificar({ texto: 'JOSE JACINTO ROLON 1958, 3450, GOYA' })
+    expect(r).toBeNull()
+  })
+
+  it('sin localidad, si aparece en CABA y en provincia, queda dudosa', async () => {
+    const r = await geo.geocodificar({ texto: 'Pergamino 3751, Módulo 47, Nave B.' })
+    expect(r?.dudosa).toBe(true)
+    expect(r?.motivo).toMatch(/no dice la localidad/)
+  })
+
+  it('dos calles con el mismo nombre y altura en el partido: dudosa', async () => {
+    const r = await geo.geocodificar({ texto: 'Belgrano 3250, 1650, San Martin' })
+    expect(r).toMatchObject({ dudosa: true, motivo: expect.stringMatching(/más de un lugar/) })
+  })
+
+  it('lo que Georef no tiene lo busca en Nominatim', async () => {
+    const r = await geo.geocodificar({ texto: 'COLECTORA ESTE RAMAL ESCOBAR 2348, 1625, ESCOBAR' })
+    expect(r).toMatchObject({ fuente: 'nominatim', precision: 'exacta', dudosa: false })
+  })
+
+  it('usa el caché y "volver a geocodificar" lo saltea', async () => {
+    const texto = 'Av. Int. Francisco Rabanal 2886, C1437 Cdad. Autónoma de Buenos Aires'
+    const antes = llamadas.length
+    await geo.geocodificar({ texto })
+    expect(llamadas.length).toBe(antes)
+    await geo.geocodificar({ texto }, { sinCache: true })
+    expect(llamadas.length).toBeGreaterThan(antes)
+  })
+
+  it('si Georef está caído no guarda un "no encontrado"', async () => {
+    georefCaido = true
+    try {
+      const texto = 'Pergamino 3751, C1437 Cdad. Autónoma de Buenos Aires'
+      expect(await geo.geocodificar({ texto })).toBeNull()
+      georefCaido = false
+      expect(await geo.geocodificar({ texto })).toMatchObject({ precision: 'exacta', departamento: 'Comuna 8' })
+    } finally {
+      georefCaido = false
+    }
+  })
+
+  it('buscar devuelve candidatos sin repetir, los del AMBA primero', async () => {
+    const lista = await geo.buscar('Pergamino 3751')
+    expect(lista.length).toBe(2)
+    expect(lista[0].departamento).toBe('Comuna 8')
+    expect(lista.every((c) => c.fuente === 'georef')).toBe(true)
+  })
+})
