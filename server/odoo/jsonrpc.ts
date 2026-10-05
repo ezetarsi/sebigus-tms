@@ -7,17 +7,19 @@
  */
 import type { Config } from '../config'
 import type { Logger } from '../log'
+import { EscritorOdoo, type ResultadoJornada } from './escrituraRpc'
 import {
   OdooSinEscritura,
+  type CierreParaOdoo,
   type CitacionOdoo,
   type ContactoOdoo,
+  type DetalleEntrega,
   type HojaRutaOdoo,
   type JornadaParaOdoo,
   type LecturaOdoo,
   type LineaHojaRutaOdoo,
   type OdooTms,
   type RemitoOdoo,
-  type ResultadoEscritura,
   type ServicioOdoo,
   type TransportistaOdoo,
   type VehiculoOdoo,
@@ -34,12 +36,15 @@ export class OdooJsonRpc implements OdooTms {
   readonly modo = 'jsonrpc' as const
   private uid: number | null = null
   private id = 0
+  private escritor: EscritorOdoo
 
   constructor(
     private config: Config,
     private log: Logger,
     private f: typeof fetch = fetch,
-  ) {}
+  ) {
+    this.escritor = new EscritorOdoo((modelo, metodo, args, kwargs) => this.ejecutar(modelo, metodo, args, kwargs), { hojaPor: config.odoo.hojaPor })
+  }
 
   get escribe(): boolean {
     return this.config.odoo.escritura
@@ -225,18 +230,23 @@ export class OdooJsonRpc implements OdooTms {
     return { hojasRuta, lineasHojaRuta }
   }
 
-  async escribirJornada(_j: JornadaParaOdoo): Promise<ResultadoEscritura> {
+  async escribirJornada(j: JornadaParaOdoo): Promise<ResultadoJornada> {
     if (!this.escribe) throw new OdooSinEscritura()
-    throw new Error('Escritura de citaciones en Odoo: pendiente de implementar (integraciones).')
+    return this.escritor.escribirJornada(j)
   }
 
-  async marcarEntrega(): Promise<void> {
+  async marcarEntrega(remitoOdooId: number, estado: 'delivered' | 'returned' | 'no', cuando: Date, detalle?: DetalleEntrega): Promise<void> {
     if (!this.escribe) throw new OdooSinEscritura()
-    throw new Error('Escritura de entregas en Odoo: pendiente de implementar (integraciones).')
+    return this.escritor.marcarEntrega(remitoOdooId, estado, cuando, detalle)
   }
 
-  async cerrarCitacion(): Promise<void> {
+  async cerrarCitacion(c: CierreParaOdoo): Promise<void> {
     if (!this.escribe) throw new OdooSinEscritura()
-    throw new Error('Cierre de citaciones en Odoo: pendiente de implementar (integraciones).')
+    return this.escritor.cerrarCitacion(c)
+  }
+
+  async cancelarCitacion(citacionId: number): Promise<void> {
+    if (!this.escribe) throw new OdooSinEscritura()
+    return this.escritor.cancelarCitacion(citacionId)
   }
 }

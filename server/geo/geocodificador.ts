@@ -2,41 +2,39 @@
  * Dirección → punto. Primero el caché (tabla geocache), después Georef (API del Estado argentino,
  * gratis, muy buena con calles de AMBA), después Nominatim (OpenStreetMap, 1 consulta por segundo).
  * El pin manual del analista no pasa por acá: se guarda directo en el destino y manda siempre.
+ *
+ * Cómo se busca (ver direcciones.ts para cómo se lee la dirección):
+ *  1. La zona: CABA (y su comuna si nombra un barrio), el partido del conurbano, o la localidad
+ *     buscada en Georef. El CP manda sobre "Provincia de Buenos Aires"; la localidad manda sobre el
+ *     CP ("JUAN MANUEL DE ROSAS 5158, 1174, SAN JUSTO" es La Matanza, no CABA).
+ *  2. La calle, de la forma más fiel a la más suelta: sin "Av."/"Calle C.", sin títulos ("Int.",
+ *     "Tte. Gral."), sin iniciales, y por último sólo el apellido (si con eso aparecen varias calles,
+ *     queda dudosa).
+ *  3. Dudas: sin altura, adivinando la zona, otra calle parecida, fuera del AMBA. Las dudosas las
+ *     revisa una persona en Destinos.
  */
 import { eq } from 'drizzle-orm'
 import type { Db } from '../db/client'
 import { geocache } from '../db/schema'
 import type { Logger } from '../log'
-import type { DireccionGeo, Geocodificador, PrecisionGeo, ResultadoGeo } from './tipos'
+import { partirDireccion as partir, plano, PROVINCIAS, variantesCalle, type DireccionPartida } from './direcciones'
+import type { CandidatoGeo, DireccionGeo, Geocodificador, LatLng, PrecisionGeo, ResultadoGeo } from './tipos'
+import { metrosEntre } from './motores'
 
-/** Lo que entendemos de una dirección de Odoo. */
-export type DireccionPartida = { calle: string; cp: string | null; localidad: string | null; esCaba: boolean }
+/** Lo que devuelve un proveedor: además, los otros lugares posibles (para la segunda opinión). */
+type ResultadoInterno = ResultadoGeo & { alternativas?: LatLng[] }
 
-const RX_CABA = /c(iu)?dad\.?\s*(aut[oó]noma)?\s*(de)?\s*(bs\.?|buenos)\s*a(ires|s\.?)|\bcaba\b|capital\s+federal|\bc\.?a\.?b\.?a\.?\b/i
-const RX_CP = /\b([A-Z]?\d{4}[A-Z]{0,3})\b/
+export { plano } from './direcciones'
 
-/** "Av. Crovara 101, 1766, La Tablada" → { calle: 'Av. Crovara 101', cp: '1766', localidad: 'La Tablada' }. */
+/** Versión de las reglas: un resultado del caché de otra versión se vuelve a calcular. */
+export const VERSION_GEO = 2
+
+/** Lo que entendemos de una dirección de Odoo (lo usa la sincronización para el destino). */
+export type { DireccionPartida } from './direcciones'
+
+/** "Av. Crovara 101, 1766, La Tablada" → { calle: 'CROVARA 101', cp: '1766', localidad: 'LA TABLADA', … }. */
 export function partirDireccion(texto: string): DireccionPartida {
-  const limpio = texto.replace(/\s+/g, ' ').trim()
-  const partes = limpio
-    .split(/\s*,\s*|\s+-\s+/)
-    .map((p) => p.trim())
-    .filter(Boolean)
-  const calle = partes.shift() ?? limpio
-  let cp: string | null = null
-  const resto: string[] = []
-  for (const p of partes) {
-    const m = RX_CP.exec(p.toUpperCase())
-    if (!cp && m) {
-      cp = m[1]
-      const sin = p.replace(m[0], '').trim()
-      if (sin) resto.push(sin)
-    } else resto.push(p)
-  }
-  const localidad = resto.join(', ') || null
-  const cpNum = cp ? Number(cp.replace(/\D/g, '').slice(0, 4)) : NaN
-  const esCaba = RX_CABA.test(limpio) || (cp ? /^C/i.test(cp) : false) || (cpNum >= 1000 && cpNum < 1500)
-  return { calle, cp, localidad, esCaba }
+  return partir(texto)
 }
 
 /** Clave del caché: minúsculas, sin acentos, sin espacios dobles. */
@@ -55,109 +53,401 @@ export function dentroDeAmba(lat: number, lng: number): boolean {
   return lat > -35.4 && lat < -34.2 && lng > -59.3 && lng < -57.8
 }
 
+const NOMBRE_PROVINCIA: Record<string, string> = { '02': 'Ciudad Autónoma de Buenos Aires', '06': 'Buenos Aires' }
+for (const [nombre, id] of Object.entries(PROVINCIAS)) NOMBRE_PROVINCIA[id] ??= nombre.toLowerCase().replace(/\b\w/g, (l) => l.toUpperCase())
+
+/** Dónde buscar: provincia y, si se sabe, partido o comuna. */
+export type Zona = {
+  provincia: string
+  departamento?: string
+  /** Para los mensajes: "La Matanza", "CABA". */
+  etiqueta: string
+  /** Se adivinó (la dirección no lo dice). */
+  adivinada?: boolean
+}
+
 type GeorefDireccion = {
   ubicacion_lat: number | null
   ubicacion_lon: number | null
   nomenclatura: string
   altura_valor: number | null
   calle_nombre: string | null
+  calle_cruce_1_nombre?: string | null
+  departamento_nombre: string | null
+  provincia_id: string | null
+  provincia_nombre: string | null
+}
+
+type GeorefLocalidad = { nombre: string; provincia_id: string; departamento_nombre: string | null }
+
+type NominatimLugar = { lat: string; lon: string; display_name: string; addresstype?: string; type?: string; class?: string; category?: string }
+
+/** Distancia de edición (para tolerar IRIGOYEN/YRIGOYEN). */
+function lev(x: string, y: string): number {
+  const d = Array.from({ length: x.length + 1 }, (_, i) => [i, ...new Array<number>(y.length).fill(0)])
+  for (let j = 1; j <= y.length; j++) d[0][j] = j
+  for (let i = 1; i <= x.length; i++) for (let j = 1; j <= y.length; j++) d[i][j] = Math.min(d[i - 1][j] + 1, d[i][j - 1] + 1, d[i - 1][j - 1] + (x[i - 1] === y[j - 1] ? 0 : 1))
+  return d[x.length][y.length]
+}
+
+/** Cómo suena (para que IRIGOYEN = YRIGOYEN o BALINA = VALINA, pero PARACAS ≠ CARACAS). */
+function fonetico(x: string): string {
+  return x
+    .replace(/H/g, '')
+    .replace(/Y/g, 'I')
+    .replace(/V/g, 'B')
+    .replace(/Z/g, 'S')
+    .replace(/C([EI])/g, 'S$1')
+    .replace(/QU/g, 'K')
+    .replace(/C/g, 'K')
+    .replace(/LL/g, 'I')
+    .replace(/(.)\1/g, '$1')
+}
+
+/** Dos palabras son la misma: iguales, una abrevia a la otra (INT/INTENDENTE) o suenan igual. */
+function mismaPalabra(x: string, y: string): boolean {
+  if (x === y) return true
+  if (/^\d+$/.test(x) || /^\d+$/.test(y)) return false
+  if (Math.min(x.length, y.length) >= 3 && (x.startsWith(y) || y.startsWith(x))) return true
+  return x.length >= 4 && fonetico(x) === fonetico(y)
+}
+
+/** Parecido entre dos nombres de lugar (0..1, por palabras). */
+function parecido(a: string, b: string): number {
+  const ta = plano(a).split(' ').filter((x) => x.length > 1)
+  const tb = plano(b).split(' ').filter((x) => x.length > 1)
+  if (!ta.length || !tb.length) return 0
+  const hechas = ta.filter((x) => tb.some((y) => x === y || (x.length > 4 && (fonetico(x) === fonetico(y) || (x.length > 7 && lev(x, y) <= 1))))).length
+  return hechas / Math.max(ta.length, tb.length)
+}
+
+const IGNORAR = new Set(['AV', 'CALLE', 'PJE', 'DIAG', 'BV', 'DE', 'DEL', 'LA', 'LOS', 'LAS', 'EL'])
+
+/**
+ * Qué tan bien el nombre de calle de Georef corresponde a lo buscado: cuántas palabras buscadas
+ * aparecen (las de más restan un poco). null = no es esa calle (Georef a veces devuelve parecidas:
+ * ROLON → COLON).
+ */
+function puntajeCalle(buscada: string, encontrada: string, suelta: boolean): number | null {
+  const q = plano(buscada).split(' ').filter((x) => !IGNORAR.has(x))
+  const c = plano(encontrada).split(' ').filter((x) => !IGNORAR.has(x))
+  if (!q.length) return 0
+  // También pegadas de a dos: "D ONOFRIO" = "DONOFRIO".
+  const pegadas = c.slice(1).map((y, i) => c[i] + y)
+  const hechas = q.filter((x) => c.some((y) => mismaPalabra(x, y)) || pegadas.includes(x)).length
+  if (suelta ? hechas < q.length : hechas / q.length < 0.5) return null
+  return hechas - 0.25 * Math.max(0, c.length - hechas)
 }
 
 export class GeocodificadorEncadenado implements Geocodificador {
   private colaNominatim: Promise<unknown> = Promise.resolve()
+  private zonasCache = new Map<string, Zona[]>()
 
   constructor(
     private db: Db,
     private log: Logger,
-    private opciones: { orden: string[]; nominatimEmail?: string; fetch?: typeof fetch },
+    private opciones: { orden: string[]; nominatimEmail?: string; fetch?: typeof fetch; georefUrl?: string; nominatimUrl?: string; pausaNominatimMs?: number },
   ) {}
 
   private get f() {
     return this.opciones.fetch ?? fetch
   }
+  private get georefUrl() {
+    return this.opciones.georefUrl ?? 'https://apis.datos.gob.ar/georef/api'
+  }
 
-  async geocodificar(d: DireccionGeo): Promise<ResultadoGeo | null> {
+  async geocodificar(d: DireccionGeo, opciones: { sinCache?: boolean } = {}): Promise<ResultadoGeo | null> {
     const clave = normalizarClave(d.texto)
     if (!clave) return null
-    const [hit] = await this.db.select().from(geocache).where(eq(geocache.clave, clave))
-    if (hit && hit.lat != null && hit.lng != null) {
-      return { lat: hit.lat, lng: hit.lng, fuente: 'cache', precision: (hit.precision as PrecisionGeo) ?? 'calle', dudosa: hit.precision !== 'exacta' }
+    if (!opciones.sinCache) {
+      const [hit] = await this.db.select().from(geocache).where(eq(geocache.clave, clave))
+      const guardado = hit?.respuesta as (ResultadoGeo & { v?: number }) | null
+      if (hit && hit.lat != null && hit.lng != null && guardado?.v === VERSION_GEO) {
+        const { v: _v, ...r } = guardado
+        return r
+      }
+      // Un "no encontrado" reciente también se cachea (24 h) para no martillar a los proveedores.
+      if (hit && hit.lat == null && hit.fuente === 'ninguno' && Date.now() - hit.creado.getTime() < 24 * 3600_000) return null
     }
-    // Un "no encontrado" reciente también se cachea (24 h) para no martillar a los proveedores.
-    if (hit && hit.lat == null && Date.now() - hit.creado.getTime() < 24 * 3600_000) return null
 
-    const partida = partirDireccion(d.texto)
-    let r: ResultadoGeo | null = null
+    const p = partir(d.texto)
+    if (!p.localidad && !p.partido && !p.esCaba && d.localidad && !/^[\d\s,.-]*$/.test(d.localidad)) p.localidad = plano(d.localidad)
+    let r: ResultadoInterno | null = null
+    let fallo = false
     for (const proveedor of this.opciones.orden) {
       try {
-        if (proveedor === 'georef') r = await this.georef(partida, d)
-        else if (proveedor === 'nominatim') r = await this.nominatim(partida, d)
+        if (proveedor === 'georef') r = await this.georef(p)
+        else if (proveedor === 'nominatim') r = await this.nominatim(p)
       } catch (err) {
+        fallo = true
         this.log.warn(`Geocodificación con ${proveedor} falló para "${d.texto}"`, (err as Error).message)
       }
-      if (r) break
+      if (r && !r.dudosa) break
+      // Georef dudó: Nominatim de segunda opinión. Si Georef sólo tenía la calle y Nominatim la casa,
+      // gana Nominatim; si Georef dudaba entre varios lugares y Nominatim cae en uno, es ése.
+      if (r?.dudosa && proveedor === 'georef' && this.opciones.orden.includes('nominatim')) {
+        let n: ResultadoGeo | null = null
+        try {
+          n = await this.nominatim(p)
+        } catch (err) {
+          this.log.warn(`Geocodificación con nominatim falló para "${d.texto}"`, (err as Error).message)
+        }
+        if (n && !n.dudosa) {
+          const confirmada = (r.alternativas ?? [r]).find((a) => metrosEntre(a, n) < 400)
+          if (r.precision !== 'exacta') r = n
+          else if (confirmada) r = { ...r, lat: confirmada.lat, lng: confirmada.lng, dudosa: false, motivo: 'Georef la encontraba en más de un lugar; Nominatim confirmó éste.' }
+        }
+        break
+      }
     }
-    await this.db
-      .insert(geocache)
-      .values({ clave, lat: r?.lat ?? null, lng: r?.lng ?? null, fuente: r?.fuente ?? 'ninguno', precision: r?.precision ?? null, respuesta: r ?? null })
-      .onConflictDoUpdate({
-        target: geocache.clave,
-        set: { lat: r?.lat ?? null, lng: r?.lng ?? null, fuente: r?.fuente ?? 'ninguno', precision: r?.precision ?? null, respuesta: r ?? null, creado: new Date() },
-      })
+    if (r) delete r.alternativas
+    if (r && !dentroDeAmba(r.lat, r.lng) && !r.dudosa) r = { ...r, dudosa: true, motivo: 'Queda fuera del AMBA: ¿es una entrega por expreso?' }
+    if (r || !fallo) {
+      const fuente = r?.fuente ?? 'ninguno'
+      const respuesta = r ? { ...r, v: VERSION_GEO } : null
+      await this.db
+        .insert(geocache)
+        .values({ clave, lat: r?.lat ?? null, lng: r?.lng ?? null, fuente, precision: r?.precision ?? null, respuesta })
+        .onConflictDoUpdate({ target: geocache.clave, set: { lat: r?.lat ?? null, lng: r?.lng ?? null, fuente, precision: r?.precision ?? null, respuesta, creado: new Date() } })
+    }
     return r
   }
 
-  private async georef(p: DireccionPartida, d: DireccionGeo): Promise<ResultadoGeo | null> {
-    const base = 'https://apis.datos.gob.ar/georef/api/direcciones'
-    const intentos: Record<string, string>[] = []
-    const provincia = p.esCaba ? '02' : undefined
-    const localidad = p.esCaba ? undefined : (p.localidad ?? d.localidad ?? undefined)
-    if (localidad) intentos.push({ direccion: p.calle, localidad, ...(provincia ? { provincia } : { provincia: '06' }) })
-    intentos.push({ direccion: p.calle, ...(provincia ? { provincia } : { provincia: '06' }) })
-    if (!p.esCaba) intentos.push({ direccion: p.calle, provincia: '02' })
-    for (const params of intentos) {
-      const url = `${base}?${new URLSearchParams({ ...params, max: '1', aplanar: 'true', campos: 'completo' })}`
-      const r = await this.f(url, { signal: AbortSignal.timeout(15_000) })
-      if (!r.ok) throw new Error(`Georef ${r.status}`)
-      const j = (await r.json()) as { direcciones?: GeorefDireccion[] }
-      const g = j.direcciones?.[0]
-      if (g && g.ubicacion_lat != null && g.ubicacion_lon != null) {
-        const exacta = g.altura_valor != null
-        return {
-          lat: g.ubicacion_lat,
-          lng: g.ubicacion_lon,
-          fuente: 'georef',
-          precision: exacta ? 'exacta' : 'calle',
-          normalizada: g.nomenclatura,
-          // Sin localidad pedida, o la tercera variante (CABA de prepo), es una adivinanza.
-          dudosa: !exacta || !dentroDeAmba(g.ubicacion_lat, g.ubicacion_lon) || (!p.esCaba && params.provincia === '02'),
+  // ───────────────────────────── Zonas ─────────────────────────────
+
+  /** Las localidades de Georef que se llaman así (las del AMBA primero). */
+  private async localidadesGeoref(nombre: string, provincia?: string | null): Promise<GeorefLocalidad[]> {
+    const params = new URLSearchParams({ nombre, max: '10', aplanar: 'true', campos: 'nombre,provincia.id,departamento.nombre' })
+    if (provincia) params.set('provincia', provincia)
+    const r = await this.f(`${this.georefUrl}/localidades?${params}`, { signal: AbortSignal.timeout(15_000) })
+    if (!r.ok) throw new Error(`Georef ${r.status}`)
+    const j = (await r.json()) as { localidades?: GeorefLocalidad[] }
+    return (j.localidades ?? []).filter((l) => parecido(nombre, l.nombre) >= 0.99 || parecido(l.nombre, nombre) >= 0.99)
+  }
+
+  async zonas(p: DireccionPartida): Promise<Zona[]> {
+    if (p.esCaba) {
+      const z: Zona[] = []
+      if (p.comuna) z.push({ provincia: '02', departamento: `Comuna ${p.comuna}`, etiqueta: `CABA (Comuna ${p.comuna})` })
+      z.push({ provincia: '02', etiqueta: 'CABA' })
+      return z
+    }
+    if (p.partido) return [{ provincia: '06', departamento: p.partido, etiqueta: p.partido }]
+    if (p.localidad) {
+      const clave = `${p.localidad}|${p.provincia ?? ''}`
+      const ya = this.zonasCache.get(clave)
+      if (ya) return ya
+      let encontradas = await this.localidadesGeoref(p.localidad, p.provincia ?? '06')
+      if (!encontradas.length && !p.provincia) encontradas = await this.localidadesGeoref(p.localidad)
+      const z: Zona[] = []
+      for (const l of encontradas) {
+        if (!l.departamento_nombre || z.some((x) => x.provincia === l.provincia_id && x.departamento === l.departamento_nombre)) continue
+        z.push({ provincia: l.provincia_id, departamento: l.departamento_nombre, etiqueta: l.provincia_id === '06' || l.provincia_id === '02' ? l.departamento_nombre : `${l.departamento_nombre}, ${NOMBRE_PROVINCIA[l.provincia_id] ?? l.provincia_id}` })
+      }
+      if (z.length) {
+        this.zonasCache.set(clave, z)
+        return z
+      }
+    }
+    if (p.provincia) return [{ provincia: p.provincia, etiqueta: NOMBRE_PROVINCIA[p.provincia] ?? p.provincia, adivinada: p.provincia === '06' }]
+    // No dice nada: CABA o provincia. Si aparece en las dos, se duda.
+    return [
+      { provincia: '02', etiqueta: 'CABA', adivinada: true },
+      { provincia: '06', etiqueta: 'provincia de Buenos Aires', adivinada: true },
+    ]
+  }
+
+  // ───────────────────────────── Georef ─────────────────────────────
+
+  private async direccionesGeoref(direccion: string, zona: Zona | null, max = 5): Promise<GeorefDireccion[]> {
+    const params = new URLSearchParams({ direccion, max: String(max), aplanar: 'true', campos: 'completo' })
+    if (zona?.provincia) params.set('provincia', zona.provincia)
+    if (zona?.departamento) params.set('departamento', zona.departamento)
+    const r = await this.f(`${this.georefUrl}/direcciones?${params}`, { signal: AbortSignal.timeout(15_000) })
+    if (!r.ok) throw new Error(`Georef ${r.status}`)
+    const j = (await r.json()) as { direcciones?: GeorefDireccion[] }
+    return (j.direcciones ?? []).filter((g) => g.ubicacion_lat != null && g.ubicacion_lon != null)
+  }
+
+  /** Los textos que entiende Georef: "CALLE 1234", "CALLE entre A y B" (y si no, "CALLE y A", "CALLE y B"). */
+  private consultas(variante: string, p: DireccionPartida): string[] {
+    if (p.entre) {
+      const [a, b] = p.entre
+      return [b ? `${variante} entre ${a} y ${b}` : '', `${variante} y ${a}`, b ? `${variante} y ${b}` : ''].filter(Boolean)
+    }
+    return [p.altura != null ? `${variante} ${p.altura}` : variante]
+  }
+
+  private async georef(p: DireccionPartida): Promise<ResultadoInterno | null> {
+    if (!p.nombreCalle) return null
+    const zonas = await this.zonas(p)
+    const variantes = variantesCalle(p.nombreCalle)
+    type Hallazgo = { g: GeorefDireccion; zona: Zona; suelta: boolean; varias: boolean; puntaje: number; alternativas: LatLng[] }
+    const conAltura: Hallazgo[] = []
+
+    // Con altura (o entre calles): por zona, de la variante más fiel a la más suelta.
+    for (const zona of zonas) {
+      for (const v of variantes) {
+        let lista: GeorefDireccion[] = []
+        for (const c of this.consultas(v.texto, p)) {
+          lista = await this.direccionesGeoref(c, zona)
+          if (lista.length) break
         }
+        const buenos = p.altura != null && !p.entre ? lista.filter((g) => g.altura_valor != null) : lista
+        const ordenados = buenos
+          .map((g) => ({ g, puntaje: puntajeCalle(v.texto, g.calle_nombre ?? '', v.suelta) }))
+          .filter((o): o is { g: GeorefDireccion; puntaje: number } => o.puntaje != null)
+          .sort((a, b) => b.puntaje - a.puntaje)
+        if (!ordenados.length) continue
+        const mejor = ordenados[0]
+        // ¿Otra calle distinta, igual de parecida y lejos? Entonces no se sabe cuál es.
+        // (Georef a veces repite el mismo punto o los dos lados de la calle: eso está a metros.)
+        const parejos = ordenados.filter((o) => o.puntaje >= mejor.puntaje - 0.01)
+        const varias = parejos.some((o) => metrosEntre(punto(o.g), punto(mejor.g)) > 300)
+        conAltura.push({ g: mejor.g, zona, suelta: v.suelta, varias, puntaje: mejor.puntaje, alternativas: parejos.map((o) => punto(o.g)) })
+        break
+      }
+      // Con la zona dicha por la dirección alcanza el primero; si se adivinó, se prueban todas.
+      if (conAltura.length && !zona.adivinada) break
+    }
+
+    if (conAltura.length) {
+      const h = conAltura[0]
+      const r = resultado(h.g, p.entre ? 'calle' : 'exacta')
+      if (conAltura.length > 1 && metrosEntre(punto(conAltura[0].g), punto(conAltura[1].g)) > 500) {
+        return {
+          ...r,
+          dudosa: true,
+          motivo: `La dirección no dice la localidad y existe en ${conAltura.map((c) => c.zona.etiqueta).join(' y en ')}.`,
+          alternativas: conAltura.flatMap((c) => c.alternativas),
+        }
+      }
+      if (h.varias) return { ...r, dudosa: true, motivo: 'Georef la encuentra en más de un lugar: confirmá cuál es.', alternativas: h.alternativas }
+      if (h.zona.adivinada && h.zona.provincia === '06') return { ...r, dudosa: true, motivo: 'La dirección no dice el partido.' }
+      if (p.entre) return { ...r, dudosa: false, motivo: `Ubicada en la esquina (${h.g.nomenclatura}).` }
+      return r
+    }
+
+    // Sin altura: al menos la calle (queda dudosa).
+    for (const zona of zonas) {
+      for (const v of variantes.filter((x) => !x.suelta)) {
+        const lista = (await this.direccionesGeoref(v.texto, zona, 3)).filter((g) => puntajeCalle(v.texto, g.calle_nombre ?? '', false) != null)
+        if (!lista.length) continue
+        const g = lista[Math.floor(lista.length / 2)]
+        return { ...resultado(g, 'calle'), dudosa: true, motivo: p.altura != null ? `Georef no tiene la altura ${p.altura}: sólo la calle.` : 'La dirección no tiene altura: sólo la calle.' }
       }
     }
     return null
   }
 
-  private nominatim(p: DireccionPartida, d: DireccionGeo): Promise<ResultadoGeo | null> {
+  // ───────────────────────────── Nominatim ─────────────────────────────
+
+  private nominatimPedir(q: string, limite: number): Promise<NominatimLugar[]> {
     // Política de uso: 1 consulta por segundo, User-Agent identificable.
     const tarea = this.colaNominatim.then(async () => {
-      await new Promise((ok) => setTimeout(ok, 1100))
-      const q = [p.calle, p.esCaba ? 'Ciudad Autónoma de Buenos Aires' : (p.localidad ?? d.localidad), 'Argentina'].filter(Boolean).join(', ')
-      const params = new URLSearchParams({ q, format: 'jsonv2', limit: '1', countrycodes: 'ar', addressdetails: '0' })
+      await new Promise((ok) => setTimeout(ok, this.opciones.pausaNominatimMs ?? 1100))
+      const params = new URLSearchParams({ q, format: 'jsonv2', limit: String(limite), countrycodes: 'ar', addressdetails: '0' })
       if (this.opciones.nominatimEmail) params.set('email', this.opciones.nominatimEmail)
-      const r = await this.f(`https://nominatim.openstreetmap.org/search?${params}`, {
+      const r = await this.f(`${this.opciones.nominatimUrl ?? 'https://nominatim.openstreetmap.org'}/search?${params}`, {
         headers: { 'User-Agent': 'TMS-Sebigus/0.1 (tms.sebigus.com.ar)' },
         signal: AbortSignal.timeout(15_000),
       })
       if (!r.ok) throw new Error(`Nominatim ${r.status}`)
-      const j = (await r.json()) as { lat: string; lon: string; display_name: string; addresstype?: string; type?: string }[]
-      const g = j[0]
-      if (!g) return null
-      const lat = Number(g.lat)
-      const lng = Number(g.lon)
-      const exacta = g.addresstype === 'building' || g.type === 'house'
-      return { lat, lng, fuente: 'nominatim' as const, precision: (exacta ? 'exacta' : 'calle') as PrecisionGeo, normalizada: g.display_name, dudosa: !exacta || !dentroDeAmba(lat, lng) }
+      return (await r.json()) as NominatimLugar[]
     })
     this.colaNominatim = tarea.catch(() => null)
     return tarea
+  }
+
+  /** "PRESIDENTE PERON 4408, José C. Paz, Buenos Aires, Argentina" */
+  private textoNominatim(p: DireccionPartida, conAltura = true): string {
+    const calle = p.entre ? `${p.nombreCalle} y ${p.entre[0]}` : conAltura && p.altura != null ? `${p.nombreCalle} ${p.altura}` : p.nombreCalle
+    const lugar = p.esCaba ? 'Ciudad Autónoma de Buenos Aires' : [p.localidad, p.partido && plano(p.partido) !== p.localidad ? p.partido : null, p.provincia ? NOMBRE_PROVINCIA[p.provincia] : null].filter(Boolean).join(', ')
+    return [calle, lugar, 'Argentina'].filter(Boolean).join(', ')
+  }
+
+  private async nominatim(p: DireccionPartida): Promise<ResultadoGeo | null> {
+    if (!p.nombreCalle) return null
+    const lista = await this.nominatimPedir(this.textoNominatim(p), 1)
+    const g = lista[0]
+    if (!g) return null
+    const lat = Number(g.lat)
+    const lng = Number(g.lon)
+    const exacta = g.addresstype === 'building' || g.addresstype === 'house' || g.type === 'house'
+    // ¿Cayó donde dice la dirección?
+    const esperado = p.esCaba ? 'CIUDAD AUTONOMA DE BUENOS AIRES' : (p.partido ?? p.localidad)
+    const dondeDice = !esperado || plano(g.display_name).includes(plano(esperado))
+    let motivo: string | undefined
+    if (!exacta) motivo = 'Nominatim encontró la calle pero no la altura.'
+    else if (!dondeDice) motivo = `Nominatim la ubicó fuera de ${p.esCaba ? 'CABA' : (p.partido ?? p.localidad)}.`
+    return { lat, lng, fuente: 'nominatim', precision: exacta ? 'exacta' : 'calle', normalizada: g.display_name, dudosa: !exacta || !dondeDice, motivo }
+  }
+
+  // ───────────────────────────── Búsqueda ─────────────────────────────
+
+  /** Candidatos para un texto libre: lo que tipea el analista en Destinos para corregir un punto. */
+  async buscar(q: string, max = 8): Promise<CandidatoGeo[]> {
+    const p = partir(q)
+    if (!p.nombreCalle) return []
+    const salida: CandidatoGeo[] = []
+    const agregar = (c: CandidatoGeo) => {
+      if (salida.some((s) => metrosEntre(s, c) < 25)) return
+      salida.push(c)
+    }
+    const zonas: (Zona | null)[] = p.esCaba || p.partido || p.localidad || p.provincia ? await this.zonas(p) : [{ provincia: '02', etiqueta: 'CABA' }, { provincia: '06', etiqueta: 'provincia de Buenos Aires' }, null]
+    if (this.opciones.orden.includes('georef')) {
+      try {
+        for (const zona of zonas) {
+          for (const v of variantesCalle(p.nombreCalle)) {
+            const lista = await this.direccionesGeoref(this.consultas(v.texto, p)[0], zona, 10)
+            for (const g of lista) {
+              agregar({
+                lat: g.ubicacion_lat!,
+                lng: g.ubicacion_lon!,
+                etiqueta: g.nomenclatura,
+                precision: g.altura_valor != null ? 'exacta' : 'calle',
+                fuente: 'georef',
+                departamento: g.departamento_nombre ?? undefined,
+                provincia: g.provincia_nombre ?? undefined,
+              })
+            }
+            if (lista.length) break
+          }
+          if (salida.length >= max) break
+        }
+      } catch (err) {
+        this.log.warn(`Búsqueda en Georef falló para "${q}"`, (err as Error).message)
+      }
+    }
+    if (salida.length < 3 && this.opciones.orden.includes('nominatim')) {
+      try {
+        for (const g of await this.nominatimPedir(this.textoNominatim(p), 5)) {
+          const exacta = g.addresstype === 'building' || g.addresstype === 'house' || g.type === 'house'
+          agregar({ lat: Number(g.lat), lng: Number(g.lon), etiqueta: g.display_name, precision: exacta ? 'exacta' : 'calle', fuente: 'nominatim' })
+        }
+      } catch (err) {
+        this.log.warn(`Búsqueda en Nominatim falló para "${q}"`, (err as Error).message)
+      }
+    }
+    // Primero los del AMBA y los que tienen altura.
+    return salida
+      .map((c, i) => ({ c, i, peso: (dentroDeAmba(c.lat, c.lng) ? 0 : 2) + (c.precision === 'exacta' ? 0 : 1) }))
+      .sort((a, b) => a.peso - b.peso || a.i - b.i)
+      .slice(0, max)
+      .map((x) => x.c)
+  }
+}
+
+const punto = (g: GeorefDireccion) => ({ lat: g.ubicacion_lat!, lng: g.ubicacion_lon! })
+
+function resultado(g: GeorefDireccion, precision: PrecisionGeo): ResultadoGeo {
+  return {
+    lat: g.ubicacion_lat!,
+    lng: g.ubicacion_lon!,
+    fuente: 'georef',
+    precision,
+    normalizada: g.nomenclatura,
+    dudosa: false,
+    departamento: g.departamento_nombre ?? undefined,
   }
 }

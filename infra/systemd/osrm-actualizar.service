@@ -1,0 +1,22 @@
+# /etc/systemd/system/osrm-actualizar.service — rearma el mapa vial con el OpenStreetMap de la semana. Lo dispara
+# osrm-actualizar.timer; a mano: sudo systemctl start osrm-actualizar (y ver con journalctl -u osrm-actualizar -f).
+# Corre como root sólo para reiniciar osrm.service al final: bajar, recortar y procesar lo hace como el usuario osrm.
+[Unit]
+Description=OSRM - actualizar el mapa vial del TMS (OpenStreetMap de Geofabrik, recorte AMBA)
+After=network-online.target
+Wants=network-online.target
+RequiresMountsFor=/mnt/datos
+
+[Service]
+Type=oneshot
+ExecStart=/opt/osrm/actualizar.sh
+# Prioridad baja y techo de CPU y memoria: no le saca recursos a Odoo.
+Nice=15
+IOSchedulingClass=idle
+CPUQuota=400%
+MemoryMax=10G
+TimeoutStartSec=3h
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ReadWritePaths=/mnt/datos/osrm

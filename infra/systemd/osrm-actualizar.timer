@@ -1,0 +1,11 @@
+# /etc/systemd/system/osrm-actualizar.timer — los domingos 04:30 de Buenos Aires (el servidor está en UTC).
+[Unit]
+Description=OSRM - actualizar el mapa vial del TMS cada semana
+
+[Timer]
+OnCalendar=Sun *-*-* 07:30:00 UTC
+RandomizedDelaySec=20m
+Persistent=true
+
+[Install]
+WantedBy=timers.target
