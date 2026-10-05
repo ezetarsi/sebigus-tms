@@ -1,16 +1,47 @@
 /**
  * En vivo (monitor): cómo va cada jornada de un día contra su plan. Última posición, avance,
- * atraso, fin proyectado, horas pagas consumidas, extra que se viene y alertas.
+ * atraso, fin proyectado, horas pagas consumidas, extra que se viene, alertas y, con el seguimiento
+ * por GPS, el estado actual (manejando, en cliente, detenido, sin señal…), la ETA en vivo de lo que
+ * falta y la ruta por las calles hasta las próximas paradas.
  */
 import { and, asc, desc, eq, gte, inArray, sql } from 'drizzle-orm'
 import type { Executor } from '../db/client'
-import { depositos, destinos, gastos, jornadas, paradas, pedidos, planes, posiciones, transportistas, vehiculos } from '../db/schema'
-import { calcularAlertas, estaCerrada, proyectar, type DetalleJornada, type EstadoVivo, type JornadaVivo, type ParadaProyeccion, type UltimaPosicion } from '../../shared/chofer'
+import { depositos, destinos, gastos, hitos, jornadas, paradas, pedidos, planes, posiciones, transportistas, vehiculos } from '../db/schema'
+import {
+  calcularAlertas,
+  estaCerrada,
+  metrosEntre,
+  proyectar,
+  type DetalleJornada,
+  type EstadoVivo,
+  type JornadaVivo,
+  type ParadaProyeccion,
+  type ProximaVivo,
+  type ResumenLiviano,
+  type UltimaPosicion,
+} from '../../shared/chofer'
+import type { ResumenSeguimiento } from '../../shared/seguimiento'
 import { recorridoReal, ultimoContacto } from '../chofer/servicio'
+import type { Seguimiento } from './seguimiento'
 
 const VIVAS = ['confirmada', 'en_curso', 'terminada'] as const
 
-export async function estadoVivo(db: Executor, fecha: string, ahora = new Date()): Promise<EstadoVivo> {
+const liviano = (r: ResumenSeguimiento | null): ResumenLiviano | null => {
+  if (!r) return null
+  const { segmentos: _, ...resto } = r
+  return resto
+}
+
+/** La más repetida (zona o localidad de las paradas). */
+function masComun(xs: (string | null)[]): string | null {
+  const n = new Map<string, number>()
+  for (const x of xs) if (x) n.set(x, (n.get(x) ?? 0) + 1)
+  let mejor: string | null = null
+  for (const [k, v] of n) if (!mejor || v > n.get(mejor)!) mejor = k
+  return mejor
+}
+
+export async function estadoVivo(db: Executor, fecha: string, ahora = new Date(), seg?: Seguimiento): Promise<EstadoVivo> {
   const [plan] = await db.select().from(planes).where(eq(planes.fecha, fecha))
   const deps = await db.select().from(depositos)
   const dep = deps.find((d) => d.id === plan?.depositoId) ?? deps.find((d) => d.principal) ?? deps[0] ?? null
@@ -33,6 +64,9 @@ export async function estadoVivo(db: Executor, fecha: string, ahora = new Date()
       nombre: destinos.nombre,
       lat: destinos.lat,
       lng: destinos.lng,
+      zona: destinos.zona,
+      localidad: destinos.localidad,
+      ventanas: destinos.ventanas,
       bultos: sql<number>`coalesce((select sum(${pedidos.bultos}) from ${pedidos} where ${pedidos.paradaId} = ${paradas.id}), 0)::float8`,
     })
     .from(paradas)
@@ -80,6 +114,8 @@ export async function estadoVivo(db: Executor, fecha: string, ahora = new Date()
       paradas: pp,
     }
     const proy = proyectar(datos, ahora)
+    const s = liviano(seg?.resumen(j.id) ?? j.seguimiento ?? null)
+    const eta = j.estado === 'terminada' ? null : (s?.eta ?? null)
     const u = ultimas.find((x) => x.jornadaId === j.id)
     const ultimaPosicion: UltimaPosicion | null = u
       ? { lat: u.lat, lng: u.lng, ts: u.ts.toISOString(), velocidad: u.velocidad, rumbo: u.rumbo, precision: u.precision, bateria: u.bateria }
@@ -92,11 +128,31 @@ export async function estadoVivo(db: Executor, fecha: string, ahora = new Date()
         posiciones: recientes.filter((x) => x.jornadaId === j.id).map((x) => ({ ts: x.ts.getTime(), lat: x.lat, lng: x.lng })),
         ultimoContacto: contactos.get(j.id) ?? null,
         deposito,
+        seguimiento: j.estado === 'en_curso' ? s : null,
+        ajustes: seg?.ajustesActuales(),
+        cargaMin: j.cargaMin,
       },
       ahora,
     )
     const cerradas = mias.filter((x) => estaCerrada(x.p.estado))
     const cuenta = (e: string) => mias.filter((x) => x.p.estado === e).length
+    // La parada donde está (GPS o botón) y la próxima con su ETA en vivo.
+    const enLugar = mias.find((x) => x.p.id === s?.paradaActualId && !estaCerrada(x.p.estado)) ?? mias.find((x) => x.p.estado === 'en_destino')
+    const etaProx = eta?.paradas.find((x) => x.id !== enLugar?.p.id) ?? null
+    const prox = etaProx ? mias.find((x) => x.p.id === etaProx.id) : proy.proxima && proy.proxima.id !== enLugar?.p.id ? mias.find((x) => x.p.id === proy.proxima!.id) : mias.find((x) => !estaCerrada(x.p.estado) && x.p.id !== enLugar?.p.id)
+    const proximaVivo: ProximaVivo | null = prox
+      ? {
+          id: prox.p.id,
+          nombre: prox.nombre,
+          lat: prox.lat,
+          lng: prox.lng,
+          etaPlan: prox.p.etaLlegada,
+          etaVivo: etaProx?.llegada ?? null,
+          atrasoMin: etaProx?.atrasoMin ?? null,
+          fueraDeVentana: etaProx?.fueraDeVentana ?? false,
+        }
+      : null
+    const atrasoVivo = eta ? (eta.paradas[0]?.atrasoMin ?? (j.plan?.fin != null ? eta.finMin - j.plan.fin : null)) : null
     return {
       id: j.id,
       color: j.color,
@@ -113,27 +169,33 @@ export async function estadoVivo(db: Executor, fecha: string, ahora = new Date()
       inicioReal: j.inicioReal?.toISOString() ?? null,
       finReal: j.finReal?.toISOString() ?? null,
       paradas: { total: mias.length, cerradas: cerradas.length, entregadas: cuenta('entregada'), parciales: cuenta('parcial'), noEntregadas: cuenta('no_entregada'), enDestino: cuenta('en_destino') },
-      bultos: { plan: mias.reduce((s, x) => s + Number(x.bultos), 0), entregados: mias.reduce((s, x) => s + (x.p.bultosEntregados ?? 0), 0) },
+      bultos: { plan: mias.reduce((acc, x) => acc + Number(x.bultos), 0), entregados: mias.reduce((acc, x) => acc + (x.p.bultosEntregados ?? 0), 0) },
       avance: mias.length ? cerradas.length / mias.length : 0,
       proxima: proy.proxima ? { id: proy.proxima.id, nombre: proy.proxima.nombre, etaLlegada: proy.proxima.etaLlegada, estado: proy.proxima.estado } : null,
       ultimaPosicion,
-      atrasoMin: proy.atrasoMin,
+      atrasoMin: atrasoVivo ?? proy.atrasoMin,
       finPlan: j.plan?.fin ?? null,
-      finProyectado: proy.finProyectado,
+      finProyectado: eta?.finMin ?? proy.finProyectado,
       pagoConsumidoMin: proy.pagoConsumidoMin,
-      extraProyectadaMin: proy.extraProyectadaMin,
-      extraPagaProyectadaMin: proy.extraPagaProyectadaMin,
-      costoExtraProyectado: proy.costoExtraProyectado,
+      extraProyectadaMin: eta?.extraMin ?? proy.extraProyectadaMin,
+      extraPagaProyectadaMin: eta?.extraPagaMin ?? proy.extraPagaProyectadaMin,
+      costoExtraProyectado: eta?.costoExtra ?? proy.costoExtraProyectado,
       costoHoraExtra: j.costoHoraExtra,
       alertas,
+      seguimiento: s,
+      rutaViva: j.estado === 'terminada' ? null : (seg?.rutaViva(j.id)?.geometria ?? null),
+      zona: masComun(mias.map((x) => x.zona)) ?? masComun(mias.map((x) => x.localidad)),
+      actual: enLugar ? { id: enLugar.p.id, nombre: enLugar.nombre } : null,
+      proximaVivo,
     }
   })
   return { fecha, ahora: ahora.toISOString(), deposito, jornadas: salida }
 }
 
 const urlFoto = (rel: string | null) => (rel ? `/api/vivo/${rel}` : null)
+const minDif = (a: Date, b: Date) => Math.round((a.getTime() - b.getTime()) / 60_000)
 
-export async function detalleJornada(db: Executor, id: number): Promise<DetalleJornada | null> {
+export async function detalleJornada(db: Executor, id: number, seg?: Seguimiento): Promise<DetalleJornada | null> {
   const [f] = await db.select({ j: jornadas, fecha: planes.fecha }).from(jornadas).innerJoin(planes, eq(planes.id, jornadas.planId)).where(eq(jornadas.id, id))
   if (!f) return null
   const { j } = f
@@ -150,10 +212,13 @@ export async function detalleJornada(db: Executor, id: number): Promise<DetalleJ
         .where(inArray(pedidos.paradaId, filas.map((x) => x.p.id)))
     : []
   const pos = await recorridoReal(db, id, j.finReal ? new Date(j.finReal.getTime() + 5 * 60_000) : null)
-  // Hasta ~1500 puntos para el mapa.
-  const paso = Math.max(1, Math.ceil(pos.length / 1500))
+  // Hasta ~3000 puntos para el mapa y para repetir el día.
+  const paso = Math.max(1, Math.ceil(pos.length / 3000))
   const recorrido = pos.filter((_, i) => i % paso === 0 || i === pos.length - 1).map((p) => [p.lng, p.lat, p.ts.getTime()] as [number, number, number])
   const gs = await db.select().from(gastos).where(eq(gastos.jornadaId, id)).orderBy(asc(gastos.creado))
+  const hs = await db.select().from(hitos).where(eq(hitos.jornadaId, id)).orderBy(asc(hitos.ts))
+  const resumen = seg?.resumen(id) ?? j.seguimiento ?? null
+  const conGps = pos.length > 0
   return {
     id: j.id,
     fecha: f.fecha,
@@ -177,6 +242,21 @@ export async function detalleJornada(db: Executor, id: number): Promise<DetalleJ
     real: j.real,
     paradas: filas.map(({ p, d }) => {
       const r = rem.filter((x) => x.paradaId === p.id)
+      // ¿Lo que marcó con los botones coincide con el GPS?
+      const dis: string[] = []
+      if (p.llegadaReal && p.llegadaAuto && Math.abs(minDif(p.llegadaReal, p.llegadaAuto)) > 5) {
+        const m = minDif(p.llegadaReal, p.llegadaAuto)
+        dis.push(`Marcó la llegada ${Math.abs(m)} min ${m > 0 ? 'después' : 'antes'} de lo que dice el GPS`)
+      }
+      if (p.salidaReal && p.salidaAuto && Math.abs(minDif(p.salidaReal, p.salidaAuto)) > 5) {
+        const m = minDif(p.salidaReal, p.salidaAuto)
+        dis.push(`Cerró la parada ${Math.abs(m)} min ${m > 0 ? 'después de irse' : 'antes de irse'}`)
+      }
+      if (conGps && estaCerrada(p.estado) && p.estado !== 'no_entregada' && !p.llegadaAuto) dis.push('El GPS no lo vio quedarse en el cliente')
+      if (p.latReal != null && p.lngReal != null && d.lat != null && d.lng != null) {
+        const m = metrosEntre({ lat: p.latReal, lng: p.lngReal }, { lat: d.lat, lng: d.lng })
+        if (m > 300) dis.push(`Tocó el botón a ${m >= 1000 ? `${(m / 1000).toFixed(1).replace('.', ',')} km` : `${Math.round(m)} m`} del cliente`)
+      }
       return {
         id: p.id,
         vuelta: p.vuelta,
@@ -193,14 +273,31 @@ export async function detalleJornada(db: Executor, id: number): Promise<DetalleJ
         receptor: p.receptor,
         motivo: p.motivo,
         nota: p.nota,
-        bultos: r.reduce((s, x) => s + x.bultos, 0),
+        bultos: r.reduce((acc, x) => acc + x.bultos, 0),
         bultosEntregados: p.bultosEntregados,
         remitos: r.map((x) => ({ id: x.id, nombre: x.nombre, bultos: x.bultos, estado: x.estado })),
         foto: urlFoto(p.foto),
+        llegadaAuto: p.llegadaAuto?.toISOString() ?? null,
+        salidaAuto: p.salidaAuto?.toISOString() ?? null,
+        discrepancias: dis,
       }
     }),
     geometria: j.geometria,
     recorrido,
     gastos: gs.map((g) => ({ id: g.id, tipo: g.tipo, importe: g.importe, nota: g.nota, ts: g.creado.toISOString(), foto: urlFoto(g.comprobante) })),
+    hitos: hs.map((h) => ({
+      clave: h.clave,
+      tipo: h.tipo as DetalleJornada['hitos'][number]['tipo'],
+      ts: h.ts.toISOString(),
+      hasta: h.hasta?.toISOString() ?? null,
+      paradaId: h.paradaId,
+      vuelta: h.vuelta,
+      lat: h.lat,
+      lng: h.lng,
+      datos: (h.datos ?? {}) as Record<string, unknown>,
+      origen: h.origen,
+    })),
+    segmentos: resumen?.segmentos ?? [],
+    seguimiento: resumen,
   }
 }

@@ -1,0 +1,666 @@
+/**
+ * Seguimiento en vivo, del lado del servidor. Cada posición (y cada latido) que llega dispara, a lo
+ * sumo cada ~1,5 s por jornada, el análisis completo del recorrido (shared/seguimiento.ts):
+ *  - guarda los hitos nuevos o cambiados (tabla hitos, por clave estable) y borra los que ya no van
+ *    (si llegaron puntos atrasados y cambió la historia);
+ *  - deja la llegada y la salida automáticas en cada parada;
+ *  - calcula la ETA en vivo de lo que falta desde la posición actual y la ruta por las calles hasta
+ *    las próximas paradas (motor de ruteo, con caché y de a una consulta por vez para no martillarlo);
+ *  - publica el resumen por el bus (canal `vivo`, evento `seguimiento`) y las alertas nuevas.
+ *
+ * Las posiciones de cada jornada viven en memoria (se leen una vez de la base); el resumen queda
+ * además en jornadas.seguimiento para cuando el servidor arranca de nuevo.
+ */
+import { and, asc, eq, inArray, notInArray, sql } from 'drizzle-orm'
+import { z } from 'zod'
+import type { Contexto } from '../contexto'
+import { config as tablaConfig, depositos, destinos, hitos, jornadas, latidos, paradas, pedidos, planes, posiciones } from '../db/schema'
+import { atencionEstimada, leerParametros, type Parametros } from '../parametros'
+import { calcularAlertas, CERRADAS, proyectar, type AlertaVivo, type NivelAlerta } from '../../shared/chofer'
+import {
+  AJUSTES_SEGUIMIENTO,
+  analizarRecorrido,
+  calcularEtaVivo,
+  metrosEntre,
+  type AjustesSeguimiento,
+  type EtaVivo,
+  type HitoSeguimiento,
+  type LatidoGps,
+  type NodoEta,
+  type ParadaSeguimiento,
+  type PuntoGps,
+  type ResultadoAnalisis,
+  type ResumenSeguimiento,
+} from '../../shared/seguimiento'
+import type { FinModo, RedondeoExtra, Ventana } from '../../shared/optimizador/tipos'
+import type { Executor } from '../db/client'
+
+// ───────────────────────────── Ajustes (config 'seguimiento') ─────────────────────────────
+
+export const esquemaAjustes = z
+  .object({
+    radioDepositoM: z.number().min(30).max(3000),
+    radioParadaM: z.number().min(20).max(1000),
+    quietoLlegadaSeg: z.number().min(10).max(900),
+    velocidadQuietoMs: z.number().min(0.5).max(8),
+    paradaNoPlanificadaMin: z.number().min(1).max(60),
+    desvioM: z.number().min(100).max(5000),
+    desvioMin: z.number().min(0.5).max(30),
+    velocidadMaximaKmh: z.number().min(30).max(200),
+    excesoMinSeg: z.number().min(5).max(600),
+    huecoSeg: z.number().min(30).max(1800),
+    atrasoSinSenalSeg: z.number().min(15).max(1800),
+    bateriaBajaPct: z.number().min(1).max(80),
+    toleranciaCitacionMin: z.number().min(0).max(120),
+    cargaLargaMasMin: z.number().min(0).max(240),
+  })
+  .partial()
+
+export async function leerAjustes(db: Executor): Promise<AjustesSeguimiento> {
+  const [f] = await db.select().from(tablaConfig).where(eq(tablaConfig.clave, 'seguimiento'))
+  return { ...AJUSTES_SEGUIMIENTO, ...((f?.valor ?? {}) as Partial<AjustesSeguimiento>) }
+}
+
+export async function guardarAjustes(db: Executor, cambios: Partial<AjustesSeguimiento>, usuarioId: number | null): Promise<AjustesSeguimiento> {
+  const nuevo = { ...(await leerAjustes(db)), ...cambios }
+  await db
+    .insert(tablaConfig)
+    .values({ clave: 'seguimiento', valor: nuevo, por: usuarioId })
+    .onConflictDoUpdate({ target: tablaConfig.clave, set: { valor: nuevo, actualizado: new Date(), por: usuarioId } })
+  return nuevo
+}
+
+// ───────────────────────────── Tipos internos ─────────────────────────────
+
+type ParadaCtx = ParadaSeguimiento & { atencionMin: number; ventanas: Ventana[] }
+
+type JornadaCtx = {
+  id: number
+  fecha: string
+  estado: string
+  inicioMin: number
+  cargaMin: number
+  pagasMin: number
+  finModo: FinModo
+  redondeo: RedondeoExtra
+  costoHoraExtra: number
+  inicioReal: number | null
+  finReal: number | null
+  deposito: { lat: number; lng: number } | null
+  paradas: ParadaCtx[]
+  planGeometria: [number, number][][] | null
+  planFin: number | null
+}
+
+/** La ruta por las calles desde donde estaba el camión hasta lo que le falta. */
+export type RutaViva = {
+  calculado: number
+  clave: string
+  origen: { lat: number; lng: number }
+  geometria: [number, number][]
+  /** Metros acumulados por vértice. */
+  acum: number[]
+  /** Índice del vértice más cercano a la primera parada. */
+  idxPrimera: number
+  /** Manejo en calle libre (s) de cada tramo: origen→nodo 0, nodo 0→nodo 1… */
+  segundos: number[]
+}
+
+type Cache = {
+  ctx: JornadaCtx | null
+  puntos: PuntoGps[] | null
+  latidos: LatidoGps[] | null
+  guardados: Map<string, string> | null
+  autos: Map<number, string> | null
+  ruta: RutaViva | null
+  resumen: ResumenSeguimiento | null
+  ultimoAnalisis: number
+  ultimaEscritura: number
+  timer: ReturnType<typeof setTimeout> | null
+  corriendo: Promise<void> | null
+  otraVez: boolean
+  usado: number
+}
+
+const nuevaCache = (): Cache => ({
+  ctx: null,
+  puntos: null,
+  latidos: null,
+  guardados: null,
+  autos: null,
+  ruta: null,
+  resumen: null,
+  ultimoAnalisis: 0,
+  ultimaEscritura: 0,
+  timer: null,
+  corriendo: null,
+  otraVez: false,
+  usado: Date.now(),
+})
+
+/** Tipos de hito que se avisan al aparecer (además de quedar guardados). */
+const HITOS_AVISADOS = new Set(['llegada_deposito', 'salida_deposito', 'regreso_deposito', 'llegada_parada', 'salida_parada', 'parada_no_planificada', 'desvio', 'exceso_velocidad', 'fuera_de_secuencia', 'gps_apagado', 'app_cerrada'])
+
+const ORDEN_NIVEL: Record<NivelAlerta, number> = { info: 0, atencion: 1, grave: 2 }
+
+// ───────────────────────────── El servicio ─────────────────────────────
+
+export class Seguimiento {
+  private caches = new Map<number, Cache>()
+  private ajustes: AjustesSeguimiento = AJUSTES_SEGUIMIENTO
+  private ajustesLeidos = 0
+  private parametros: Parametros | null = null
+  /** Alertas activas por clave (para avisar una sola vez, o cuando se agravan). */
+  private activas = new Map<string, NivelAlerta>()
+  // Ruteador: de a una consulta por vez, con pausa entre consultas.
+  private colaRutas = new Map<number, () => Promise<void>>()
+  private ruteando = false
+  /** Espera entre consultas al motor de ruteo (el OSRM público de demostración limita). */
+  pausaRuteoMs = 1100
+  /** Cada cuánto, como mucho, se recalcula una jornada. */
+  intervaloMs = 1500
+
+  constructor(private ctx: Contexto) {
+    // Los botones del chofer cambian las paradas: hay que volver a leerlas.
+    ctx.bus.escuchar(['vivo'], (e) => {
+      if (e.tipo === 'parada' || e.tipo === 'jornada') {
+        const id = (e.datos as { jornadaId: number }).jornadaId
+        const c = this.caches.get(id)
+        if (c) c.ctx = null
+        this.programar(id)
+      }
+    })
+  }
+
+  private cache(id: number): Cache {
+    let c = this.caches.get(id)
+    if (!c) {
+      c = nuevaCache()
+      this.caches.set(id, c)
+    }
+    c.usado = Date.now()
+    return c
+  }
+
+  /** Llegaron posiciones nuevas (ya guardadas). */
+  posiciones(jornadaId: number, nuevas: PuntoGps[]) {
+    const c = this.cache(jornadaId)
+    if (c.puntos) {
+      for (const p of nuevas) insertarOrdenado(c.puntos, p)
+    }
+    this.programar(jornadaId)
+  }
+
+  latido(jornadaId: number, l: LatidoGps) {
+    const c = this.cache(jornadaId)
+    if (c.latidos) insertarOrdenado(c.latidos, l)
+    this.programar(jornadaId)
+  }
+
+  /** Recalcula pronto (agrupando: como mucho una vez cada `intervaloMs`). */
+  programar(jornadaId: number) {
+    const c = this.cache(jornadaId)
+    if (c.timer) return
+    if (c.corriendo) {
+      c.otraVez = true
+      return
+    }
+    const espera = Math.max(0, this.intervaloMs - (Date.now() - c.ultimoAnalisis))
+    c.timer = setTimeout(() => {
+      c.timer = null
+      void this.analizar(jornadaId).catch((err) => this.ctx.log.error(`Seguimiento de la jornada ${jornadaId}`, err))
+    }, espera)
+    c.timer.unref?.()
+  }
+
+  ajustesActuales(): AjustesSeguimiento {
+    return this.ajustes
+  }
+
+  resumen(jornadaId: number): ResumenSeguimiento | null {
+    return this.caches.get(jornadaId)?.resumen ?? null
+  }
+
+  rutaViva(jornadaId: number): RutaViva | null {
+    return this.caches.get(jornadaId)?.ruta ?? null
+  }
+
+  /** Analiza ya (los tests y el vigilante lo llaman directo). */
+  async analizar(jornadaId: number, ahora = Date.now()): Promise<ResumenSeguimiento | null> {
+    const c = this.cache(jornadaId)
+    if (c.corriendo) {
+      c.otraVez = true
+      await c.corriendo
+      return c.resumen
+    }
+    let fin!: () => void
+    c.corriendo = new Promise<void>((ok) => (fin = ok))
+    try {
+      await this.analizarYa(jornadaId, c, ahora)
+    } finally {
+      c.corriendo = null
+      c.ultimoAnalisis = Date.now()
+      fin()
+      if (c.otraVez) {
+        c.otraVez = false
+        this.programar(jornadaId)
+      }
+    }
+    return c.resumen
+  }
+
+  private async analizarYa(id: number, c: Cache, ahora: number) {
+    const db = this.ctx.database.db
+    if (Date.now() - this.ajustesLeidos > 60_000) {
+      this.ajustes = await leerAjustes(db)
+      this.parametros = await leerParametros(db)
+      this.ajustesLeidos = Date.now()
+    }
+    c.ctx ??= await this.cargarJornada(id)
+    if (!c.ctx) return
+    const j = c.ctx
+    if (!c.puntos) {
+      const filas = await db
+        .select({ ts: posiciones.ts, lat: posiciones.lat, lng: posiciones.lng, precision: posiciones.precision, velocidad: posiciones.velocidad, rumbo: posiciones.rumbo, bateria: posiciones.bateria, recibido: posiciones.recibido })
+        .from(posiciones)
+        .where(eq(posiciones.jornadaId, id))
+        .orderBy(asc(posiciones.ts))
+      c.puntos = filas.map((f) => ({ ...f, ts: f.ts.getTime(), recibido: f.recibido.getTime() }))
+    }
+    if (!c.latidos) {
+      const filas = await db.select().from(latidos).where(eq(latidos.jornadaId, id)).orderBy(asc(latidos.ts))
+      c.latidos = filas.map((l) => ({ ts: l.ts.getTime(), gps: l.gps, primerPlano: l.primerPlano, bateria: l.bateria, red: l.red, app: l.app, cargando: l.cargando }))
+    }
+    if (!c.guardados) {
+      const filas = await db.select().from(hitos).where(and(eq(hitos.jornadaId, id), eq(hitos.origen, 'auto')))
+      c.guardados = new Map(filas.map((h) => [h.clave, firma(h.ts.getTime(), h.hasta?.getTime() ?? null, h.paradaId, h.vuelta, h.lat, h.lng, h.datos)]))
+    }
+    if (!c.autos) {
+      c.autos = new Map(j.paradas.map((p) => [p.id, (p as ParadaCtx & { auto?: string }).auto ?? '']))
+    }
+
+    const r = analizarRecorrido({
+      fecha: j.fecha,
+      inicioMin: j.inicioMin,
+      cargaMin: j.cargaMin,
+      deposito: j.deposito,
+      paradas: j.paradas,
+      planGeometria: j.planGeometria,
+      trafico: this.parametros?.trafico ?? [],
+      puntos: c.puntos,
+      latidos: c.latidos,
+      ahora,
+      finReal: j.finReal,
+      ajustes: this.ajustes,
+    })
+
+    // ── Hitos: los nuevos o cambiados se guardan; los que ya no aparecen se borran.
+    const nuevos: HitoSeguimiento[] = []
+    const vistos = new Set<string>()
+    for (const h of r.hitos) {
+      vistos.add(h.clave)
+      const f = firma(h.ts, h.hasta, h.paradaId, h.vuelta, h.lat, h.lng, h.datos)
+      if (c.guardados.get(h.clave) === f) continue
+      const esNuevo = !c.guardados.has(h.clave)
+      await db
+        .insert(hitos)
+        .values({ jornadaId: id, clave: h.clave, tipo: h.tipo, ts: new Date(h.ts), hasta: h.hasta ? new Date(h.hasta) : null, paradaId: h.paradaId, vuelta: h.vuelta, lat: h.lat, lng: h.lng, origen: 'auto', datos: h.datos })
+        .onConflictDoUpdate({
+          target: [hitos.jornadaId, hitos.clave],
+          set: { tipo: h.tipo, ts: new Date(h.ts), hasta: h.hasta ? new Date(h.hasta) : null, paradaId: h.paradaId, vuelta: h.vuelta, lat: h.lat, lng: h.lng, datos: h.datos, actualizado: new Date() },
+        })
+      c.guardados.set(h.clave, f)
+      if (esNuevo) nuevos.push(h)
+    }
+    const viejos = [...c.guardados.keys()].filter((k) => !vistos.has(k))
+    if (viejos.length) {
+      await db.delete(hitos).where(and(eq(hitos.jornadaId, id), eq(hitos.origen, 'auto'), inArray(hitos.clave, viejos)))
+      for (const k of viejos) c.guardados.delete(k)
+    }
+
+    // ── Llegada y salida automáticas en cada parada.
+    for (const p of j.paradas) {
+      const v = r.visitas.find((x) => x.paradaId === p.id)
+      const f = v ? `${v.llegada}|${v.salida ?? ''}` : ''
+      if (c.autos.get(p.id) === f) continue
+      await db
+        .update(paradas)
+        .set({ llegadaAuto: v ? new Date(v.llegada) : null, salidaAuto: v?.salida ? new Date(v.salida) : null })
+        .where(eq(paradas.id, p.id))
+      c.autos.set(p.id, f)
+    }
+
+    // ── ETA en vivo y la ruta por las calles.
+    const eta = this.etaVivo(id, c, j, r, ahora)
+    const ultimoLatido = c.latidos.at(-1) ?? null
+    const ultimaSenal = Math.max(r.ultimaPosicion?.recibido ?? r.ultimaPosicion?.ts ?? 0, ultimoLatido?.ts ?? 0) || null
+    const resumen: ResumenSeguimiento = {
+      calculado: ahora,
+      estado: r.estado,
+      estadoDesde: r.estadoDesde,
+      paradaActualId: r.paradaActualId,
+      ultimaPosicion: r.ultimaPosicion,
+      ultimaSenal,
+      ultimoLatido,
+      velocidadKmh: r.ultimaPosicion?.velocidad != null && ahora - r.ultimaPosicion.ts < 60_000 ? Math.round(r.ultimaPosicion.velocidad * 3.6) : r.estado === 'manejando' ? null : 0,
+      metros: r.metros,
+      velMaxKmh: r.velMaxKmh,
+      velPromKmh: r.velPromKmh,
+      citacion: r.citacion,
+      vueltas: r.vueltas,
+      detenido: r.detenido,
+      desvio: r.desvio,
+      exceso: r.exceso,
+      fueraDeSecuencia: r.fueraDeSecuencia,
+      noPlanificadas: r.noPlanificadas,
+      segmentos: r.segmentos,
+      eta,
+    }
+    const cambioEstado = c.resumen?.estado !== resumen.estado
+    c.resumen = resumen
+    if (cambioEstado || Date.now() - c.ultimaEscritura > 10_000) {
+      await db.update(jornadas).set({ seguimiento: resumen }).where(eq(jornadas.id, id))
+      c.ultimaEscritura = Date.now()
+    }
+
+    // ── Al bus: el resumen (sin los segmentos, que van en el detalle), los hitos nuevos y las alertas.
+    const { segmentos: _s, ...liviano } = resumen
+    this.ctx.bus.publicar({ canal: 'vivo', tipo: 'seguimiento', datos: { jornadaId: id, resumen: liviano } })
+    for (const h of nuevos) if (HITOS_AVISADOS.has(h.tipo)) this.ctx.bus.publicar({ canal: 'vivo', tipo: 'hito', datos: { jornadaId: id, hito: h } })
+    this.publicarAlertas(id, this.alertasDe(j, resumen, ahora))
+  }
+
+  /** Alertas de una jornada con lo que dice el seguimiento. */
+  alertasDe(j: JornadaCtx, s: ResumenSeguimiento, ahora: number): AlertaVivo[] {
+    const proy = proyectar(
+      {
+        fecha: j.fecha,
+        estado: j.estado as never,
+        inicioMin: j.inicioMin,
+        pagasMin: j.pagasMin,
+        redondeo: j.redondeo,
+        costoHoraExtra: j.costoHoraExtra,
+        inicioReal: j.inicioReal ? new Date(j.inicioReal) : null,
+        finReal: j.finReal ? new Date(j.finReal) : null,
+        planFin: j.planFin,
+        paradas: j.paradas.map((p) => ({ ...p, llegadaReal: p.llegadaBoton ? new Date(p.llegadaBoton) : null, salidaReal: p.salidaBoton ? new Date(p.salidaBoton) : null })),
+      },
+      new Date(ahora),
+    )
+    return calcularAlertas(
+      {
+        fecha: j.fecha,
+        estado: j.estado as never,
+        inicioMin: j.inicioMin,
+        pagasMin: j.pagasMin,
+        redondeo: j.redondeo,
+        costoHoraExtra: j.costoHoraExtra,
+        inicioReal: j.inicioReal ? new Date(j.inicioReal) : null,
+        finReal: j.finReal ? new Date(j.finReal) : null,
+        planFin: j.planFin,
+        paradas: [],
+        jornadaId: j.id,
+        proyeccion: proy,
+        posiciones: [],
+        ultimoContacto: null,
+        deposito: j.deposito,
+        seguimiento: s,
+        ajustes: this.ajustes,
+        cargaMin: j.cargaMin,
+      },
+      new Date(ahora),
+    )
+  }
+
+  /** Avisa por el bus las alertas nuevas de una jornada (o las que se agravaron). */
+  publicarAlertas(jornadaId: number, alertas: AlertaVivo[]) {
+    const vistas = new Set<string>()
+    for (const a of alertas) {
+      vistas.add(a.clave)
+      const antes = this.activas.get(a.clave)
+      if (antes == null || ORDEN_NIVEL[a.nivel] > ORDEN_NIVEL[antes]) {
+        this.ctx.bus.publicar({ canal: 'vivo', tipo: 'alerta', datos: { jornadaId, nivel: a.nivel, texto: a.texto, ts: new Date().toISOString(), tipo: a.tipo, clave: a.clave } })
+      }
+      this.activas.set(a.clave, a.nivel)
+    }
+    for (const k of [...this.activas.keys()]) if (k.startsWith(`${jornadaId}:`) && !vistas.has(k)) this.activas.delete(k)
+  }
+
+  /** Libera la memoria de las jornadas que nadie miró en un rato. */
+  limpiar(maxMs = 3 * 60 * 60_000) {
+    for (const [id, c] of this.caches) if (Date.now() - c.usado > maxMs && !c.corriendo) this.caches.delete(id)
+  }
+
+  // ───────────────────────────── ETA y ruta viva ─────────────────────────────
+
+  private etaVivo(id: number, c: Cache, j: JornadaCtx, r: ResultadoAnalisis, ahora: number): EtaVivo | null {
+    if (j.finReal || j.estado === 'terminada' || !r.ultimaPosicion) return null
+    const pos = r.ultimaPosicion
+    // Lo que falta: sin cerrar con los botones y sin una visita ya terminada según el GPS (si se fue sin marcar, no vuelve).
+    const visitadas = new Set(r.visitas.filter((v) => v.salida != null).map((v) => v.paradaId))
+    const abiertas = j.paradas.filter((p) => !(CERRADAS as readonly string[]).includes(p.estado) && !visitadas.has(p.id))
+    // Si está en una parada (GPS o botón), va primero.
+    const actual = abiertas.find((p) => p.id === r.paradaActualId) ?? abiertas.find((p) => p.estado === 'en_destino')
+    const orden = actual ? [actual, ...abiertas.filter((p) => p.id !== actual.id)] : abiertas
+    const nodos: NodoEta[] = []
+    const coords: { lat: number; lng: number }[] = []
+    let vuelta = orden[0]?.vuelta ?? null
+    for (const p of orden) {
+      if (p.lat == null || p.lng == null) continue
+      if (vuelta != null && p.vuelta !== vuelta && j.deposito) {
+        nodos.push({ tipo: 'deposito', cargaMin: j.cargaMin })
+        coords.push(j.deposito)
+      }
+      vuelta = p.vuelta
+      nodos.push({ tipo: 'parada', id: p.id, atencionMin: p.atencionMin, ventanas: p.ventanas, etaPlan: p.etaLlegada })
+      coords.push({ lat: p.lat, lng: p.lng })
+    }
+    if (j.finModo === 'deposito' && j.deposito) {
+      nodos.push({ tipo: 'deposito', cargaMin: 0 })
+      coords.push(j.deposito)
+    }
+    if (!nodos.length) return null
+    const clave = nodos.map((n) => (n.tipo === 'parada' ? n.id : 'd')).join(',')
+
+    // ¿Hace falta pedir la ruta de nuevo?
+    const ruta = c.ruta
+    const lejosDeLaRuta = ruta ? distanciaARuta(pos, ruta) > 200 : true
+    const vieja = ruta ? ahora - ruta.calculado > 120_000 && metrosEntre(pos, ruta.origen) > 150 : true
+    if (!ruta || ruta.clave !== clave || lejosDeLaRuta || vieja) this.pedirRuta(id, pos, coords, clave)
+
+    let segundos: number[]
+    if (ruta && ruta.clave === clave) {
+      segundos = [...ruta.segundos]
+      // Primer tramo: lo que le falta por la ruta hasta la primera parada (se mueve con cada posición).
+      const total = ruta.acum[ruta.idxPrimera] || 1
+      const falta = Math.max(0, total - avanceEnRuta(pos, ruta))
+      segundos[0] = ruta.segundos[0] * Math.min(1.5, falta / total)
+    } else {
+      // Mientras llega la del ruteador: línea recta × rodeo a 32 km/h.
+      const puntos = [pos, ...coords]
+      segundos = coords.map((_, i) => (metrosEntre(puntos[i], puntos[i + 1]) * 1.35) / (32_000 / 3600))
+    }
+    const enCliente = actual && (r.paradaActualId === actual.id || actual.estado === 'en_destino') ? { llegada: r.visitas.find((v) => v.paradaId === actual.id)?.llegada ?? actual.llegadaBoton ?? ahora } : null
+    return calcularEtaVivo({
+      ahora,
+      fecha: j.fecha,
+      inicioMin: j.inicioMin,
+      pagasMin: j.pagasMin,
+      redondeo: j.redondeo,
+      costoHoraExtra: j.costoHoraExtra,
+      trafico: this.parametros?.trafico ?? [],
+      nodos,
+      segundos,
+      enCliente,
+      finModo: j.finModo,
+    })
+  }
+
+  private pedirRuta(id: number, pos: { lat: number; lng: number }, coords: { lat: number; lng: number }[], clave: string) {
+    this.colaRutas.set(id, async () => {
+      const puntos = [{ lat: pos.lat, lng: pos.lng }, ...coords].slice(0, 25)
+      const m = await this.ctx.motor.matriz(puntos)
+      const segundos = puntos.slice(1).map((_, i) => m.duracion[i][i + 1] ?? 0)
+      // La línea por las calles hasta las próximas paradas (no hace falta todo el día).
+      const geometria = await this.ctx.motor.geometria(puntos.slice(0, Math.min(puntos.length, 8)))
+      const acum = [0]
+      for (let i = 1; i < geometria.length; i++) acum.push(acum[i - 1] + metrosEntre({ lng: geometria[i - 1][0], lat: geometria[i - 1][1] }, { lng: geometria[i][0], lat: geometria[i][1] }))
+      let idxPrimera = geometria.length - 1
+      let mejor = Infinity
+      for (let i = 0; i < geometria.length; i++) {
+        const d = metrosEntre({ lng: geometria[i][0], lat: geometria[i][1] }, coords[0])
+        if (d < mejor) {
+          mejor = d
+          idxPrimera = i
+        }
+        // La primera vez que pasa cerca alcanza (la ruta puede volver a pasar por ahí).
+        if (d < 30) break
+      }
+      const c = this.cache(id)
+      c.ruta = { calculado: Date.now(), clave, origen: pos, geometria, acum, idxPrimera, segundos }
+      this.ctx.bus.publicar({ canal: 'vivo', tipo: 'ruta-viva', datos: { jornadaId: id, geometria, origen: pos } })
+      this.programar(id)
+    })
+    void this.ruteador()
+  }
+
+  /** Espera a que el ruteador termine lo pendiente (para los tests). */
+  async esperarRutas(): Promise<void> {
+    while (this.ruteando || this.colaRutas.size) await new Promise((ok) => setTimeout(ok, 20))
+  }
+
+  private async ruteador() {
+    if (this.ruteando) return
+    this.ruteando = true
+    try {
+      while (this.colaRutas.size) {
+        const [id, tarea] = this.colaRutas.entries().next().value as [number, () => Promise<void>]
+        this.colaRutas.delete(id)
+        try {
+          await tarea()
+        } catch (err) {
+          this.ctx.log.warn(`No pude calcular la ruta en vivo de la jornada ${id}`, (err as Error).message)
+        }
+        if (this.colaRutas.size) await new Promise((ok) => setTimeout(ok, this.pausaRuteoMs).unref?.())
+      }
+    } finally {
+      this.ruteando = false
+    }
+  }
+
+  // ───────────────────────────── Datos de la jornada ─────────────────────────────
+
+  private async cargarJornada(id: number): Promise<JornadaCtx | null> {
+    const db = this.ctx.database.db
+    const [f] = await db.select({ j: jornadas, fecha: planes.fecha, depositoId: planes.depositoId }).from(jornadas).innerJoin(planes, eq(planes.id, jornadas.planId)).where(eq(jornadas.id, id))
+    if (!f) return null
+    const { j } = f
+    const deps = await db.select().from(depositos)
+    const dep = deps.find((d) => d.id === f.depositoId) ?? deps.find((d) => d.principal) ?? deps[0] ?? null
+    const ps = await db
+      .select({
+        p: paradas,
+        d: destinos,
+        bultos: sql<number>`coalesce((select sum(${pedidos.bultos}) from ${pedidos} where ${pedidos.paradaId} = ${paradas.id}), 0)::float8`,
+      })
+      .from(paradas)
+      .innerJoin(destinos, eq(destinos.id, paradas.destinoId))
+      .where(eq(paradas.jornadaId, id))
+      .orderBy(asc(paradas.vuelta), asc(paradas.orden))
+    const prm = this.parametros ?? (await leerParametros(db))
+    return {
+      id,
+      fecha: f.fecha,
+      estado: j.estado,
+      inicioMin: j.inicioMin,
+      cargaMin: j.cargaMin,
+      pagasMin: j.pagasMin,
+      finModo: j.finModo,
+      redondeo: j.redondeo,
+      costoHoraExtra: j.costoHoraExtra,
+      inicioReal: j.inicioReal?.getTime() ?? null,
+      finReal: j.finReal?.getTime() ?? null,
+      deposito: dep ? { lat: dep.lat, lng: dep.lng } : null,
+      planGeometria: j.geometria,
+      planFin: j.plan?.fin ?? null,
+      paradas: ps.map(({ p, d, bultos }) => {
+        const pp = j.plan?.vueltas.find((v) => v.numero === p.vuelta)?.paradas.find((x) => x.orden === p.orden)
+        return {
+          id: p.id,
+          vuelta: p.vuelta,
+          orden: p.orden,
+          nombre: d.nombre,
+          lat: d.lat,
+          lng: d.lng,
+          estado: p.estado,
+          llegadaBoton: p.llegadaReal?.getTime() ?? null,
+          salidaBoton: p.salidaReal?.getTime() ?? null,
+          etaLlegada: p.etaLlegada,
+          etaSalida: p.etaSalida,
+          manejoPlanMin: pp?.manejoMin ?? null,
+          metrosPlan: pp?.metros ?? null,
+          atencionMin: d.atencionMin ?? d.atencionAprendidaMin ?? atencionEstimada(prm, Number(bultos), d.esExpreso),
+          ventanas: d.ventanas,
+          auto: p.llegadaAuto ? `${p.llegadaAuto.getTime()}|${p.salidaAuto?.getTime() ?? ''}` : '',
+        }
+      }),
+    }
+  }
+}
+
+// ───────────────────────────── Utilidades ─────────────────────────────
+
+function firma(...xs: unknown[]): string {
+  return JSON.stringify(xs)
+}
+
+/** Inserta manteniendo el orden por ts (lo más común: al final) y sin repetir. */
+function insertarOrdenado<T extends { ts: number }>(arr: T[], x: T) {
+  let i = arr.length
+  while (i > 0 && arr[i - 1].ts > x.ts) i--
+  if (i > 0 && arr[i - 1].ts === x.ts) return
+  arr.splice(i, 0, x)
+}
+
+/** Cuántos metros de la ruta ya hizo (proyección sobre el vértice más cercano antes de la primera parada). */
+function avanceEnRuta(p: { lat: number; lng: number }, r: RutaViva): number {
+  let mejor = 0
+  let d = Infinity
+  for (let i = 0; i <= r.idxPrimera; i++) {
+    const x = metrosEntre(p, { lng: r.geometria[i][0], lat: r.geometria[i][1] })
+    if (x < d) {
+      d = x
+      mejor = i
+    }
+  }
+  return r.acum[mejor]
+}
+
+function distanciaARuta(p: { lat: number; lng: number }, r: RutaViva): number {
+  let d = Infinity
+  for (const v of r.geometria) d = Math.min(d, metrosEntre(p, { lng: v[0], lat: v[1] }))
+  return d
+}
+
+const servicios = new WeakMap<Contexto, Seguimiento>()
+
+/** El servicio de seguimiento de este servidor (uno por contexto). */
+export function seguimiento(ctx: Contexto): Seguimiento {
+  let s = servicios.get(ctx)
+  if (!s) {
+    s = new Seguimiento(ctx)
+    servicios.set(ctx, s)
+  }
+  return s
+}
+
+/** Para el filtro por día: las jornadas vivas (o recién terminadas) del plan de una fecha. */
+export async function jornadasDelDia(db: Executor, fecha: string): Promise<number[]> {
+  const filas = await db
+    .select({ id: jornadas.id })
+    .from(jornadas)
+    .innerJoin(planes, eq(planes.id, jornadas.planId))
+    .where(and(eq(planes.fecha, fecha), notInArray(jornadas.estado, ['borrador', 'cancelada'])))
+  return filas.map((f) => f.id)
+}
+

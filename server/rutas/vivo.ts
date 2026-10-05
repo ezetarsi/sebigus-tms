@@ -10,6 +10,8 @@ import type { AppEnv, Contexto } from '../contexto'
 export function registrarVivo(app: Hono<AppEnv>, ctx: Contexto): void {
   app.get('/api/vivo', requiereUsuario, (c) => {
     const canales = (c.req.query('canales') ?? 'vivo,pedidos').split(',').filter((s) => /^[\w:.-]{1,60}$/.test(s)).slice(0, 10)
+    // Tiempo real: que nginx no junte los eventos en su búfer.
+    c.header('X-Accel-Buffering', 'no')
     return streamSSE(c, async (stream) => {
       let abierto = true
       const pendientes: string[] = []

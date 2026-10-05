@@ -251,7 +251,7 @@ export class IndiceRuta {
   private readonly dLat: number
   private readonly dLng: number
 
-  constructor(lineas: [number, number][][], private readonly celdaM = 250) {
+  constructor(lineas: [number, number][][], celdaM = 250) {
     const lat0 = lineas.find((l) => l.length)?.[0]?.[1] ?? -34.6
     this.dLat = celdaM / M_LAT
     this.dLng = celdaM / mLng(lat0)

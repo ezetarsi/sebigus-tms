@@ -10,6 +10,7 @@
  *   POST /api/chofer/gastos                      JSON o multipart: { id, ts, gasto, importe, nota? }
  *   POST /api/chofer/posiciones                  { posiciones: [{ ts, lat, lng, precision?, velocidad?, rumbo?, bateria? }] }
  *   POST /api/chofer/terminar                    { id, ts, lat?, lng? }
+ *   POST /api/chofer/latido                      { ts, bateria?, cargando?, red?, gps?, primerPlano?, app?, version? } cada ~60 s
  *
  * `id` lo genera el teléfono (idempotencia) y `ts` es la hora del teléfono en milisegundos.
  */
@@ -19,7 +20,7 @@ import { z } from 'zod'
 import { requiereChofer } from '../auth'
 import type { AppEnv, Contexto } from '../contexto'
 import { ErrorChofer, MAX_FOTO_BYTES } from './fotos'
-import { cargarMiJornada, guardarPosiciones, procesarOperacion, type OpServidor } from './servicio'
+import { cargarMiJornada, guardarLatido, guardarPosiciones, procesarOperacion, type OpServidor } from './servicio'
 
 const idOp = z.string().regex(/^[A-Za-z0-9_-]{8,64}$/, 'id inválido')
 const tsDisp = z.number().int().min(1_500_000_000_000).max(4_000_000_000_000)
@@ -53,6 +54,17 @@ const posicion = z.object({
   velocidad: z.number().nullish(),
   rumbo: z.number().nullish(),
   bateria: z.number().min(0).max(100).nullish(),
+})
+
+const latido = z.object({
+  ts: tsDisp,
+  bateria: z.number().min(0).max(100).nullish(),
+  cargando: z.boolean().nullish(),
+  red: z.string().max(20).nullish(),
+  gps: z.boolean().nullish(),
+  primerPlano: z.boolean().nullish(),
+  app: z.enum(['android', 'web']).nullish(),
+  version: z.string().max(30).nullish(),
 })
 
 /** Cuerpo JSON, o multipart con `datos` (JSON) y `foto` (archivo). */
@@ -120,5 +132,12 @@ export function registrarChofer(app: Hono<AppEnv>, ctx: Contexto): void {
     const r = z.object({ posiciones: z.array(posicion).max(2000) }).safeParse(await c.req.json().catch(() => null))
     if (!r.success) return c.json({ error: 'Posiciones inválidas', detalle: r.error.issues.slice(0, 5) }, 400)
     return c.json({ ok: true, ...(await guardarPosiciones(ctx, c.get('chofer')!.jornadaId, r.data.posiciones)) })
+  })
+
+  app.post('/api/chofer/latido', requiereChofer(), async (c) => {
+    const r = latido.safeParse(await c.req.json().catch(() => null))
+    if (!r.success) return c.json({ error: 'Latido inválido', detalle: r.error.issues.slice(0, 5) }, 400)
+    await guardarLatido(ctx, c.get('chofer')!.jornadaId, r.data)
+    return c.json({ ok: true, servidor: Date.now() })
   })
 }

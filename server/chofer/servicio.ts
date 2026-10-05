@@ -10,7 +10,8 @@
 import { and, asc, eq, gte, inArray, lte, max, ne, notInArray, sql } from 'drizzle-orm'
 import type { Contexto } from '../contexto'
 import type { Db, Executor, Tx } from '../db/client'
-import { depositos, destinos, dispositivos, eventos, gastos, jornadas, operacionesChofer, paradas, pedidos, planes, posiciones, transportistas, vehiculos } from '../db/schema'
+import { depositos, destinos, dispositivos, eventos, gastos, jornadas, latidos, operacionesChofer, paradas, pedidos, planes, posiciones, transportistas, vehiculos } from '../db/schema'
+import { seguimiento } from '../vivo/seguimiento'
 import { cerrarJornadaEnOdoo, registrarParadaEnOdoo } from '../odoo/escribir'
 import {
   aprenderAtencion,
@@ -406,16 +407,31 @@ export async function guardarPosiciones(ctx: Contexto, jornadaId: number, lote: 
       })),
     )
     .onConflictDoNothing()
-    .returning({ id: posiciones.id })
+    .returning({ ts: posiciones.ts, lat: posiciones.lat, lng: posiciones.lng, precision: posiciones.precision, velocidad: posiciones.velocidad, rumbo: posiciones.rumbo, bateria: posiciones.bateria, recibido: posiciones.recibido })
   const masNueva = validas.reduce((a, b) => (b.ts > a.ts ? b : a))
   if (!ultima || masNueva.ts > ultima.getTime()) {
     ctx.bus.publicar({
       canal: 'vivo',
       tipo: 'posicion',
-      datos: { jornadaId, lat: masNueva.lat, lng: masNueva.lng, ts: new Date(masNueva.ts).toISOString(), velocidad: masNueva.velocidad ?? null, rumbo: masNueva.rumbo ?? null, precision: masNueva.precision ?? null },
+      datos: { jornadaId, lat: masNueva.lat, lng: masNueva.lng, ts: new Date(masNueva.ts).toISOString(), velocidad: masNueva.velocidad ?? null, rumbo: masNueva.rumbo ?? null, precision: masNueva.precision ?? null, bateria: masNueva.bateria ?? null, recibido: new Date(ahora).toISOString() },
     })
   }
+  // Al seguimiento automático (geocercas, estados, ETA en vivo).
+  if (filas.length) seguimiento(ctx).posiciones(jornadaId, filas.map((f) => ({ ...f, ts: f.ts.getTime(), recibido: f.recibido.getTime() })))
   return { recibidas: lote.length, nuevas: filas.length }
+}
+
+/** El latido del teléfono (cada ~60 s, aunque esté quieto): batería, red, GPS y si la app está adelante. */
+export async function guardarLatido(
+  ctx: Contexto,
+  jornadaId: number,
+  l: { ts: number; bateria?: number | null; cargando?: boolean | null; red?: string | null; gps?: boolean | null; primerPlano?: boolean | null; app?: string | null; version?: string | null },
+) {
+  const ts = horaDispositivo(l.ts)
+  await ctx.database.db.insert(latidos).values({ jornadaId, ts, bateria: l.bateria ?? null, cargando: l.cargando ?? null, red: l.red ?? null, gps: l.gps ?? null, primerPlano: l.primerPlano ?? null, app: l.app ?? null, version: l.version ?? null })
+  const datos = { jornadaId, ts: ts.toISOString(), bateria: l.bateria ?? null, cargando: l.cargando ?? null, red: l.red ?? null, gps: l.gps ?? null, primerPlano: l.primerPlano ?? null, app: l.app ?? null }
+  ctx.bus.publicar({ canal: 'vivo', tipo: 'latido', datos })
+  seguimiento(ctx).latido(jornadaId, { ts: ts.getTime(), gps: l.gps ?? null, primerPlano: l.primerPlano ?? null, bateria: l.bateria ?? null, red: l.red ?? null, app: l.app ?? null, cargando: l.cargando ?? null })
 }
 
 // ───────────────────────────── Lo real ─────────────────────────────
