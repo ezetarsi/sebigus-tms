@@ -5,7 +5,7 @@
 import { and, asc, desc, eq, gte, inArray, sql } from 'drizzle-orm'
 import type { Executor } from '../db/client'
 import { depositos, destinos, gastos, jornadas, paradas, pedidos, planes, posiciones, transportistas, vehiculos } from '../db/schema'
-import { calcularAlertas, estaCerrada, proyectar, type EstadoVivo, type JornadaVivo, type ParadaProyeccion, type UltimaPosicion } from '../../shared/chofer'
+import { calcularAlertas, estaCerrada, proyectar, type DetalleJornada, type EstadoVivo, type JornadaVivo, type ParadaProyeccion, type UltimaPosicion } from '../../shared/chofer'
 import { recorridoReal, ultimoContacto } from '../chofer/servicio'
 
 const VIVAS = ['confirmada', 'en_curso', 'terminada'] as const
@@ -129,50 +129,6 @@ export async function estadoVivo(db: Executor, fecha: string, ahora = new Date()
     }
   })
   return { fecha, ahora: ahora.toISOString(), deposito, jornadas: salida }
-}
-
-export type ParadaDetalle = {
-  id: number
-  vuelta: number
-  orden: number
-  estado: string
-  nombre: string
-  direccion: string
-  lat: number | null
-  lng: number | null
-  etaLlegada: number | null
-  etaSalida: number | null
-  llegadaReal: string | null
-  salidaReal: string | null
-  receptor: string | null
-  motivo: string | null
-  nota: string | null
-  bultos: number
-  bultosEntregados: number | null
-  remitos: { id: number; nombre: string; bultos: number; estado: string }[]
-  /** URL de la foto (para usuarios logueados). */
-  foto: string | null
-}
-
-export type DetalleJornada = {
-  id: number
-  fecha: string
-  color: string
-  estado: string
-  inicioMin: number
-  pagasMin: number
-  cargaMin: number
-  finModo: string
-  inicioReal: string | null
-  finReal: string | null
-  plan: { fin: number; extraPagaMin: number; pagoMin: number; regresoNoPagoMin: number; vueltas: { numero: number; salida: number; regreso: number | null }[] } | null
-  real: unknown
-  paradas: ParadaDetalle[]
-  /** Recorrido planificado por vuelta ([[lng, lat], …]). */
-  geometria: [number, number][][] | null
-  /** Recorrido real del GPS ([lng, lat, ms]). */
-  recorrido: [number, number, number][]
-  gastos: { id: number; tipo: string; importe: number; nota: string | null; ts: string; foto: string | null }[]
 }
 
 const urlFoto = (rel: string | null) => (rel ? `/api/vivo/${rel}` : null)

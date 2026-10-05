@@ -1,8 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { crearUsuario } from '../auth'
 import { a, crearEntorno, fotoJpeg, ingresar, nuevoId, sembrarJornada, FECHA, type Entorno } from '../chofer/prueba'
-import type { EstadoVivo } from '../../shared/chofer'
-import type { DetalleJornada } from './estado'
+import type { DetalleJornada, EstadoVivo } from '../../shared/chofer'
 import { estadoVivo } from './estado'
 
 let e: Entorno

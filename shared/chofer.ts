@@ -365,6 +365,52 @@ export type JornadaVivo = {
 
 export type EstadoVivo = { fecha: string; ahora: string; deposito: { lat: number; lng: number; nombre: string } | null; jornadas: JornadaVivo[] }
 
+// ───────────────────────────── Detalle de una jornada (monitor) ─────────────────────────────
+
+export type ParadaDetalle = {
+  id: number
+  vuelta: number
+  orden: number
+  estado: string
+  nombre: string
+  direccion: string
+  lat: number | null
+  lng: number | null
+  etaLlegada: number | null
+  etaSalida: number | null
+  llegadaReal: string | null
+  salidaReal: string | null
+  receptor: string | null
+  motivo: string | null
+  nota: string | null
+  bultos: number
+  bultosEntregados: number | null
+  remitos: { id: number; nombre: string; bultos: number; estado: string }[]
+  /** URL de la foto (para usuarios logueados). */
+  foto: string | null
+}
+
+export type DetalleJornada = {
+  id: number
+  fecha: string
+  color: string
+  estado: string
+  inicioMin: number
+  pagasMin: number
+  cargaMin: number
+  finModo: string
+  inicioReal: string | null
+  finReal: string | null
+  plan: { fin: number; extraPagaMin: number; pagoMin: number; regresoNoPagoMin: number; vueltas: { numero: number; salida: number; regreso: number | null }[] } | null
+  real: JornadaReal | null
+  paradas: ParadaDetalle[]
+  /** Recorrido planificado por vuelta ([[lng, lat], …]). */
+  geometria: [number, number][][] | null
+  /** Recorrido real del GPS ([lng, lat, ms]). */
+  recorrido: [number, number, number][]
+  gastos: { id: number; tipo: string; importe: number; nota: string | null; ts: string; foto: string | null }[]
+}
+
 /** Parada como la necesita la proyección. */
 export type ParadaProyeccion = {
   id: number
