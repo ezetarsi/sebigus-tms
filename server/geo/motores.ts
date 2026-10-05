@@ -42,6 +42,20 @@ export class MotorDistancia implements MotorRuteo {
     return { duracion, distancia }
   }
 
+  async tabla(origenes: LatLng[], destinos: LatLng[]): Promise<Matriz> {
+    const duracion = origenes.map(() => new Array<number>(destinos.length).fill(0))
+    const distancia = origenes.map(() => new Array<number>(destinos.length).fill(0))
+    origenes.forEach((o, i) =>
+      destinos.forEach((d, j) => {
+        if (o.lat === d.lat && o.lng === d.lng) return
+        const m = metrosEntre(o, d) * this.rodeo
+        distancia[i][j] = Math.round(m)
+        duracion[i][j] = Math.round(m / ((this.kmh * 1000) / 3600))
+      }),
+    )
+    return { duracion, distancia }
+  }
+
   async geometria(puntos: LatLng[]): Promise<[number, number][]> {
     return puntos.map((p) => [p.lng, p.lat])
   }
@@ -118,6 +132,38 @@ export class MotorOsrm implements MotorRuteo {
     } catch (err) {
       this.avisar(err)
       return this.respaldo.matriz(puntos)
+    }
+  }
+
+  async tabla(origenes: LatLng[], destinos: LatLng[]): Promise<Matriz> {
+    if (!origenes.length || !destinos.length) return { duracion: origenes.map(() => []), distancia: origenes.map(() => []) }
+    try {
+      const duracion = origenes.map(() => new Array<number>(destinos.length).fill(0))
+      const distancia = origenes.map(() => new Array<number>(destinos.length).fill(0))
+      const estimada = await this.respaldo.tabla(origenes, destinos)
+      const paso = Math.max(1, Math.floor(this.maxTabla / 2))
+      for (let oi = 0; oi < origenes.length; oi += paso) {
+        for (let di = 0; di < destinos.length; di += paso) {
+          const os = origenes.slice(oi, oi + paso)
+          const ds = destinos.slice(di, di + paso)
+          const url =
+            `${this.base}/table/v1/driving/${this.coords([...os, ...ds])}` +
+            `?sources=${os.map((_, k) => k).join(';')}&destinations=${ds.map((_, k) => os.length + k).join(';')}` +
+            `&annotations=duration,distance`
+          const t = await this.pedir<OsrmTabla>(url)
+          if (t.code !== 'Ok' || !t.durations) throw new Error(t.message ?? t.code)
+          os.forEach((_, a) =>
+            ds.forEach((_, b) => {
+              duracion[oi + a][di + b] = Math.round(t.durations![a][b] ?? estimada.duracion[oi + a][di + b])
+              distancia[oi + a][di + b] = Math.round(t.distances?.[a]?.[b] ?? estimada.distancia[oi + a][di + b])
+            }),
+          )
+        }
+      }
+      return { duracion, distancia }
+    } catch (err) {
+      this.avisar(err)
+      return this.respaldo.tabla(origenes, destinos)
     }
   }
 

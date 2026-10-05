@@ -34,6 +34,11 @@ export interface MotorRuteo {
   readonly nombre: string
   /** Matriz completa entre los puntos (en el orden dado). Segundos y metros en calle libre. */
   matriz(puntos: LatLng[]): Promise<Matriz>
+  /**
+   * Tabla rectangular origenes × destinos (duracion[i][j] de origenes[i] a destinos[j]). Opcional:
+   * permite agrandar una matriz ya calculada pidiendo sólo las filas y columnas nuevas.
+   */
+  tabla?(origenes: LatLng[], destinos: LatLng[]): Promise<Matriz>
   /** Recorrido por calle que pasa por los puntos en orden: [[lng, lat], …]. */
   geometria(puntos: LatLng[]): Promise<[number, number][]>
 }
