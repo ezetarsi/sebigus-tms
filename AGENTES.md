@@ -1,0 +1,60 @@
+# Cómo se trabaja en el TMS (para las sesiones/agentes)
+
+Leé primero [SPEC.md](SPEC.md). Esto es lo práctico.
+
+## Reglas de la casa
+
+- **Todo en castellano rioplatense** (voseo), cálido y claro: lo usan analistas logísticos y
+  choferes, no programadores. Nombres de código también en castellano, como el resto del repo.
+- **La barra visual es alta** ("fachero"): oscuro primero, paneles de vidrio sobre el mapa,
+  magenta Sebigus para la acción principal, celeste/verde/naranja de acento, Montserrat en títulos,
+  números tabulares. Usá `src/ui/*` (Boton, Panel, Insignia, Campo, Kpi, Dialogo, Pista, Estados) y
+  los tokens de `src/styles.css` (`bg-superficie`, `text-suave`, `border-borde`, `vidrio`…). Nada de
+  colores sueltos que no estén en la paleta. Íconos de `lucide-react`, animaciones con `motion`.
+- **El mapa**: `src/mapa/Mapa.tsx` (`<Mapa>`, `useFuente`, `useCapa`, `encuadrar`). Capas GeoJSON,
+  no marcadores DOM (son cientos de puntos).
+- **Datos**: `lib/api.ts` (`get/post/put/patch/del`), `lib/useDatos.ts`, `lib/vivo.ts` (SSE).
+  Eventos del bus en `shared/eventos.ts`.
+- **Tiempo**: minutos del día de Buenos Aires (`shared/tiempo.ts`: `hhmm`, `duracion`, `fechaBA`…).
+- **Plata**: `lib/formato.ts` (`pesos`, `pesosCorto`).
+- **Costos y tiempos de una jornada**: `shared/optimizador/evaluar.ts` es LA referencia
+  (`evaluarJornada`). No dupliques el modelo de costos en otro lado.
+- **API**: cada módulo en su carpeta (`server/<modulo>/`) con `registrar<Modulo>(app, ctx)`, sumado
+  en `server/modulos.ts` (una línea). Validá con zod. Roles: `requiereRol('analista')` para editar,
+  `requiereUsuario` para leer, `requiereChofer()` para la app del chofer.
+- **Base**: `server/db/schema.ts`. Si de verdad necesitás una columna o tabla, agregala ahí y corré
+  `npm run db:generate -- --name <tu-modulo>` para probar; al integrar se regeneran las migraciones
+  de todos juntas (no te preocupes por los números).
+- **Odoo**: nunca escribas directo; usá `server/odoo/escribir.ts` (respeta el interruptor
+  `ODOO_ESCRITURA`).
+- **Tests**: vitest (`npm test`). `npm run typecheck` tiene que dar limpio antes de cada commit.
+
+## Correr tu copia
+
+Cada agente trabaja en su worktree (`C:\tms\.worktrees\<modulo>`) con su rama `feat/<modulo>`.
+`node_modules` es un junction al de `C:\tms` (no corras `npm install` en el worktree: reemplaza el
+junction). Si necesitás un paquete nuevo, instalalo en `C:\tms` con `npm install --no-save <pkg>` y
+sumalo a mano al `package.json` de tu rama.
+
+```bash
+export PATH="/c/Program Files/nodejs:$PATH"
+# en tu worktree, con TUS puertos y TU carpeta de datos:
+API_PORT=88xx WEB_PORT=51xx DATA_DIR=data/<modulo> ODOO_SNAPSHOT=C:/tms/data/snapshot-odoo.json npx tsx server/index.ts
+API_PORT=88xx WEB_PORT=51xx npx vite --port 51xx --strictPort
+```
+
+- El primer arranque crea usuarios con contraseñas al azar en `DATA_DIR/credenciales-iniciales.txt`
+  y lee la foto de Odoo (485 remitos, 136 destinos) y los geocodifica (~1–2 min).
+- **Las cookies de `localhost` se comparten entre puertos**: en el navegador entrá por
+  `http://<modulo>.localhost:51xx` para no pisarte la sesión con otro agente.
+- El navegador del panel es compartido y a veces está oculto: abrí tu propia pestaña
+  (`tabs_create`) y usá `read_page`/`get_page_text`; si las capturas fallan, un Chrome headless por
+  CDP propio también sirve.
+- Los procesos que lances en segundo plano, matalos al terminar (por puerto/PID).
+
+## Entregar
+
+- Commits chicos y con mensaje en castellano que diga qué cambia para la persona que lo usa.
+  Terminá cada mensaje con la línea `Co-Authored-By: Claude Opus 5.5 <noreply@anthropic.com>`.
+- Al final: typecheck + tests limpios, probado en el navegador, y un resumen de lo hecho, lo que
+  quedó pendiente y cualquier decisión que tomaste.
