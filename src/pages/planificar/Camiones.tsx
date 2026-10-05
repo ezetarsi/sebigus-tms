@@ -4,8 +4,8 @@
  * citaciones de Odoo).
  */
 import * as Popover from '@radix-ui/react-popover'
-import { AlertTriangle, CalendarArrowDown, ChevronRight, Loader2, Plus, Truck } from 'lucide-react'
-import { memo, useState } from 'react'
+import { AlertTriangle, CalendarArrowDown, ChevronRight, History, Loader2, Plus, Truck } from 'lucide-react'
+import { memo, useState, type ReactNode } from 'react'
 import { toast } from 'sonner'
 import type { JornadaPlan } from '@shared/optimizador/tipos'
 import type { JornadaDia, PlanDia } from '@shared/planes/tipos'
@@ -53,6 +53,28 @@ export function Camiones({
             alElegir={alElegir}
           />
         ))}
+        {dia.referencia.length > 0 && (
+          <div className="pt-2">
+            <div className="mb-1.5 flex items-center gap-1.5 px-1 text-[11px] font-semibold tracking-wide text-tenue uppercase">
+              <History className="size-3.5" /> En Odoo ese día · referencia
+            </div>
+            {dia.referencia.map((r) => (
+              <div key={r.id} className="mb-1.5 flex items-center gap-2 rounded-xl border border-dashed border-borde px-3 py-2 opacity-60" title="Citación histórica de Odoo: sólo para comparar, no se edita">
+                <Truck className="size-3.5 shrink-0 text-tenue" />
+                <div className="min-w-0 flex-1">
+                  <div className="truncate text-xs font-medium">{r.vehiculo}</div>
+                  <div className="truncate text-[10px] text-tenue">{[r.transportista, r.patente].filter(Boolean).join(' · ')}</div>
+                </div>
+                <div className="text-right text-[11px] numeros">
+                  <div>
+                    {hhmm(r.inicioMin)} → {r.finMin != null ? hhmm(r.finMin) : '?'}
+                  </div>
+                  {r.costo != null && <div className="text-[10px] text-tenue">{pesosCorto(r.costo)}</div>}
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
       </div>
       {editable && (
         <div className="border-t border-borde p-3">
@@ -161,7 +183,18 @@ const Tarjeta = memo(function Tarjeta({
   )
 })
 
-function AgregarCamion({ dia, alCambiarDia }: { dia: PlanDia; alCambiarDia: (d: PlanDia) => void }) {
+export function AgregarCamion({
+  dia,
+  alCambiarDia,
+  disparador,
+  lado = 'right',
+}: {
+  dia: PlanDia
+  alCambiarDia: (d: PlanDia) => void
+  /** El botón que lo abre (por defecto, "Agregar camión" a lo ancho). */
+  disparador?: ReactNode
+  lado?: 'right' | 'bottom'
+}) {
   const [abierto, setAbierto] = useState(false)
   const [ocupado, setOcupado] = useState<number | 'odoo' | null>(null)
   const [sinCitaciones, setSinCitaciones] = useState<string | null>(null)
@@ -199,8 +232,8 @@ function AgregarCamion({ dia, alCambiarDia }: { dia: PlanDia; alCambiarDia: (d: 
         return
       }
       setSinCitaciones(null)
-      if (creadas) toast.success(`${creadas} camión(es) ${desdeFecha ? `como el ${fechaCorta(desdeFecha)}` : 'de las citaciones de Odoo'}`)
-      if (omitidas.length) toast.message(`${omitidas.length} citación(es) no se sumaron`, { description: omitidas.map((o) => `${o.citacion}: ${o.motivo}`).join('\n') })
+      if (creadas) toast.success(`${creadas} ${creadas === 1 ? 'camión' : 'camiones'} ${desdeFecha ? `como el ${fechaCorta(desdeFecha)}` : 'de las citaciones de Odoo'}`)
+      if (omitidas.length) toast.message(`${omitidas.length} ${omitidas.length === 1 ? 'citación no se sumó' : 'citaciones no se sumaron'}`, { description: omitidas.map((o) => `${o.citacion}: ${o.motivo}`).join('\n') })
       if (creadas) setAbierto(false)
     } catch (e) {
       toast.error((e as Error).message)
@@ -212,12 +245,14 @@ function AgregarCamion({ dia, alCambiarDia }: { dia: PlanDia; alCambiarDia: (d: 
   return (
     <Popover.Root open={abierto} onOpenChange={setAbierto}>
       <Popover.Trigger asChild>
-        <Boton variante="secundario" className="w-full justify-center" icono={<Plus className="size-4" />}>
-          Agregar camión
-        </Boton>
+        {disparador ?? (
+          <Boton variante="secundario" className="w-full justify-center" icono={<Plus className="size-4" />}>
+            Agregar camión
+          </Boton>
+        )}
       </Popover.Trigger>
       <Popover.Portal>
-        <Popover.Content side="right" align="end" sideOffset={14} className="z-50 max-h-[70vh] w-80 overflow-y-auto rounded-xl border border-borde bg-superficie p-2 shadow-flota">
+        <Popover.Content side={lado} align={lado === 'right' ? 'end' : 'center'} sideOffset={lado === 'right' ? 14 : 8} className="z-50 max-h-[70vh] w-80 overflow-y-auto rounded-xl border border-borde bg-superficie p-2 shadow-flota">
           <button
             onClick={() => void citaciones()}
             disabled={ocupado != null}

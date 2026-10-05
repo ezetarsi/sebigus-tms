@@ -47,7 +47,15 @@ export type AccionesMapa = {
   alLazo: (destinoIds: number[]) => void
   alUbicar: (lng: number, lat: number) => void
   alHover: (destinoId: number | null) => void
+  /** Arrastró un punto y lo soltó sobre una parada (toma su lugar) o sobre un camión (va al final). */
+  alSoltar: (destinoId: number, sobre: { destinoId: number } | { jornadaId: number }) => void
+  /** Qué pasaría si lo suelta ahí (para el cartel que acompaña al mouse). */
+  textoSoltar: (destinoId: number, sobre: { destinoId: number } | { jornadaId: number } | null) => string
+  /** Empezó o terminó un arrastre (para esconder lo que tape el mapa mientras tanto). */
+  alArrastre: (activo: boolean) => void
 }
+
+type Arrastre = { id: number; desde: [number, number]; hasta: [number, number]; texto: string; color: string; ancho: number }
 
 export function CapasPlan({
   plan,
@@ -56,6 +64,7 @@ export function CapasPlan({
   hover,
   ubicando,
   acciones,
+  arrastrable,
 }: {
   plan: Plan
   pendientesVisibles: DestinoPlan[]
@@ -63,10 +72,12 @@ export function CapasPlan({
   hover: number | null
   ubicando: number | null
   acciones: AccionesMapa
+  /** Se pueden arrastrar paradas (analista con el plan en borrador). */
+  arrastrable: boolean
 }) {
   const { mapa, version } = useMapa()
   const tema = useTemaMapa()
-  const { dia, vista, ubic, geoms, destinosPorId, propuesta } = plan
+  const { dia, vista, ubic, geoms, destinosPorId } = plan
   const oscuro = tema === 'dark'
 
   // ── Fuentes
@@ -79,7 +90,7 @@ export function CapasPlan({
           type: 'Feature',
           id: d.id,
           geometry: { type: 'Point', coordinates: [d.lng!, d.lat!] },
-          properties: { id: d.id, bultos: d.bultos, expreso: d.esExpreso, revisar: d.geoRevisar },
+          properties: { id: d.id, bultos: d.bultos, expreso: d.esExpreso, revisar: d.geoRevisar, reintento: d.noEntregados > 0 },
         })),
     }),
     [pendientesVisibles],
@@ -127,12 +138,12 @@ export function CapasPlan({
         features.push({
           type: 'Feature',
           geometry: { type: 'LineString', coordinates: real ?? recta },
-          properties: { color: j.color, aproximada: !real || !!propuesta, activa: sel == null || sel === j.id, jornadaId: j.id, vuelta: i + 1 },
+          properties: { color: j.color, aproximada: !real, activa: sel == null || sel === j.id, jornadaId: j.id, vuelta: i + 1 },
         })
       })
     }
     return { type: 'FeatureCollection', features }
-  }, [dia, vista, geoms, destinosPorId, sel, propuesta])
+  }, [dia, vista, geoms, destinosPorId, sel])
 
   /** El regreso al depósito que ya no se paga (sólo del camión elegido). */
   const regreso = useMemo<FeatureCollection<LineString>>(() => {
@@ -228,7 +239,7 @@ export function CapasPlan({
     paint: {
       'circle-radius': ['+', ['interpolate', ['linear'], ['get', 'bultos'], 1, 4.5, 40, 7, 150, 10, 400, 14], ['case', ['boolean', ['feature-state', 'hover'], false], 2, 0]],
       'circle-color': '#ffffff',
-      'circle-stroke-color': ['case', ['get', 'revisar'], '#f08a01', ['get', 'expreso'], '#00a8e2', '#df1484'],
+      'circle-stroke-color': ['case', ['get', 'reintento'], '#ef4444', ['get', 'revisar'], '#f08a01', ['get', 'expreso'], '#00a8e2', '#df1484'],
       'circle-stroke-width': ['case', ['boolean', ['feature-state', 'hover'], false], 4, 2.6],
     },
   })
@@ -285,26 +296,27 @@ export function CapasPlan({
   }, [mapa, version, hover, pendientes, asignados])
 
   // ── Mouse
-  const ultimo = useRef({ acciones, ubicando, hover })
-  ultimo.current = { acciones, ubicando, hover }
+  const ultimo = useRef({ acciones, ubicando, hover, arrastrable, colores, ubic })
+  ultimo.current = { acciones, ubicando, hover, arrastrable, colores, ubic }
   const [lazo, setLazo] = useState<[number, number][] | null>(null)
+  const [arrastre, setArrastre] = useState<Arrastre | null>(null)
 
   useEffect(() => {
     if (!mapa) return
     mapa.boxZoom.disable()
     const capas = () => ['p-asig', 'p-pend'].filter((l) => mapa.getLayer(l))
-    const tocado = (e: MapMouseEvent): number | null => {
-      const { x, y } = e.point
+    const tocadoEn = (x: number, y: number, excluir?: number, soloParadas = false): number | null => {
       const fs: MapGeoJSONFeature[] = mapa.queryRenderedFeatures(
         [
           [x - 7, y - 7],
           [x + 7, y + 7],
         ],
-        { layers: capas() },
+        { layers: soloParadas ? capas().filter((l) => l === 'p-asig') : capas() },
       )
-      const f = fs[0]
+      const f = fs.find((g) => Number(g.properties?.id) !== excluir)
       return f ? Number(f.properties?.id) : null
     }
+    const tocado = (e: MapMouseEvent): number | null => tocadoEn(e.point.x, e.point.y)
     const alClic = (e: MapMouseEvent) => {
       const u = ultimo.current
       if (u.ubicando != null) {
@@ -378,8 +390,79 @@ export function CapasPlan({
         .map((f) => Number(f.properties?.id))
       ultimo.current.acciones.alLazo([...new Set(dentro)])
     }
+    // Arrastrar un punto: soltarlo sobre una parada (toma su lugar) o sobre un camión de la barra.
+    let quitarArrastre: (() => void) | null = null
+    const empezarArrastre = (ev: MouseEvent, id: number) => {
+      const [x0, y0] = relativo(ev)
+      const f = mapa.queryRenderedFeatures({ layers: capas() }).find((g) => Number(g.properties?.id) === id)
+      const origen = f ? mapa.project((f.geometry as Point).coordinates as [number, number]) : { x: x0, y: y0 }
+      let arrastrando = false
+      const sobre = (e: MouseEvent, x: number, y: number) => {
+        const destinoId = tocadoEn(x, y, id, true)
+        if (destinoId != null) return { destinoId }
+        const el = (document.elementFromPoint(e.clientX, e.clientY) as HTMLElement | null)?.closest<HTMLElement>('[data-soltar-jornada]')
+        return el ? { jornadaId: Number(el.dataset.soltarJornada) } : null
+      }
+      const moverPunto = (e: MouseEvent) => {
+        const [x, y] = relativo(e)
+        if (!arrastrando && Math.hypot(x - x0, y - y0) < 5) return
+        if (!arrastrando) ultimo.current.acciones.alArrastre(true)
+        arrastrando = true
+        const s = sobre(e, x, y)
+        const u = ultimo.current
+        const jornada = u.ubic.get(id)?.jornadaId
+        setArrastre({
+          id,
+          desde: [origen.x, origen.y],
+          hasta: [x, y],
+          texto: u.acciones.textoSoltar(id, s),
+          color: (jornada != null ? u.colores.get(jornada) : undefined) ?? '#ffffff',
+          ancho: contenedor.clientWidth,
+        })
+        u.acciones.alHover(s?.destinoId ?? null)
+      }
+      const soltarPunto = (e: MouseEvent) => {
+        quitarArrastre?.()
+        // El clic que sigue a este mouseup ya lo manejamos acá: que MapLibre no lo vea (si no, una parada
+        // se sumaría y se sacaría en el mismo clic).
+        const tragar = (c: MouseEvent) => c.stopPropagation()
+        contenedor.addEventListener('click', tragar, { capture: true, once: true })
+        setTimeout(() => contenedor.removeEventListener('click', tragar, { capture: true }), 0)
+        const [x, y] = relativo(e)
+        const u = ultimo.current
+        if (!arrastrando) {
+          const r = contenedor.getBoundingClientRect()
+          u.acciones.alClic(id, r.left + x, r.top + y)
+          return
+        }
+        const s = sobre(e, x, y)
+        if (s) u.acciones.alSoltar(id, s)
+      }
+      quitarArrastre = () => {
+        window.removeEventListener('mousemove', moverPunto)
+        window.removeEventListener('mouseup', soltarPunto)
+        mapa.dragPan.enable()
+        setArrastre(null)
+        if (arrastrando) ultimo.current.acciones.alArrastre(false)
+        quitarArrastre = null
+      }
+      mapa.dragPan.disable()
+      window.addEventListener('mousemove', moverPunto)
+      window.addEventListener('mouseup', soltarPunto)
+    }
+
     const apretar = (ev: MouseEvent) => {
-      if (!ev.shiftKey || ev.button !== 0 || ultimo.current.ubicando != null) return
+      if (ev.button !== 0 || ultimo.current.ubicando != null) return
+      if (!ev.shiftKey) {
+        if (!ultimo.current.arrastrable) return
+        const [x, y] = relativo(ev)
+        const id = tocadoEn(x, y)
+        if (id == null) return
+        ev.preventDefault()
+        ev.stopPropagation()
+        empezarArrastre(ev, id)
+        return
+      }
       ev.preventDefault()
       ev.stopPropagation()
       mapa.dragPan.disable()
@@ -397,6 +480,7 @@ export function CapasPlan({
       contenedor.removeEventListener('mousedown', apretar, true)
       window.removeEventListener('mousemove', mover)
       window.removeEventListener('mouseup', soltar)
+      quitarArrastre?.()
       if (pendiente) cancelAnimationFrame(pendiente)
     }
   }, [mapa])
@@ -410,6 +494,7 @@ export function CapasPlan({
     <>
       {iconoListo === version && <CapaDeposito />}
       {lazo && lazo.length > 1 && <Lazo puntos={lazo} />}
+      {arrastre && <LineaArrastre a={arrastre} />}
     </>
   )
 }
@@ -437,5 +522,25 @@ function Lazo({ puntos }: { puntos: [number, number][] }) {
         strokeLinejoin="round"
       />
     </svg>
+  )
+}
+
+/** Mientras se arrastra un punto: la línea desde donde estaba y qué pasa si se suelta. */
+function LineaArrastre({ a }: { a: Arrastre }) {
+  const [x, y] = a.hasta
+  return (
+    <>
+      <svg className="pointer-events-none absolute inset-0 z-[6] h-full w-full">
+        <line x1={a.desde[0]} y1={a.desde[1]} x2={x} y2={y} stroke={a.color} strokeWidth={2.5} strokeDasharray="5 4" strokeLinecap="round" />
+        <circle cx={x} cy={y} r={7} fill={a.color} stroke="#ffffff" strokeWidth={2} />
+      </svg>
+      {/* Cerca del borde derecho (donde está el panel de la ruta) el cartel va a la izquierda del mouse. */}
+      <div
+        className="pointer-events-none absolute z-[6] rounded-lg border border-borde bg-superficie/95 px-2 py-1 text-[11px] font-medium whitespace-nowrap shadow-flota"
+        style={x > a.ancho - 700 ? { left: x - 14, top: y + 12, transform: 'translateX(-100%)' } : { left: x + 14, top: y + 12 }}
+      >
+        {a.texto}
+      </div>
+    </>
   )
 }

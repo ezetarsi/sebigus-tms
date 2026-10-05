@@ -84,6 +84,49 @@ export function sumar(a: Asig, jornadaId: number, vuelta: number, destinoIds: nu
   return { asig: compactar(nueva), vuelta: real }
 }
 
+/**
+ * Arrastrar en el mapa una parada (o un pendiente) y soltarla sobre otra parada: toma su lugar. En la
+ * misma vuelta es como mover en una lista; si viene de otra vuelta, de otro camión o de pendientes,
+ * entra justo antes. Al cambiar de camión se pierde lo fijado (era de aquel camión).
+ */
+export function moverSobre(a: Asig, destinoId: number, objetivoId: number): Asig {
+  if (destinoId === objetivoId) return a
+  const ub = ubicaciones(a)
+  const o = ub.get(objetivoId)
+  if (!o) return a
+  const u = ub.get(destinoId)
+  if (u && u.jornadaId === o.jornadaId && u.vuelta === o.vuelta) {
+    return a.map((j) =>
+      j.jornadaId !== o.jornadaId
+        ? j
+        : {
+            ...j,
+            vueltas: j.vueltas.map((v, vi) => {
+              if (vi !== o.vuelta) return v
+              const lista = v.slice()
+              const [x] = lista.splice(u.orden, 1)
+              lista.splice(o.orden, 0, x)
+              return lista
+            }),
+          },
+    )
+  }
+  const item: ItemAsignacion = u && u.jornadaId === o.jornadaId ? u.item : { destinoId }
+  const base = u ? sin(a, new Set([destinoId])) : a
+  const nueva = base.map((j) =>
+    j.jornadaId !== o.jornadaId
+      ? j
+      : {
+          ...j,
+          vueltas: j.vueltas.map((v) => {
+            const k = v.findIndex((it) => it.destinoId === objetivoId)
+            return k < 0 ? v : [...v.slice(0, k), item, ...v.slice(k)]
+          }),
+        },
+  )
+  return compactar(nueva)
+}
+
 /** Una vuelta vacía al final (para empezar a conectar desde el depósito de nuevo). */
 export function nuevaVuelta(a: Asig, jornadaId: number): { asig: Asig; vuelta: number } {
   let vuelta = 0

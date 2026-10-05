@@ -2,7 +2,7 @@
  * Pestaña Pendientes: lo que falta asignar, agrupado por destino, con búsqueda y filtros (expreso,
  * bultos, fecha de carga) y los destinos sin ubicar aparte, con "ubicar en el mapa".
  */
-import { ChevronDown, Clock, Crosshair, MapPin, MapPinOff, Package, Plus, Search, Truck, X } from 'lucide-react'
+import { ChevronDown, Clock, Crosshair, MapPin, MapPinOff, Package, Plus, RotateCcw, Search, Truck, X } from 'lucide-react'
 import { memo, useState } from 'react'
 import type { DestinoPlan } from '@shared/planes/tipos'
 import { cn } from '@/lib/cn'
@@ -33,6 +33,7 @@ export type PropsPendientes = {
 export function Pendientes(p: PropsPendientes) {
   const { filtros: f, setFiltros } = p
   const conPunto = p.visibles.filter((d) => d.lat != null)
+  const reintentos = p.todos.filter((d) => d.noEntregados > 0).length
   const sinPunto = p.todos.filter((d) => d.lat == null)
   const [verUbicar, setVerUbicar] = useState(false)
   const bultos = conPunto.reduce((s, d) => s + d.bultos, 0)
@@ -77,6 +78,19 @@ export function Pendientes(p: PropsPendientes) {
               { valor: 'clientes', texto: 'Clientes' },
             ]}
           />
+          {reintentos > 0 && (
+            <button
+              onClick={() => setFiltros((x) => ({ ...x, noEntregados: !x.noEntregados }))}
+              aria-pressed={f.noEntregados}
+              title="Remitos que salieron otro día y no se entregaron: vuelven a ofrecerse para reasignarlos"
+              className={cn(
+                'inline-flex items-center gap-1 rounded-lg border px-2 py-[3px] text-[11px] font-medium transition',
+                f.noEntregados ? 'border-rojo bg-rojo text-white' : 'border-rojo/40 text-rojo hover:bg-rojo/10',
+              )}
+            >
+              <RotateCcw className="size-3" /> No entregados · {reintentos}
+            </button>
+          )}
         </div>
         <div className="flex items-center justify-between gap-2">
           <Segmentado
@@ -203,7 +217,13 @@ const Fila = memo(function Fila({
         resaltada ? 'bg-superficie-2' : 'hover:bg-superficie-2/60',
       )}
     >
-      <span className={cn('mt-0.5 flex size-6 shrink-0 items-center justify-center rounded-full ring-2', d.esExpreso ? 'text-celeste ring-celeste/60' : 'text-magenta ring-magenta/60', 'bg-white/90')}>
+      <span
+        className={cn(
+          'mt-0.5 flex size-6 shrink-0 items-center justify-center rounded-full ring-2',
+          d.noEntregados > 0 ? 'text-rojo ring-rojo/70' : d.esExpreso ? 'text-celeste ring-celeste/60' : 'text-magenta ring-magenta/60',
+          'bg-white/90',
+        )}
+      >
         <Icono className="size-3.5" />
       </span>
       <div className="min-w-0 flex-1">
@@ -214,6 +234,11 @@ const Fila = memo(function Fila({
           {d.direccion}
         </div>
         <div className="mt-1 flex flex-wrap items-center gap-1">
+          {d.noEntregados > 0 && (
+            <Insignia tono="rojo" className="px-1.5 py-0 text-[10px]">
+              <RotateCcw className="size-2.5" /> no se entregó {d.noEntregados === 1 ? '' : `(${d.noEntregados})`}
+            </Insignia>
+          )}
           {espera != null && espera >= 2 && (
             <Insignia tono={espera >= 5 ? 'naranja' : 'neutro'} className="px-1.5 py-0 text-[10px]">
               <Clock className="size-2.5" /> {espera} días

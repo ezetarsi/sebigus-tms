@@ -15,6 +15,7 @@ import {
   indiceBusqueda,
   iguales,
   limpia,
+  moverSobre,
   nuevaVuelta,
   ordenMasCorto,
   quitar,
@@ -200,3 +201,32 @@ describe('filtros de pendientes', () => {
     expect(filtrar(conReintento, { ...FILTROS_INICIALES, noEntregados: true }, '2026-10-06', indice).map((x) => x.id)).toEqual([4])
   })
 })
+
+describe('arrastrar sobre otra parada en el mapa', () => {
+  const base: Asig = [
+    { jornadaId: 1, vueltas: [[{ destinoId: 10, fija: true }, { destinoId: 11 }, { destinoId: 12 }], [{ destinoId: 13 }]] },
+    { jornadaId: 2, vueltas: [[{ destinoId: 20 }, { destinoId: 21 }]] },
+  ]
+  const ids = (a: Asig, j: number) => a.find((x) => x.jornadaId === j)!.vueltas.map((v) => v.map((it) => it.destinoId))
+
+  it('en la misma vuelta toma el lugar (como en una lista)', () => {
+    expect(ids(moverSobre(base, 12, 10), 1)).toEqual([[12, 10, 11], [13]])
+    expect(ids(moverSobre(base, 10, 12), 1)).toEqual([[11, 12, 10], [13]])
+    // Conserva lo fijado dentro del mismo camión.
+    expect(moverSobre(base, 10, 12)[0].vueltas[0][2]).toEqual({ destinoId: 10, fija: true })
+  })
+
+  it('de otra vuelta, de otro camión o de pendientes entra justo antes', () => {
+    expect(ids(moverSobre(base, 13, 11), 1)).toEqual([[10, 13, 11, 12]])
+    const otro = moverSobre(base, 10, 21)
+    expect(ids(otro, 1)).toEqual([[11, 12], [13]])
+    expect(ids(otro, 2)).toEqual([[20, 10, 21]])
+    expect(otro[1].vueltas[0][1]).toEqual({ destinoId: 10 })
+    expect(ids(moverSobre(base, 99, 20), 2)).toEqual([[99, 20, 21]])
+  })
+
+  it('soltar sobre algo que no es una parada no cambia nada', () => {
+    expect(moverSobre(base, 10, 99)).toBe(base)
+  })
+})
+

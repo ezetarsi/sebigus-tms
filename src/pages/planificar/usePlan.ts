@@ -10,7 +10,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { toast } from 'sonner'
 import type { JornadaPlan } from '@shared/optimizador/tipos'
-import { asignacionDeParadas, contextoEvaluacion, evaluarAsignacionDia, resumir } from '@shared/planes/armar'
+import { asignacionDeParadas, claveVuelta, contextoEvaluacion, evaluarAsignacionDia, resumir, vuelveAlDeposito } from '@shared/planes/armar'
 import type { GeometriaVuelta, MatrizPlan, PlanDia, Propuesta, RespuestaAsignacion, ResumenPlan } from '@shared/planes/tipos'
 import { api, ErrorApi } from '@/lib/api'
 import { ID_PESTANA, useVivo } from '@/lib/vivo'
@@ -301,6 +301,39 @@ export function usePlan(fecha: string) {
 
   // ── Lo que se muestra: la propuesta (vista previa) o la asignación
   const vista = propuesta?.asignacion ?? hist.presente
+
+  // Dibujo por calle de lo que se ve, apenas cambia (sin esperar a que se guarde): cada vuelta nueva
+  // se pide aparte y se dibuja en cuanto llega; mientras tanto, línea recta punteada.
+  const pidiendo = useRef(new Set<string>())
+  const sinDibujo = useRef(new Set<string>())
+  useEffect(() => {
+    if (!dia) return
+    const t = setTimeout(() => {
+      for (const a of vista) {
+        const j = dia.jornadas.find((x) => x.id === a.jornadaId)
+        if (!j) continue
+        const vs = a.vueltas.filter((v) => v.length)
+        vs.forEach((v, i) => {
+          const destinoIds = v.map((it) => it.destinoId)
+          const vuelve = vuelveAlDeposito(j, i, vs.length)
+          const clave = claveVuelta(destinoIds, vuelve)
+          if (geoms.has(clave) || pidiendo.current.has(clave) || sinDibujo.current.has(clave)) return
+          pidiendo.current.add(clave)
+          pedir<GeometriaVuelta | null>(`/api/planes/${fecha}/geometria`, 'POST', { destinoIds, vuelve })
+            .then((g) => {
+              if (!g) {
+                sinDibujo.current.add(clave)
+                return
+              }
+              if (vivo.current) setGeoms((prev) => (prev.has(g.clave) ? prev : new Map(prev).set(g.clave, g.coords)))
+            })
+            .catch(() => sinDibujo.current.add(clave))
+            .finally(() => pidiendo.current.delete(clave))
+        })
+      }
+    }, 200)
+    return () => clearTimeout(t)
+  }, [vista, dia, geoms, fecha])
 
   const cx = useMemo(() => (dia && matriz ? contextoEvaluacion(dia.jornadas, dia.destinos, matriz, dia.parametros) : null), [dia, matriz])
   const ultimaMedicion = useRef(0)

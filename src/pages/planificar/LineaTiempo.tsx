@@ -7,7 +7,7 @@ import { ChevronDown, ChevronUp } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import type { JornadaPlan } from '@shared/optimizador/tipos'
 import { minutoBA } from '@shared/tiempo'
-import type { DestinoPlan, JornadaDia } from '@shared/planes/tipos'
+import type { DestinoPlan, JornadaDia, JornadaReferencia } from '@shared/planes/tipos'
 import { cn } from '@/lib/cn'
 import { duracion, fechaBA, hhmm, numero } from '@/lib/formato'
 import { Panel } from '@/ui/Panel'
@@ -25,6 +25,7 @@ type Detalle = { x: number; y: number; titulo: string; lineas: string[]; color: 
 export function LineaTiempo({
   fecha,
   jornadas,
+  referencia = [],
   planes,
   destinos,
   sel,
@@ -36,6 +37,8 @@ export function LineaTiempo({
 }: {
   fecha: string
   jornadas: JornadaDia[]
+  /** Citaciones de Odoo de ese día (atenuadas, sólo para comparar). */
+  referencia?: JornadaReferencia[]
   planes: Map<number, JornadaPlan>
   destinos: Map<number, DestinoPlan>
   sel: number | null
@@ -74,8 +77,12 @@ export function LineaTiempo({
       b = Math.max(b, f.j.inicioMin + f.j.pagasMin + 30)
       for (const t of f.tramos) b = Math.max(b, t.hasta + 20)
     }
+    for (const r of referencia) {
+      a = Math.min(a, r.inicioMin - 30)
+      if (r.finMin != null) b = Math.max(b, r.finMin + 20)
+    }
     return [Math.floor(a / 60) * 60, Math.ceil(b / 60) * 60]
-  }, [filas])
+  }, [filas, referencia])
   const total = hasta - desde
   const x = (m: number) => `${((m - desde) / total) * 100}%`
   const w = (a: number, b: number) => `${(Math.max(0, b - a) / total) * 100}%`
@@ -164,7 +171,7 @@ export function LineaTiempo({
                 ))}
                 {ahora != null && ahora > desde && ahora < hasta && <span className="absolute inset-y-0 z-10 w-0.5 bg-magenta" style={{ left: x(ahora) }} />}
               </div>
-              {filas.length === 0 && <div className="py-3 text-center text-xs text-tenue">Sumá camiones para ver su día.</div>}
+              {filas.length === 0 && !referencia.length && <div className="py-3 text-center text-xs text-tenue">Sumá camiones para ver su día.</div>}
               {filas.map(({ j, plan, tramos: ts }) => {
                 const fin = plan?.paradas ? plan.fin : null
                 const finPago = j.inicioMin + j.pagasMin
@@ -172,7 +179,10 @@ export function LineaTiempo({
                   <div key={j.id} className={cn('relative flex h-7 items-center rounded-md', sel === j.id && 'bg-superficie-2/70')}>
                     <button onClick={() => alElegir(j.id)} className="flex shrink-0 items-center gap-1.5 overflow-hidden pr-2 text-left" style={{ width: ETIQUETA }}>
                       <span className="size-2.5 shrink-0 rounded-full" style={{ background: j.color }} />
-                      <span className={cn('truncate text-[11px]', sel === j.id ? 'font-semibold text-texto' : 'text-suave')}>{j.vehiculo.nombre}</span>
+                      <span className={cn('truncate text-[11px]', sel === j.id ? 'font-semibold text-texto' : 'text-suave')}>
+                        {j.vehiculo.nombre}
+                        {jornadas.some((o) => o.id !== j.id && o.vehiculo.nombre === j.vehiculo.nombre) && j.vehiculo.patente ? ` ${j.vehiculo.patente}` : ''}
+                      </span>
                       <span className="ml-auto shrink-0 text-[10px] text-tenue numeros">{fin != null ? `${hhmm(j.inicioMin)}–${hhmm(fin)}` : hhmm(j.inicioMin)}</span>
                     </button>
                     <div className="relative h-5 flex-1">
@@ -229,6 +239,20 @@ export function LineaTiempo({
                   </div>
                 )
               })}
+              {referencia.map((r) => (
+                <div key={`odoo-${r.id}`} className="relative flex h-6 items-center opacity-55" title="Citación de Odoo de ese día: sólo referencia">
+                  <div className="flex shrink-0 items-center gap-1.5 overflow-hidden pr-2" style={{ width: ETIQUETA }}>
+                    <span className="rounded bg-superficie-2 px-1 text-[9px] font-semibold tracking-wide text-tenue uppercase">Odoo</span>
+                    <span className="truncate text-[11px] text-tenue">{r.vehiculo}</span>
+                    <span className="ml-auto shrink-0 text-[10px] text-tenue numeros">
+                      {hhmm(r.inicioMin)}–{r.finMin != null ? hhmm(r.finMin) : '?'}
+                    </span>
+                  </div>
+                  <div className="relative h-3 flex-1">
+                    <div className="absolute inset-y-0 rounded-[4px] border border-dashed border-tenue/60 bg-tenue/15" style={{ left: x(r.inicioMin), width: w(r.inicioMin, r.finMin ?? r.inicioMin + 480) }} />
+                  </div>
+                </div>
+              ))}
             </div>
           </div>
         )}

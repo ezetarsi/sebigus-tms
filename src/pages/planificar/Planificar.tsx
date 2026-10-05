@@ -4,15 +4,21 @@
  * un sugerido. Los tiempos y costos se recalculan en vivo con evaluarJornada en cada clic.
  *
  *  - Izquierda: Pendientes (por destino, con filtros) y Camiones (tarjetas).
- *  - Arriba: los números del día y las acciones (deshacer, sugerir, confirmar).
+ *  - Arriba: los números del día y las acciones (deshacer, sugerir, confirmar); sobre el mapa, los
+ *    camiones del día para elegir con cuál se arma (todo se hace por vehículo desde el mapa).
  *  - Derecha: la ruta del camión elegido (ordenable).
  *  - Abajo: la línea de tiempo de todas las jornadas.
  *
- * Atajos: 1–9 elige camión, Esc sale del modo, Ctrl+Z / Ctrl+Y deshace y rehace.
+ * En el mapa: clic suma o saca, Shift + arrastrar es un lazo, arrastrar una parada sobre otra la pone
+ * en su lugar (también de otro camión, o un pendiente), soltarla sobre un camión de arriba la manda
+ * al final de ese camión; clic derecho para fijar, partir la vuelta, mover o quitar.
+ *
+ * Atajos: 1–9 elige camión, N vuelta nueva, O optimizar el orden, F fijar / Supr quitar la parada
+ * bajo el mouse, Esc sale del modo, Ctrl+Z / Ctrl+Y deshace y rehace.
  */
 import type { Map as MapaML } from 'maplibre-gl'
 import { AnimatePresence, motion } from 'motion/react'
-import { ChevronLeft, ChevronRight, CloudCheck, CloudOff, Crosshair, Loader2, Lock, MousePointerClick, RefreshCw, TriangleAlert } from 'lucide-react'
+import { ChevronLeft, ChevronRight, CloudCheck, CloudOff, Crosshair, History, Loader2, Lock, RefreshCw, TriangleAlert } from 'lucide-react'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import { toast } from 'sonner'
 import { useLocation, useParams } from 'wouter'
@@ -31,14 +37,15 @@ import { Insignia } from '@/ui/Insignia'
 import { Panel } from '@/ui/Panel'
 import { Pista } from '@/ui/Pista'
 import { Barra } from './Barra'
-import { Camiones } from './Camiones'
+import { AgregarCamion, Camiones } from './Camiones'
 import { CapasPlan, type AccionesMapa } from './CapasPlan'
 import { Confirmar } from './Confirmar'
+import { BotonAgregar, Dock, type AccionesDock } from './Dock'
 import { EditarJornada } from './EditarJornada'
 import { Hojas } from './Hojas'
 import { LineaTiempo } from './LineaTiempo'
 import { MenuParada, type AccionesMenu, type EstadoMenu } from './MenuParada'
-import { alternarFija, filtrar, FILTROS_INICIALES, indiceBusqueda, limpia, nuevaVuelta, ordenMasCorto, quitar, reemplazarVueltas, sumar, vaciar, vueltaDesde, type Filtros } from './modelo'
+import { alternarFija, filtrar, FILTROS_INICIALES, indiceBusqueda, limpia, moverSobre, nuevaVuelta, ordenMasCorto, quitar, reemplazarVueltas, sumar, vaciar, vueltaDesde, type Filtros } from './modelo'
 import { PanelPropuesta } from './PanelPropuesta'
 import { Pendientes } from './Pendientes'
 import { Segmentado, Tecla, useEvento, useRecordado } from './piezas'
@@ -95,6 +102,7 @@ function PantallaPlan({ fecha }: { fecha: string }) {
   const [vueltaActiva, setVueltaActiva] = useState<Record<number, number>>({})
   const [hover, setHover] = useState<number | null>(null)
   const [ubicando, setUbicando] = useState<number | null>(null)
+  const [arrastrando, setArrastrando] = useState(false)
   const [menu, setMenu] = useState<EstadoMenu | null>(null)
   const [editar, setEditar] = useState<number | null>(null)
   const [confirmar, setConfirmar] = useState<{ fase: 'revisar' | 'listo'; resultado?: ResultadoConfirmar } | null>(null)
@@ -230,9 +238,28 @@ function PantallaPlan({ fecha }: { fecha: string }) {
     if (editable) setMenu({ destinoId, x, y })
   })
 
+  /** Soltó en el mapa un punto arrastrado: sobre una parada toma su lugar; sobre un camión, va al final. */
+  const soltar = useEvento((destinoId: number, sobre: { destinoId: number } | { jornadaId: number }) => {
+    if (!editable) return
+    if ('jornadaId' in sobre) {
+      sumarA(sobre.jornadaId, [destinoId])
+      return
+    }
+    if (!plan.ubic.has(sobre.destinoId)) return
+    cambiar((a) => moverSobre(a, destinoId, sobre.destinoId))
+  })
+
+  const textoSoltar = useEvento((destinoId: number, sobre: { destinoId: number } | { jornadaId: number } | null): string => {
+    const nombre = (id: number) => dia?.jornadas.find((j) => j.id === id)?.vehiculo.nombre ?? 'el camión'
+    if (!sobre) return plan.ubic.has(destinoId) ? 'Soltala sobre otra parada o sobre un camión de arriba' : 'Soltalo sobre una parada o sobre un camión de arriba'
+    if ('jornadaId' in sobre) return `Al final de ${nombre(sobre.jornadaId)}`
+    const o = plan.ubic.get(sobre.destinoId)
+    return o ? `En el lugar de la parada ${o.numero} de ${nombre(o.jornadaId)}` : 'Ahí no: soltala sobre una parada'
+  })
+
   const accionesMapa = useMemo<AccionesMapa>(
-    () => ({ alClic: clicDestino, alMenu: abrirMenu, alLazo: lazo, alUbicar: (lng, lat) => void ubicar(lng, lat), alHover: setHover }),
-    [clicDestino, abrirMenu, lazo, ubicar],
+    () => ({ alClic: clicDestino, alMenu: abrirMenu, alLazo: lazo, alUbicar: (lng, lat) => void ubicar(lng, lat), alHover: setHover, alSoltar: soltar, textoSoltar, alArrastre: setArrastrando }),
+    [clicDestino, abrirMenu, lazo, ubicar, soltar, textoSoltar],
   )
 
   const accionesMenu = useMemo<AccionesMenu>(
@@ -309,6 +336,25 @@ function PantallaPlan({ fecha }: { fecha: string }) {
     [sel, cambiar, optimizarOrden, quitarCamion, enfocar],
   )
 
+  const nuevaVueltaSel = useEvento(() => {
+    if (sel == null || !editable) return
+    cambiar((a) => {
+      const r = nuevaVuelta(a, sel)
+      setVueltaActiva((x) => ({ ...x, [sel]: r.vuelta }))
+      return r.asig
+    })
+  })
+
+  const accionesDock = useMemo<AccionesDock>(
+    () => ({
+      alElegir: setSel,
+      alNuevaVuelta: nuevaVueltaSel,
+      alOptimizar: () => void optimizarOrden(),
+      alEditar: () => sel != null && setEditar(sel),
+    }),
+    [nuevaVueltaSel, optimizarOrden, sel],
+  )
+
   const sugerir = useEvento(async (modo: ModoSugerir, soloElegido: boolean) => {
     setSugiriendo(true)
     setSel((s) => (soloElegido ? s : null))
@@ -377,11 +423,20 @@ function PantallaPlan({ fecha }: { fecha: string }) {
       } else if (/^[1-9]$/.test(e.key) && !e.ctrlKey && !e.altKey && !e.metaKey) {
         const j = dia?.jornadas[Number(e.key) - 1]
         if (j) setSel((s) => (s === j.id ? null : j.id))
+      } else if (!e.ctrlKey && !e.altKey && !e.metaKey && editable) {
+        const bajoMouse = hover != null && plan.ubic.has(hover) ? hover : null
+        if (k === 'n' && sel != null) nuevaVueltaSel()
+        else if (k === 'o' && sel != null) void optimizarOrden()
+        else if (k === 'f' && bajoMouse != null) cambiar((a) => alternarFija(a, bajoMouse, 'fija'))
+        else if ((e.key === 'Delete' || e.key === 'Backspace') && bajoMouse != null) {
+          e.preventDefault()
+          cambiar((a) => quitar(a, [bajoMouse]))
+        }
       }
     }
     window.addEventListener('keydown', f)
     return () => window.removeEventListener('keydown', f)
-  }, [plan, propuesta, menu, ubicando, dia])
+  }, [plan, propuesta, menu, ubicando, dia, editable, hover, sel, nuevaVueltaSel, optimizarOrden, cambiar])
 
   // Para medir en desarrollo cuánto tarda la pantalla en reflejar un clic (ver data/pruebas).
   useLayoutEffect(() => {
@@ -421,8 +476,8 @@ function PantallaPlan({ fecha }: { fecha: string }) {
       >
         {dia && (
           <>
-            <CapasPlan plan={plan} pendientesVisibles={pendientesFiltrados} sel={sel} hover={hover} ubicando={ubicando} acciones={accionesMapa} />
-            {!menu && (
+            <CapasPlan plan={plan} pendientesVisibles={pendientesFiltrados} sel={sel} hover={hover} ubicando={ubicando} acciones={accionesMapa} arrastrable={editable} />
+            {!menu && !arrastrando && (
               <TarjetaMapa
                 destino={hoverDestino}
                 ubicacion={hoverUbic}
@@ -430,7 +485,7 @@ function PantallaPlan({ fecha }: { fecha: string }) {
                 planes={plan.planes}
                 remitos={hover != null ? (remitosPorDestino.get(hover) ?? []) : []}
                 pista={pista}
-                margen={{ left: IZQ + MARGEN * 2, right: derecha ? IZQ + MARGEN * 2 : MARGEN, top: 92, bottom: altoTiempo + MARGEN * 2 }}
+                margen={{ left: IZQ + MARGEN * 2, right: derecha ? IZQ + MARGEN * 2 : MARGEN, top: sel != null ? 178 : 140, bottom: altoTiempo + MARGEN * 2 }}
               />
             )}
           </>
@@ -514,11 +569,27 @@ function PantallaPlan({ fecha }: { fecha: string }) {
         />
       )}
 
+      {/* Los camiones sobre el mapa */}
+      {dia && ubicando == null && !propuesta && (
+        <Dock
+          className="absolute z-10"
+          style={{ top: 92, left: IZQ + MARGEN * 2, right: derecha ? IZQ + MARGEN * 2 : MARGEN }}
+          jornadas={dia.jornadas}
+          planes={plan.planes}
+          sel={sel}
+          vueltaActiva={sel != null ? Math.min(vueltaDe(sel), Math.max(0, vueltasSel.length - 1)) + 1 : 1}
+          editable={editable}
+          optimizando={optimizandoOrden}
+          acciones={accionesDock}
+          agregar={plan.editable && puedeEditar ? <AgregarCamion dia={dia} alCambiarDia={plan.aplicarServidor} lado="bottom" disparador={<BotonAgregar />} /> : undefined}
+        />
+      )}
+
       {/* Aviso del modo */}
       <AnimatePresence>
-        {(ubicando != null || (editable && jornadaSel) || propuesta) && (
+        {(ubicando != null || propuesta) && (
           <motion.div
-            key={ubicando != null ? 'ubicar' : propuesta ? 'propuesta' : `conectar-${sel}`}
+            key={ubicando != null ? 'ubicar' : 'propuesta'}
             initial={{ opacity: 0, y: -6 }}
             animate={{ opacity: 1, y: 0 }}
             exit={{ opacity: 0, y: -6 }}
@@ -532,20 +603,10 @@ function PantallaPlan({ fecha }: { fecha: string }) {
                   Tocá el mapa donde queda <b>{plan.destinosPorId.get(ubicando)?.nombre}</b>
                   <Tecla>Esc</Tecla>
                 </>
-              ) : propuesta ? (
+              ) : (
                 <>
                   <span className="size-2 animate-pulse rounded-full bg-celeste" /> Vista previa de la propuesta: nada se guarda hasta que la apliques
                 </>
-              ) : (
-                jornadaSel && (
-                  <>
-                    <MousePointerClick className="size-3.5" style={{ color: jornadaSel.color }} />
-                    Conectando <b style={{ color: jornadaSel.color }}>{jornadaSel.vehiculo.nombre}</b>
-                    <span className="text-tenue">
-                      · vuelta {Math.min(vueltaDe(jornadaSel.id), Math.max(0, vueltasSel.length - 1)) + 1} · clic suma o saca · <Tecla>Shift</Tecla> + arrastrar: lazo · <Tecla>Esc</Tecla> salir
-                    </span>
-                  </>
-                )
               )}
             </div>
           </motion.div>
@@ -580,6 +641,7 @@ function PantallaPlan({ fecha }: { fecha: string }) {
           style={{ left: IZQ + MARGEN * 2, right: MARGEN, bottom: MARGEN }}
           fecha={fecha}
           jornadas={dia.jornadas}
+          referencia={dia.referencia}
           planes={plan.planes}
           destinos={plan.destinosPorId}
           sel={sel}
@@ -706,6 +768,14 @@ function Encabezado({
           <ChevronRight className="size-4" />
         </Boton>
       </div>
+      {dia?.plan.historico && dia.referencia.length > 0 && (
+        <div className="mt-2 flex gap-1.5 rounded-lg bg-celeste/10 px-2.5 py-1.5 text-[11px] text-celeste">
+          <History className="mt-px size-3.5 shrink-0" />
+          <span>
+            Este día ya tiene {dia.referencia.length} {dia.referencia.length === 1 ? 'citación' : 'citaciones'} en Odoo: las ves de referencia en Camiones y en la línea de tiempo. Podés armar el plan igual.
+          </span>
+        </div>
+      )}
       {estado && estado !== 'borrador' && (
         <div className="mt-2 rounded-lg bg-verde/10 px-2.5 py-1.5 text-[11px] text-verde">
           {dia?.plan.confirmadoPor ? `Confirmado por ${dia.plan.confirmadoPor}. ` : ''}Para cambiarlo, volvelo a borrador.

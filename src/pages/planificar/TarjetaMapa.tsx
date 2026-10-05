@@ -7,7 +7,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import type { JornadaPlan } from '@shared/optimizador/tipos'
 import type { DestinoPlan, JornadaDia, PedidoPlan } from '@shared/planes/tipos'
 import { cn } from '@/lib/cn'
-import { duracion, hhmm, numero } from '@/lib/formato'
+import { duracion, fechaCorta, hhmm, numero } from '@/lib/formato'
 import { useMapa } from '@/mapa/Mapa'
 import type { Ubicacion } from './modelo'
 
@@ -95,6 +95,13 @@ export function TarjetaMapa({
           {remitos.slice(0, 4).map((r) => (
             <div key={r.id} className="truncate">
               <b className="font-medium text-suave">{r.nombre}</b> · {r.clienteNombre} · {numero(r.bultos)} b.
+              {r.noEntregado && (
+                <span className="text-rojo">
+                  {' '}
+                  · no se entregó{r.noEntregado.fecha ? ` el ${fechaCorta(r.noEntregado.fecha)}` : ''}
+                  {r.noEntregado.motivo ? ` (${r.noEntregado.motivo.replace(/_/g, ' ')})` : ''}
+                </span>
+              )}
             </div>
           ))}
           {remitos.length > 4 && <div>y {remitos.length - 4} más…</div>}
