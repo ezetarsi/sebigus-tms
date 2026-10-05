@@ -1,5 +1,569 @@
-import { EnConstruccion } from '@/ui/EnConstruccion'
+/**
+ * App del chofer (/chofer, y empaquetada en la app Android "Rutas Sebigus").
+ *
+ * Entra con el código de 6 dígitos de su jornada. Ve la ruta del día (mapa + la parada que toca),
+ * navega con Google Maps o Waze, marca Llegué / Entregué (con foto del remito) / No pude, carga
+ * gastos y al final toca Terminé: la jornada termina en la última entrega. Funciona sin señal: todo
+ * va a una cola guardada en el teléfono que se manda sola cuando vuelve la conexión, y la ruta queda
+ * guardada para abrir sin internet.
+ */
+import { CheckCircle2, Clock, CloudOff, Flag, Loader2, Menu, Package, Play, RefreshCw, Route, Truck, WifiOff } from 'lucide-react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
+import { AnimatePresence, motion } from 'motion/react'
+import { cn } from '@/lib/cn'
+import { pesos } from '@/lib/formato'
+import { duracion, hhmm } from '@shared/tiempo'
+import { estaCerrada, type MiJornada, type OpChofer, type ParadaChofer } from '@shared/chofer'
+import { colaVaciar, guardar, leer } from './almacen'
+import { cola, useCola } from './cola'
+import { esSinConexion, esSinSesion, guardarSesion, leerSesion, nuevoId, pedir, type Sesion } from './conexion'
+import { aplicarOp, fusionar, numeroDe, paradaActual, progreso, todasLasParadas, vuelveACargar } from './estado'
+import { HojaEntrega, HojaGastos, HojaNoPude } from './Formularios'
+import { useGps } from './gps'
+import { ChipEnvio, HojaMenu, HojaParadas, HojaPendientes } from './Listas'
+import { MapaRuta } from './MapaRuta'
+import { esNativo, Rastreo } from './nativo'
+import { PantallaCodigo } from './PantallaCodigo'
+import { fmtBultos, horaDe, TarjetaDeposito, TarjetaParada } from './TarjetaParada'
+import { BotonGrande, Hoja, vibrar } from './ui'
+
+// ───────────────────────────── Tema (día / noche) ─────────────────────────────
+
+const CLAVE_TEMA = 'tms:chofer:tema'
+
+function useTemaChofer(): [boolean, () => void] {
+  const [oscuro, setOscuro] = useState(() => {
+    try {
+      return localStorage.getItem(CLAVE_TEMA) === 'dark'
+    } catch {
+      return false
+    }
+  })
+  useEffect(() => {
+    // De día, claro y con mucho contraste (se lee al sol). No toca el tema guardado de la web de logística.
+    const t = oscuro ? 'dark' : 'light'
+    document.documentElement.dataset.theme = t
+    document.querySelector('meta[name="theme-color"]')?.setAttribute('content', oscuro ? '#14161d' : '#f6f2ec')
+    window.dispatchEvent(new CustomEvent('tms:tema', { detail: t }))
+  }, [oscuro])
+  const alternar = useCallback(() => {
+    setOscuro((o) => {
+      try {
+        localStorage.setItem(CLAVE_TEMA, o ? 'light' : 'dark')
+      } catch {
+        /* sin almacenamiento */
+      }
+      return !o
+    })
+  }, [])
+  return [oscuro, alternar]
+}
+
+// ───────────────────────────── Raíz: código o jornada ─────────────────────────────
 
 export function Chofer() {
-  return <EnConstruccion titulo="App del chofer" />
+  const [oscuro, alternarTema] = useTemaChofer()
+  const [codigoUrl] = useState(() => new URLSearchParams(window.location.search).get('codigo'))
+  const [sesion, setSesion] = useState<Sesion | null>(() => {
+    const s = leerSesion()
+    return s && (!codigoUrl || codigoUrl === s.codigo) ? s : null
+  })
+  const [aviso, setAviso] = useState<string | null>(null)
+
+  const entrar = (s: Sesion) => {
+    guardarSesion(s)
+    setSesion(s)
+    setAviso(null)
+    if (codigoUrl) window.history.replaceState(null, '', window.location.pathname)
+  }
+
+  if (!sesion) return <PantallaCodigo inicial={codigoUrl} aviso={aviso} alEntrar={entrar} />
+  return (
+    <PantallaJornada
+      key={`${sesion.jornadaId}:${sesion.token}`}
+      sesion={sesion}
+      oscuro={oscuro}
+      alternarTema={alternarTema}
+      alVencer={() => {
+        setAviso('Tu código venció o cambió. Volvé a ingresarlo: lo que hiciste quedó guardado en el teléfono.')
+        setSesion(null)
+      }}
+      alSalir={async () => {
+        guardarSesion(null)
+        await colaVaciar()
+        if (esNativo()) await Rastreo.detener().catch(() => {})
+        setSesion(null)
+      }}
+    />
+  )
+}
+
+// ───────────────────────────── La jornada ─────────────────────────────
+
+type Hojas = 'entrega' | 'nopude' | 'gastos' | 'paradas' | 'pendientes' | 'menu' | 'terminar' | 'parada' | null
+
+function PantallaJornada({ sesion, oscuro, alternarTema, alVencer, alSalir }: { sesion: Sesion; oscuro: boolean; alternarTema: () => void; alVencer: () => void; alSalir: () => void }) {
+  const c = useCola()
+  const [base, setBase] = useState<MiJornada | null>(null)
+  const [cargando, setCargando] = useState(true)
+  const [errorCarga, setErrorCarga] = useState<string | null>(null)
+  const [hoja, setHoja] = useState<Hojas>(null)
+  const [elegida, setElegida] = useState<number | null>(null)
+  const [ahora, setAhora] = useState(Date.now())
+  const clave = `jornada:${sesion.jornadaId}`
+
+  // La cola: con este token y esta jornada. Lo que el servidor confirma se suma a la copia local.
+  useEffect(() => {
+    void cola.iniciar().then(() => cola.configurar(sesion.token, sesion.jornadaId))
+    cola.alConfirmar = (op: OpChofer) =>
+      setBase((b) => {
+        if (!b) return b
+        const nueva = aplicarOp(b, op)
+        void guardar(clave, nueva)
+        return nueva
+      })
+    return () => {
+      cola.alConfirmar = null
+    }
+  }, [sesion, clave])
+
+  const recargar = useCallback(async () => {
+    try {
+      const j = await pedir<MiJornada>('/api/chofer/jornada', { token: sesion.token })
+      setBase(j)
+      setErrorCarga(null)
+      void guardar(clave, j)
+    } catch (e) {
+      if (esSinSesion(e)) alVencer()
+      else setErrorCarga(esSinConexion(e) ? 'sin-senal' : (e as Error).message)
+    } finally {
+      setCargando(false)
+    }
+  }, [sesion.token, clave, alVencer])
+
+  // Primero lo guardado en el teléfono (abre sin señal), después lo del servidor.
+  useEffect(() => {
+    void leer<MiJornada>(clave).then((j) => {
+      if (j) {
+        setBase((b) => b ?? j)
+        setCargando(false)
+      }
+    })
+    void recargar()
+    const t = setInterval(() => document.visibilityState === 'visible' && void recargar(), 60_000)
+    const reloj = setInterval(() => setAhora(Date.now()), 30_000)
+    const online = () => void recargar()
+    window.addEventListener('online', online)
+    return () => {
+      clearInterval(t)
+      clearInterval(reloj)
+      window.removeEventListener('online', online)
+    }
+  }, [clave, recargar])
+
+  // Cuando la cola se vacía, traer la versión del servidor (con lo que haya cambiado logística).
+  const n = c.items.length
+  useEffect(() => {
+    if (n === 0 && base) void recargar()
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [n === 0])
+
+  useEffect(() => {
+    if (c.sinSesion) alVencer()
+  }, [c.sinSesion, alVencer])
+
+  const pendientes = useMemo(() => c.items.filter((i) => i.jornadaId === sesion.jornadaId).map((i) => i.op), [c.items, sesion.jornadaId])
+  const j = useMemo(() => (base ? fusionar(base, pendientes) : null), [base, pendientes])
+  const gps = useGps(j?.estado === 'en_curso', sesion)
+
+  // Confirmación corta sobre el mapa (no tapa ningún botón ni se puede tocar sin querer).
+  const [aviso, setAviso] = useState<{ texto: string; detalle?: string; n: number } | null>(null)
+  useEffect(() => {
+    if (!aviso) return
+    const t = setTimeout(() => setAviso(null), 2600)
+    return () => clearTimeout(t)
+  }, [aviso])
+
+  const hacer = useCallback(
+    async (op: OpChofer, foto: Blob | null = null) => {
+      vibrar(35)
+      await cola.agregar(op, foto)
+      const sinSenal = !navigator.onLine || cola.actual.sinConexion
+      const textos: Partial<Record<OpChofer['tipo'], string>> = {
+        entregada: '¡Entrega registrada!',
+        no_entregada: 'Quedó registrado que no se entregó',
+        gasto: 'Gasto guardado',
+        llegue: 'Llegada marcada',
+        iniciar: '¡Buen viaje!',
+      }
+      const t = textos[op.tipo]
+      if (t) setAviso({ texto: t, detalle: sinSenal ? 'Sin señal: se manda solo cuando vuelva.' : undefined, n: Date.now() })
+    },
+    [],
+  )
+
+  if (!j) {
+    return (
+      <div className="flex min-h-[100dvh] flex-col items-center justify-center gap-4 bg-fondo p-6 text-center text-texto">
+        {cargando ? (
+          <>
+            <Loader2 className="size-10 animate-spin text-magenta" />
+            <div className="font-display text-xl font-bold">Bajando tu ruta…</div>
+          </>
+        ) : (
+          <>
+            {errorCarga === 'sin-senal' ? <WifiOff className="size-12 text-naranja" /> : <CloudOff className="size-12 text-rojo" />}
+            <div className="font-display text-2xl font-bold">{errorCarga === 'sin-senal' ? 'No hay señal' : 'No pude bajar tu ruta'}</div>
+            <div className="max-w-xs text-lg text-suave">
+              {errorCarga === 'sin-senal' ? 'La primera vez hace falta internet para bajar la ruta. Después anda sin señal.' : errorCarga}
+            </div>
+            <BotonGrande chico className="max-w-xs" icono={<RefreshCw className="size-5" />} onClick={() => void recargar()}>
+              Probar de nuevo
+            </BotonGrande>
+            <button className="text-base text-suave underline" onClick={alSalir}>
+              Entrar con otro código
+            </button>
+          </>
+        )}
+      </div>
+    )
+  }
+
+  if (j.estado === 'terminada') return <PantallaFin j={j} c={c} alSalir={alSalir} />
+
+  const pr = progreso(j)
+  const actual = paradaActual(j)
+  const elegidaP = elegida != null ? todasLasParadas(j).find((p) => p.id === elegida) ?? null : null
+  // La parada sobre la que actúan los formularios: la elegida en la lista o la actual.
+  const objetivo: ParadaChofer | null = hoja === 'entrega' || hoja === 'nopude' ? (elegidaP ?? actual) : actual
+  const todoCerrado = pr.total > 0 && pr.cerradas === pr.total
+  const abrir = (h: Hojas, paradaId: number | null = null) => {
+    setElegida(paradaId)
+    setHoja(h)
+  }
+  const cerrar = () => {
+    setHoja(null)
+    setElegida(null)
+  }
+
+  return (
+    <div className="flex h-[100dvh] flex-col overflow-hidden bg-fondo text-texto">
+      {/* Cabecera */}
+      <header className="z-10 border-b border-borde bg-superficie px-4 pt-[max(0.6rem,env(safe-area-inset-top))] pb-2.5">
+        <div className="flex items-center gap-2.5">
+          <div className="flex size-10 shrink-0 items-center justify-center rounded-xl text-white" style={{ background: j.color }}>
+            <Truck className="size-5" />
+          </div>
+          <div className="min-w-0 flex-1">
+            <div className="truncate font-display text-lg leading-tight font-bold">{j.vehiculo.nombre}</div>
+            <div className="truncate text-sm text-suave">
+              {j.vehiculo.patente ?? ''}
+              {j.vehiculo.patente && j.transportista ? ' · ' : ''}
+              {j.transportista ?? ''}
+            </div>
+          </div>
+          <ChipEnvio c={c} alTocar={() => setHoja('pendientes')} />
+          <button onClick={() => setHoja('menu')} className="flex size-11 items-center justify-center rounded-full bg-superficie-2 active:scale-95" aria-label="Menú">
+            <Menu className="size-6" />
+          </button>
+        </div>
+        <div className="mt-2.5 flex items-center gap-3">
+          <div className="h-3 flex-1 overflow-hidden rounded-full bg-superficie-2" role="progressbar" aria-valuemin={0} aria-valuemax={pr.total} aria-valuenow={pr.cerradas}>
+            <div className="flex h-full">
+              <div className="h-full bg-verde transition-all duration-500" style={{ width: `${(pr.entregadas / Math.max(1, pr.total)) * 100}%` }} />
+              <div className="h-full bg-rojo transition-all duration-500" style={{ width: `${(pr.noEntregadas / Math.max(1, pr.total)) * 100}%` }} />
+            </div>
+          </div>
+          <div className="numeros shrink-0 text-base font-bold">
+            {pr.cerradas}/{pr.total}
+          </div>
+        </div>
+        {gps.error && j.estado === 'en_curso' && <div className="mt-2 rounded-lg bg-naranja/15 px-3 py-1.5 text-sm font-semibold text-naranja">{gps.error}</div>}
+      </header>
+
+      {/* Mapa */}
+      <div className="relative min-h-[20dvh] flex-1">
+        <MapaRuta j={j} actualId={actual?.id ?? null} yo={gps.posicion} />
+        <AnimatePresence>
+          {aviso && (
+            <motion.div
+              key={aviso.n}
+              role="status"
+              initial={{ opacity: 0, y: -12 }}
+              animate={{ opacity: 1, y: 0 }}
+              exit={{ opacity: 0, y: -12 }}
+              className="pointer-events-none absolute top-3 right-[4.5rem] left-3 z-20 flex items-start gap-2.5 rounded-2xl bg-texto px-4 py-3 text-fondo shadow-flota"
+            >
+              <CheckCircle2 className="mt-0.5 size-6 shrink-0 text-verde" />
+              <div>
+                <div className="text-lg leading-tight font-bold">{aviso.texto}</div>
+                {aviso.detalle && <div className="mt-0.5 text-sm opacity-80">{aviso.detalle}</div>}
+              </div>
+            </motion.div>
+          )}
+        </AnimatePresence>
+      </div>
+
+      {/* La tarjeta de lo que toca */}
+      <section className="relative z-10 -mt-5 max-h-[66dvh] overflow-y-auto overscroll-contain rounded-t-[1.75rem] border-t border-borde bg-fondo px-5 pt-5 pb-[max(1.1rem,env(safe-area-inset-bottom))] shadow-[0_-18px_40px_-20px_rgb(0_0_0/0.35)]">
+        {j.estado === 'confirmada' && !pendientes.some((o) => o.tipo === 'iniciar') ? (
+          <TarjetaInicio j={j} alIniciar={() => void hacer({ tipo: 'iniciar', id: nuevoId(), ts: Date.now(), lat: gps.posicion?.lat, lng: gps.posicion?.lng })} alVerRuta={() => setHoja('paradas')} />
+        ) : todoCerrado ? (
+          <TarjetaFinal j={j} alTerminar={() => setHoja('terminar')} />
+        ) : actual ? (
+          <>
+            {vuelveACargar(j, actual) && <TarjetaDeposito j={j} vuelta={actual.vuelta} />}
+            <TarjetaParada
+              key={actual.id}
+              j={j}
+              p={actual}
+              numero={numeroDe(j, actual.id)}
+              total={pr.total}
+              ahora={ahora}
+              alLlegar={() => void hacer({ tipo: 'llegue', id: nuevoId(), ts: Date.now(), paradaId: actual.id, lat: gps.posicion?.lat, lng: gps.posicion?.lng, precision: gps.posicion?.precision })}
+              alEntregar={() => abrir('entrega')}
+              alNoPude={() => abrir('nopude')}
+            />
+            <button onClick={() => setHoja('paradas')} className="mt-3 flex w-full items-center justify-center gap-2 py-2 text-base font-semibold text-suave">
+              <Route className="size-5" /> Ver toda la ruta ({pr.total - pr.cerradas} por hacer)
+            </button>
+          </>
+        ) : null}
+      </section>
+
+      <HojaEntrega p={objetivo} abierta={hoja === 'entrega'} alCerrar={cerrar} hacer={hacer} />
+      <HojaNoPude p={objetivo} abierta={hoja === 'nopude'} alCerrar={cerrar} hacer={hacer} />
+      <HojaGastos gastos={j.gastos} abierta={hoja === 'gastos'} alCerrar={cerrar} hacer={hacer} />
+      <HojaParadas j={j} abierta={hoja === 'paradas'} alCerrar={cerrar} alElegir={(p) => abrir('parada', p.id)} />
+      <HojaPendientes c={c} j={j} abierta={hoja === 'pendientes'} alCerrar={cerrar} />
+      <HojaMenu
+        abierta={hoja === 'menu'}
+        alCerrar={cerrar}
+        oscuro={oscuro}
+        alTema={alternarTema}
+        alParadas={() => setHoja('paradas')}
+        alGastos={() => setHoja('gastos')}
+        alTerminar={() => setHoja('terminar')}
+        alSalir={() => {
+          if (c.items.length && !window.confirm(`Hay ${c.items.length} cosas sin enviar. Si salís se pierden. ¿Salir igual?`)) return
+          alSalir()
+        }}
+        puedeTerminar={j.estado === 'en_curso' && !todoCerrado}
+      />
+      <HojaDetalleParada j={j} p={elegidaP} abierta={hoja === 'parada'} alCerrar={cerrar} hacer={hacer} alEntregar={() => abrir('entrega', elegidaP?.id ?? null)} alNoPude={() => abrir('nopude', elegidaP?.id ?? null)} ahora={ahora} />
+      <HojaTerminar j={j} abierta={hoja === 'terminar'} alCerrar={cerrar} alConfirmar={() => void hacer({ tipo: 'terminar', id: nuevoId(), ts: Date.now(), lat: gps.posicion?.lat, lng: gps.posicion?.lng }).then(cerrar)} />
+    </div>
+  )
+}
+
+// ───────────────────────────── Tarjetas y hojas de la jornada ─────────────────────────────
+
+function TarjetaInicio({ j, alIniciar, alVerRuta }: { j: MiJornada; alIniciar: () => void; alVerRuta: () => void }) {
+  const pr = progreso(j)
+  const fecha = new Intl.DateTimeFormat('es-AR', { weekday: 'long', day: 'numeric', month: 'long', timeZone: 'UTC' }).format(new Date(j.fecha + 'T12:00:00Z'))
+  return (
+    <div className="space-y-4">
+      <div>
+        <div className="text-base font-semibold text-suave first-letter:uppercase">{fecha}</div>
+        <h2 className="font-display text-[1.75rem] leading-tight font-bold">Tu ruta de hoy</h2>
+      </div>
+      <div className="grid grid-cols-3 gap-2">
+        <Cifra icono={<Flag className="size-5" />} valor={String(pr.total)} texto="paradas" />
+        <Cifra icono={<Package className="size-5" />} valor={String(Math.round(pr.bultos))} texto="bultos" />
+        <Cifra icono={<Clock className="size-5" />} valor={hhmm(j.inicioMin)} texto="citación" />
+      </div>
+      {j.vueltas.length > 1 && <div className="rounded-xl bg-celeste/10 px-3 py-2 text-base font-semibold">Son {j.vueltas.length} vueltas: entre una y otra volvés al depósito a cargar.</div>}
+      {j.finModo === 'ultima_entrega' && (
+        <div className="rounded-xl bg-verde/12 px-3 py-2 text-base font-semibold text-texto">
+          Tu jornada termina en la <b>última entrega</b>{j.planFin != null ? ` (cerca de las ${hhmm(j.planFin)})` : ''}: no hace falta volver al depósito.
+        </div>
+      )}
+      <BotonGrande icono={<Play className="size-7 fill-current" />} onClick={alIniciar}>
+        Iniciar jornada
+      </BotonGrande>
+      <button onClick={alVerRuta} className="flex w-full items-center justify-center gap-2 py-1 text-base font-semibold text-suave">
+        <Route className="size-5" /> Ver las paradas
+      </button>
+    </div>
+  )
+}
+
+function Cifra({ icono, valor, texto }: { icono: React.ReactNode; valor: string; texto: string }) {
+  return (
+    <div className="rounded-2xl border-2 border-borde bg-superficie px-3 py-2.5">
+      <div className="text-suave">{icono}</div>
+      <div className="numeros mt-1 font-display text-2xl leading-none font-bold">{valor}</div>
+      <div className="text-sm text-suave">{texto}</div>
+    </div>
+  )
+}
+
+function TarjetaFinal({ j, alTerminar }: { j: MiJornada; alTerminar: () => void }) {
+  const pr = progreso(j)
+  return (
+    <div className="space-y-4 text-center">
+      <CheckCircle2 className="mx-auto size-14 text-verde" />
+      <div>
+        <h2 className="font-display text-[1.75rem] leading-tight font-bold">¡Terminaste el reparto!</h2>
+        <p className="mt-1 text-lg text-suave">
+          {pr.entregadas} entregadas{pr.noEntregadas ? ` · ${pr.noEntregadas} sin entregar` : ''}. Tocá <b>Terminé</b> para cerrar la jornada.
+        </p>
+      </div>
+      <BotonGrande variante="exito" icono={<Flag className="size-7" />} onClick={alTerminar}>
+        Terminé
+      </BotonGrande>
+    </div>
+  )
+}
+
+function HojaTerminar({ j, abierta, alCerrar, alConfirmar }: { j: MiJornada; abierta: boolean; alCerrar: () => void; alConfirmar: () => void }) {
+  const faltan = todasLasParadas(j).filter((p) => !estaCerrada(p.estado))
+  return (
+    <Hoja
+      abierta={abierta}
+      alCerrar={alCerrar}
+      titulo={faltan.length ? '¿Terminar la jornada?' : '¿Cerramos la jornada?'}
+      pie={
+        <div className="grid gap-2">
+          <BotonGrande variante={faltan.length ? 'peligro' : 'exito'} icono={<Flag className="size-6" />} onClick={alConfirmar}>
+            {faltan.length ? 'Terminar igual' : 'Sí, terminé'}
+          </BotonGrande>
+          <BotonGrande chico variante="secundario" onClick={alCerrar}>
+            Volver
+          </BotonGrande>
+        </div>
+      }
+    >
+      {faltan.length ? (
+        <div className="space-y-3 text-lg">
+          <p>
+            Te {faltan.length === 1 ? 'queda 1 parada' : `quedan ${faltan.length} paradas`} sin visitar. Van a quedar como <b>no entregadas</b> y logística las vuelve a programar.
+          </p>
+          <ul className="list-disc pl-6 text-base text-suave">
+            {faltan.map((p) => (
+              <li key={p.id}>{p.destino.nombre}</li>
+            ))}
+          </ul>
+        </div>
+      ) : (
+        <p className="text-lg">Se cierra tu jornada con la hora de ahora. Después de esto no hace falta tocar nada más.</p>
+      )}
+    </Hoja>
+  )
+}
+
+function HojaDetalleParada({
+  j,
+  p,
+  abierta,
+  alCerrar,
+  hacer,
+  alEntregar,
+  alNoPude,
+  ahora,
+}: {
+  j: MiJornada
+  p: ParadaChofer | null
+  abierta: boolean
+  alCerrar: () => void
+  hacer: (op: OpChofer) => Promise<void>
+  alEntregar: () => void
+  alNoPude: () => void
+  ahora: number
+}) {
+  if (!p) return null
+  const cerrada = estaCerrada(p.estado)
+  return (
+    <Hoja abierta={abierta} alCerrar={alCerrar} titulo={`Parada ${numeroDe(j, p.id)}`} subtitulo={cerrada ? 'Ya está cerrada: podés corregirla si te equivocaste.' : undefined}>
+      {cerrada ? (
+        <div className="space-y-4">
+          <div>
+            <h3 className="font-display text-2xl font-bold">{p.destino.nombre}</h3>
+            <div className="text-lg text-suave">{p.destino.direccion}</div>
+          </div>
+          <div className="rounded-2xl border-2 border-borde bg-superficie p-4 text-lg">
+            {p.estado === 'no_entregada' ? 'No se entregó' : p.estado === 'parcial' ? 'Entrega parcial' : 'Entregada'}
+            {p.salidaReal && ` a las ${horaDe(p.salidaReal)}`}
+            {p.receptor && <div className="text-base text-suave">Recibió: {p.receptor}</div>}
+            {p.bultosEntregados != null && p.estado !== 'no_entregada' && <div className="text-base text-suave">{fmtBultos(p.bultosEntregados)} de {fmtBultos(p.bultos)}</div>}
+          </div>
+          <div className="grid grid-cols-2 gap-2">
+            <BotonGrande chico variante="secundario" onClick={alEntregar}>
+              Fue entregada
+            </BotonGrande>
+            <BotonGrande chico variante="secundario" onClick={alNoPude}>
+              No se entregó
+            </BotonGrande>
+          </div>
+        </div>
+      ) : (
+        <TarjetaParada
+          j={j}
+          p={p}
+          numero={numeroDe(j, p.id)}
+          total={todasLasParadas(j).length}
+          ahora={ahora}
+          alLlegar={() => void hacer({ tipo: 'llegue', id: nuevoId(), ts: Date.now(), paradaId: p.id }).then(alCerrar)}
+          alEntregar={alEntregar}
+          alNoPude={alNoPude}
+        />
+      )}
+    </Hoja>
+  )
+}
+
+// ───────────────────────────── Fin ─────────────────────────────
+
+function PantallaFin({ j, c, alSalir }: { j: MiJornada; c: ReturnType<typeof useCola>; alSalir: () => void }) {
+  const pr = progreso(j)
+  const gastos = j.gastos.reduce((s, g) => s + g.importe, 0)
+  const sinEnviar = c.items.length
+  const ultimaEntrega = j.finModo === 'ultima_entrega'
+  const pago = j.real?.pagoMin
+  return (
+    <div className="flex min-h-[100dvh] flex-col bg-fondo px-5 pt-[max(2rem,env(safe-area-inset-top))] pb-[max(1.25rem,env(safe-area-inset-bottom))] text-texto">
+      <div className="flex flex-1 flex-col items-center justify-center text-center">
+        <div className="flex size-24 items-center justify-center rounded-full bg-verde/15">
+          <CheckCircle2 className="size-16 text-verde" />
+        </div>
+        <h1 className="mt-5 font-display text-[2rem] leading-tight font-bold">Listo, tu jornada termina acá.</h1>
+        {ultimaEntrega ? (
+          <p className="mt-2 text-xl font-semibold text-verde">No hace falta volver al depósito.</p>
+        ) : (
+          <p className="mt-2 text-xl text-suave">Jornada cerrada en el depósito. ¡Gracias!</p>
+        )}
+        <div className="mt-7 grid w-full max-w-sm grid-cols-2 gap-2 text-left">
+          <Cifra icono={<CheckCircle2 className="size-5 text-verde" />} valor={String(pr.entregadas)} texto={`entregadas de ${pr.total}`} />
+          <Cifra icono={<Package className="size-5" />} valor={String(Math.round(pr.bultosEntregados))} texto="bultos entregados" />
+          <Cifra icono={<Clock className="size-5" />} valor={j.finReal ? horaDe(j.finReal) : '—'} texto={pago != null ? `fin · ${duracion(pago)} pagas` : 'hora de fin'} />
+          <Cifra icono={<Flag className="size-5" />} valor={gastos ? pesos(gastos) : '—'} texto="gastos" />
+        </div>
+        {pr.noEntregadas > 0 && <p className="mt-4 text-base text-suave">{pr.noEntregadas === 1 ? '1 parada quedó' : `${pr.noEntregadas} paradas quedaron`} sin entregar: logística las vuelve a programar.</p>}
+      </div>
+
+      {sinEnviar > 0 ? (
+        <div className={cn('mb-3 rounded-2xl border-2 p-4', c.sinConexion ? 'border-naranja/50 bg-naranja/10' : 'border-celeste/40 bg-celeste/10')}>
+          <div className="flex items-center gap-2 font-display text-lg font-bold">
+            {c.sinConexion ? <CloudOff className="size-6 text-naranja" /> : <Loader2 className="size-6 animate-spin text-celeste" />}
+            {c.sinConexion ? `Faltan enviar ${sinEnviar} cosas` : `Enviando ${sinEnviar}…`}
+          </div>
+          <p className="mt-1 text-base text-suave">Dejá la app abierta hasta que haya señal: se manda sola.</p>
+        </div>
+      ) : (
+        <div className="mb-3 flex items-center justify-center gap-2 text-base font-semibold text-verde">
+          <CheckCircle2 className="size-5" /> Todo enviado a logística
+        </div>
+      )}
+      <BotonGrande
+        chico
+        variante="secundario"
+        onClick={() => {
+          if (sinEnviar && !window.confirm(`Todavía hay ${sinEnviar} cosas sin enviar. Si salís se pierden. ¿Salir igual?`)) return
+          alSalir()
+        }}
+      >
+        Salir
+      </BotonGrande>
+    </div>
+  )
 }

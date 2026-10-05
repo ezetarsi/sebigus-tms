@@ -123,7 +123,8 @@ export function useCapa(capa: LayerSpecification, antesDe?: string) {
   }, [mapa, version, clave])
   useEffect(
     () => () => {
-      if (mapa?.getLayer(capa.id)) mapa.removeLayer(capa.id)
+      // Si se desmonta el mapa entero, React limpia primero el padre (m.remove()) y el mapa ya no tiene estilo.
+      if (mapa?.style && mapa.getLayer(capa.id)) mapa.removeLayer(capa.id)
     },
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [mapa, capa.id],
