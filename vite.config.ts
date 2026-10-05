@@ -9,6 +9,9 @@ const API_PORT = Number(process.env.API_PORT ?? 8799)
 const WEB_PORT = Number(process.env.WEB_PORT ?? 5190)
 
 export default defineConfig({
+  // Caché de dependencias por copia de trabajo: los worktrees comparten node_modules (junction) y
+  // con la caché ahí adentro un Vite le invalida las dependencias al otro ("Outdated Optimize Dep").
+  cacheDir: 'data/.vite',
   plugins: [react(), tailwindcss()],
   resolve: {
     alias: {
