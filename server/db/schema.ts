@@ -153,6 +153,10 @@ export const destinos = pgTable(
     geoPrecision: text('geo_precision'),
     /** El geocodificador dudó: que lo mire una persona. */
     geoRevisar: boolean('geo_revisar').notNull().default(false),
+    /** Cómo la entendió el geocodificador ("AV INT RABANAL 2886, Comuna 8, …"). */
+    geoNormalizada: text('geo_normalizada'),
+    /** Por qué hay que revisarla ("la dirección no dice la localidad", "queda fuera del AMBA"…). */
+    geoMotivo: text('geo_motivo'),
     zona: text('zona'),
     /** Es el depósito de un expreso (carga para el interior). */
     esExpreso: boolean('es_expreso').notNull().default(false),
@@ -215,6 +219,10 @@ export const pedidos = pgTable(
     paradaId: integer('parada_id').references(() => paradas.id, { onDelete: 'set null' }),
     /** Hoja de ruta de Odoo en la que ya está (planificado afuera del TMS). */
     odooHojaRutaId: integer('odoo_hoja_ruta_id'),
+    /** El WMS avisó que está preparado y listo para despachar (POST /api/integraciones/wms/listos). */
+    listoDespacho: ts('listo_despacho'),
+    /** Bultos que preparó el WMS (pueden diferir de los del remito). */
+    bultosPreparados: doublePrecision('bultos_preparados'),
     creado: creado(),
     actualizado: ts('actualizado').notNull().defaultNow(),
   },
