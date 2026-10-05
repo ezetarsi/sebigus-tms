@@ -10,7 +10,7 @@
  *  - finModo 'deposito': al volver al depósito.
  * Las vueltas intermedias siempre vuelven al depósito a cargar.
  */
-import type { AsignacionManual, FranjaTrafico, JornadaOpt, JornadaPlan, Matriz, ParadaOpt, ParadaPlan, ProblemaRuteo, RedondeoExtra, SolucionRuteo, VueltaPlan } from './tipos'
+import type { AsignacionManual, FranjaTrafico, JornadaOpt, JornadaPlan, Matriz, ParadaOpt, ParadaPlan, ProblemaRuteo, RedondeoExtra, SolucionRuteo, Ventana, VueltaPlan } from './tipos'
 
 export function factorTrafico(trafico: FranjaTrafico[], minuto: number): number {
   const m = ((minuto % 1440) + 1440) % 1440
@@ -176,9 +176,31 @@ export function evaluarAsignacion(problema: ProblemaRuteo, asignaciones: Asignac
   }
 }
 
-/** Función objetivo: costo + penalidades (sin asignar, extra por encima del máximo, sobrecarga) + desempates. */
+/** Minutos tarde respecto de la última ventana que todavía servía (0 si no tiene ventanas o llega a tiempo). */
+export function minutosTarde(llegada: number, ventanas: Ventana[]): number {
+  if (!ventanas.length) return 0
+  let hasta = -Infinity
+  for (const v of ventanas) {
+    if (llegada <= v.hasta) return 0
+    if (v.hasta > hasta) hasta = v.hasta
+  }
+  return llegada - hasta
+}
+
+/** Penalidad por llegar tarde: como el exceso de horas, 1 % de la penalidad por minuto (mínimo un minuto). */
+export function penalidadTarde(penalidad: number, tardeMin: number): number {
+  return penalidad * 0.01 * Math.max(1, tardeMin)
+}
+
+/**
+ * Función objetivo: costo + penalidades + desempates. Penalidades: sin asignar (× prioridad), extra
+ * por encima del máximo (1 % por minuto), sobrecarga, vueltas de más, llegar fuera de la ventana
+ * (1 % por minuto tarde) y mandar un vehículo que no tiene la habilidad que pide la parada.
+ */
 export function costoObjetivo(problema: ProblemaRuteo, planes: JornadaPlan[], sinAsignar: ParadaOpt[]): number {
   const o = problema.objetivo
+  const P = o.penalidadSinAsignar
+  const porId = new Map(problema.paradas.map((p) => [p.id, p]))
   let total = 0
   const horas: number[] = []
   for (const p of planes) {
@@ -186,13 +208,21 @@ export function costoObjetivo(problema: ProblemaRuteo, planes: JornadaPlan[], si
     const j = problema.jornadas.find((x) => x.id === p.jornadaId)
     if (j) {
       const exceso = Math.max(0, p.extraMin - j.extraMaxMin)
-      total += exceso * o.penalidadSinAsignar * 0.01
-      if (p.vueltas.some((v) => v.sobrecarga)) total += o.penalidadSinAsignar
-      if (p.vueltas.length > j.vueltasMax) total += o.penalidadSinAsignar
+      total += exceso * P * 0.01
+      if (p.vueltas.some((v) => v.sobrecarga)) total += P
+      if (p.vueltas.length > j.vueltasMax) total += P
+      for (const v of p.vueltas) {
+        for (const pp of v.paradas) {
+          const parada = porId.get(pp.id)
+          if (!parada) continue
+          if (pp.fueraDeVentana) total += penalidadTarde(P, minutosTarde(pp.llegada, parada.ventanas))
+          if (parada.requiere.some((h) => !j.habilidades.includes(h))) total += P
+        }
+      }
     }
     if (p.paradas) horas.push(p.pagoMin)
   }
-  for (const s of sinAsignar) total += o.penalidadSinAsignar * s.prioridad
+  for (const s of sinAsignar) total += P * s.prioridad
   if (o.pesoBalance > 0 && horas.length > 1) {
     const media = horas.reduce((a, b) => a + b, 0) / horas.length
     total += o.pesoBalance * Math.sqrt(horas.reduce((a, h) => a + (h - media) ** 2, 0) / horas.length)
