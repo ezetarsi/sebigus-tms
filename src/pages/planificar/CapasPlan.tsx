@@ -11,10 +11,10 @@
 import type { Feature, FeatureCollection, LineString, Point } from 'geojson'
 import type { MapGeoJSONFeature, MapMouseEvent } from 'maplibre-gl'
 import { useEffect, useMemo, useRef, useState } from 'react'
-import { claveVuelta, vuelveAlDeposito } from '@shared/planes/armar'
+import { vuelveAlDeposito } from '@shared/planes/armar'
 import type { DestinoPlan } from '@shared/planes/tipos'
 import { useCapa, useFuente, useMapa } from '@/mapa/Mapa'
-import { adentro } from './modelo'
+import { adentro, claveDibujo } from './modelo'
 import type { Plan } from './usePlan'
 
 const VACIA: FeatureCollection = { type: 'FeatureCollection', features: [] }
@@ -131,7 +131,7 @@ export function CapasPlan({
       vs.forEach((v, i) => {
         const ids = v.map((it) => it.destinoId)
         const vuelve = vuelveAlDeposito(j, i, vs.length)
-        const real = geoms.get(claveVuelta(ids, vuelve))
+        const real = geoms.get(claveDibujo(dia, destinosPorId, ids, vuelve))
         const puntos = ids.map((id) => destinosPorId.get(id)).filter((d): d is DestinoPlan => !!d && d.lat != null)
         const recta: [number, number][] = [dep, ...puntos.map((d) => [d.lng!, d.lat!] as [number, number])]
         if (vuelve) recta.push(dep)

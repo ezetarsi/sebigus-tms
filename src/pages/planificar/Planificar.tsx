@@ -46,13 +46,13 @@ import { EditarJornada } from './EditarJornada'
 import { Hojas } from './Hojas'
 import { LineaTiempo } from './LineaTiempo'
 import { MenuParada, type AccionesMenu, type EstadoMenu } from './MenuParada'
-import { alternarFija, filtrar, FILTROS_INICIALES, indiceBusqueda, limpia, moverSobre, nuevaVuelta, ordenMasCorto, quitar, reemplazarVueltas, sumar, vaciar, vueltaDesde, type Filtros } from './modelo'
+import { alternarFija, filtrar, FILTROS_INICIALES, iguales, indiceBusqueda, limpia, moverSobre, nuevaVuelta, ordenMasCorto, quitar, reemplazarVueltas, sumar, vaciar, vueltaDesde, type Filtros } from './modelo'
 import { PanelPropuesta } from './PanelPropuesta'
 import { Pendientes } from './Pendientes'
 import { Segmentado, Tecla, useEvento, useRecordado } from './piezas'
 import { Ruta, type AccionesRuta } from './Ruta'
 import { TarjetaMapa } from './TarjetaMapa'
-import { pedir, usePlan } from './usePlan'
+import { pedir, usePlan, type EstadoMatriz } from './usePlan'
 
 const RX_FECHA = /^\d{4}-\d{2}-\d{2}$/
 
@@ -90,11 +90,13 @@ export function Planificar() {
 }
 
 function PantallaPlan({ fecha }: { fecha: string }) {
-  const plan = usePlan(fecha)
+  const { puedeEditar } = useSesion()
+  const plan = usePlan(fecha, { puedeEditar })
   const zona = useZona().datos?.zona
   const { dia, propuesta } = plan
-  const { puedeEditar } = useSesion()
-  const editable = plan.editable && puedeEditar && !propuesta
+  const [sugiriendo, setSugiriendo] = useState(false)
+  // Mientras se piensa una propuesta o se la mira, la asignación no se toca (la propuesta es sobre lo que había).
+  const editable = plan.editable && puedeEditar && !propuesta && !sugiriendo
   const [, navegar] = useLocation()
 
   const [tab, setTab] = useRecordado<'pendientes' | 'camiones'>('tms:planificar:tab', 'pendientes')
@@ -109,7 +111,6 @@ function PantallaPlan({ fecha }: { fecha: string }) {
   const [editar, setEditar] = useState<number | null>(null)
   const [confirmar, setConfirmar] = useState<{ fase: 'revisar' | 'listo'; resultado?: ResultadoConfirmar } | null>(null)
   const [hojas, setHojas] = useState<{ ids: number[]; tipo: 'ruta' | 'carga' } | null>(null)
-  const [sugiriendo, setSugiriendo] = useState(false)
   const [optimizandoOrden, setOptimizandoOrden] = useState(false)
   const [altoTiempo, setAltoTiempo] = useState(150)
   // El aviso de conflicto se puede cerrar para mirar; el indicador de guardado lo vuelve a abrir.
@@ -165,7 +166,7 @@ function PantallaPlan({ fecha }: { fecha: string }) {
   })
 
   // ── Acciones sobre la asignación (estables: las listas memorizadas no se redibujan en cada clic)
-  const { cambiar, deshacer, guardarYa, aplicarServidor, setPropuesta, refrescar, cargarMatriz } = plan
+  const { cambiar, deshacer, mutar, refrescar, asignacionActual } = plan
 
   const sumarA = useEvento((jornadaId: number, destinoIds: number[], vuelta?: number) => {
     const vi = vuelta ?? vueltaDe(jornadaId)
@@ -229,8 +230,8 @@ function PantallaPlan({ fecha }: { fecha: string }) {
       await patch(`/api/destinos/${ubicando}`, { lat, lng })
       toast.success(`${d?.nombre ?? 'El destino'} quedó ubicado`)
       setUbicando(null)
+      // Con el punto nuevo, la matriz y el dibujo se vuelven a pedir solos.
       await refrescar()
-      void cargarMatriz()
     } catch (e) {
       toast.error((e as Error).message)
     }
@@ -283,9 +284,17 @@ function PantallaPlan({ fecha }: { fecha: string }) {
     if (sel == null) return
     setOptimizandoOrden(true)
     try {
-      const p = await pedir<Propuesta>(`/api/planes/${fecha}/sugerir`, 'POST', { modo: 'orden', jornadaIds: [sel], asignacion: limpia(plan.asignacion) })
+      const base = asignacionActual()
+      const antes = base.find((a) => a.jornadaId === sel)
+      const p = await pedir<Propuesta>(`/api/planes/${fecha}/sugerir`, 'POST', { modo: 'orden', jornadaIds: [sel], asignacion: limpia(base) })
       const nueva = p.asignacion.find((a) => a.jornadaId === sel)
       if (!nueva) return
+      // Si el camión cambió mientras se optimizaba, el orden nuevo es de otra ruta: no se aplica.
+      const ahora = asignacionActual().find((a) => a.jornadaId === sel)
+      if (!antes || !ahora || !iguales([antes], [ahora])) {
+        toast.message('Cambiaste la ruta mientras se optimizaba el orden: probá de nuevo.')
+        return
+      }
       cambiar((a) => reemplazarVueltas(a, sel, nueva.vueltas))
       const ahorro = p.antes.metros - p.despues.metros
       const minutos = p.antes.pagoMin + p.antes.extraMin - (p.despues.pagoMin + p.despues.extraMin)
@@ -304,8 +313,8 @@ function PantallaPlan({ fecha }: { fecha: string }) {
     const j = dia?.jornadas.find((x) => x.id === sel)
     if (!j || !window.confirm(`¿Sacar ${j.vehiculo.nombre} del plan? Sus paradas vuelven a pendientes.`)) return
     try {
-      await guardarYa()
-      aplicarServidor(await pedir<PlanDia>(`/api/planes/${fecha}/jornadas/${j.id}`, 'DELETE'))
+      // Lo que no se guardó de los otros camiones se conserva (y se guarda después).
+      await mutar(() => pedir<PlanDia>(`/api/planes/${fecha}/jornadas/${j.id}`, 'DELETE'))
       setSel(null)
     } catch (e) {
       toast.error((e as Error).message)
@@ -361,13 +370,15 @@ function PantallaPlan({ fecha }: { fecha: string }) {
     setSugiriendo(true)
     setSel((s) => (soloElegido ? s : null))
     try {
+      // La propuesta es sobre lo que hay ahora: si cambia antes de aplicarla, no sirve.
+      const base = asignacionActual()
       const p = await pedir<Propuesta>(`/api/planes/${fecha}/sugerir`, 'POST', {
         modo,
         jornadaIds: soloElegido && sel != null ? [sel] : undefined,
         destinoIds: pendientesFiltrados.filter((d) => d.lat != null).map((d) => d.id),
-        asignacion: limpia(plan.asignacion),
+        asignacion: limpia(base),
       })
-      setPropuesta(p)
+      plan.proponer(p, base)
     } catch (e) {
       toast.error((e as Error).message)
     } finally {
@@ -376,17 +387,13 @@ function PantallaPlan({ fecha }: { fecha: string }) {
   })
 
   const aplicarPropuesta = useEvento(() => {
-    const p = plan.propuesta
-    if (!p) return
-    setPropuesta(null)
-    cambiar(() => p.asignacion)
-    toast.success('Propuesta aplicada', { action: { label: 'Deshacer', onClick: () => deshacer() } })
+    if (plan.aplicarPropuesta()) toast.success('Propuesta aplicada', { action: { label: 'Deshacer', onClick: () => deshacer() } })
   })
 
   const volverABorrador = useEvento(async () => {
     if (!window.confirm('¿Volver el plan a borrador? Los códigos de los choferes se conservan.')) return
     try {
-      aplicarServidor(await pedir<PlanDia>(`/api/planes/${fecha}/borrador`, 'POST'), true)
+      await mutar(() => pedir<PlanDia>(`/api/planes/${fecha}/borrador`, 'POST'), (d) => d, 'forzar')
       toast.success('El plan volvió a borrador')
     } catch (e) {
       toast.error((e as Error).message)
@@ -398,7 +405,6 @@ function PantallaPlan({ fecha }: { fecha: string }) {
       await post('/api/sistema/sincronizar')
       toast.success('Odoo leído')
       await refrescar()
-      void cargarMatriz()
     } catch (e) {
       toast.error((e as Error).message)
     }
@@ -420,7 +426,7 @@ function PantallaPlan({ fecha }: { fecha: string }) {
       } else if (e.key === 'Escape') {
         if (menu) setMenu(null)
         else if (ubicando != null) setUbicando(null)
-        else if (propuesta) plan.setPropuesta(null)
+        else if (propuesta) plan.descartarPropuesta()
         else setSel(null)
       } else if (/^[1-9]$/.test(e.key) && !e.ctrlKey && !e.altKey && !e.metaKey) {
         const j = dia?.jornadas[Number(e.key) - 1]
@@ -543,7 +549,7 @@ function PantallaPlan({ fecha }: { fecha: string }) {
                 alCorregir={(id) => navegar(`/destinos?d=${id}`)}
               />
             ) : (
-              <Camiones dia={dia} vista={plan.vista} planes={plan.planes} sel={sel} editable={plan.editable && puedeEditar} alElegir={setSel} alCambiarDia={plan.aplicarServidor} />
+              <Camiones dia={dia} vista={plan.vista} planes={plan.planes} sel={sel} editable={plan.editable && puedeEditar} alElegir={setSel} mutar={plan.mutar} />
             )}
           </>
         )}
@@ -586,7 +592,7 @@ function PantallaPlan({ fecha }: { fecha: string }) {
           editable={editable}
           optimizando={optimizandoOrden}
           acciones={accionesDock}
-          agregar={plan.editable && puedeEditar ? <AgregarCamion dia={dia} alCambiarDia={plan.aplicarServidor} lado="bottom" disparador={<BotonAgregar />} /> : undefined}
+          agregar={plan.editable && puedeEditar ? <AgregarCamion dia={dia} mutar={plan.mutar} lado="bottom" disparador={<BotonAgregar />} /> : undefined}
         />
       )}
 
@@ -619,7 +625,7 @@ function PantallaPlan({ fecha }: { fecha: string }) {
       </AnimatePresence>
 
       {/* Propuesta */}
-      {propuesta && <PanelPropuesta className="absolute z-20" propuesta={propuesta} alAplicar={aplicarPropuesta} alDescartar={() => plan.setPropuesta(null)} style={{ top: 92, right: MARGEN }} />}
+      {propuesta && <PanelPropuesta className="absolute z-20" propuesta={propuesta} alAplicar={aplicarPropuesta} alDescartar={plan.descartarPropuesta} style={{ top: 92, right: MARGEN }} />}
 
       {/* Derecha */}
       {derecha && !propuesta && (
@@ -666,9 +672,7 @@ function PantallaPlan({ fecha }: { fecha: string }) {
           fecha={fecha}
           editable={plan.editable}
           alCerrar={() => setEditar(null)}
-          alGuardar={async (d) => {
-            plan.aplicarServidor(d)
-          }}
+          mutar={plan.mutar}
         />
       )}
       {confirmar && dia && (
@@ -679,10 +683,11 @@ function PantallaPlan({ fecha }: { fecha: string }) {
           resultado={confirmar.resultado}
           puedeEditar={puedeEditar}
           antesDeConfirmar={plan.guardarYa}
+          confirmarPlan={plan.confirmar}
           alConfirmado={async () => {
-            await plan.cargar(true)
+            await plan.cargar()
           }}
-          alCambiarDia={plan.aplicarServidor}
+          mutar={plan.mutar}
           alHojas={(ids, tipo) => setHojas({ ids, tipo })}
           alCerrar={() => setConfirmar(null)}
         />
@@ -712,6 +717,35 @@ function PantallaPlan({ fecha }: { fecha: string }) {
           <p className="text-sm text-suave">Si guardás lo tuyo, se pisa lo que hizo la otra persona en la asignación (los camiones que sumó se mantienen).</p>
         </Dialogo>
       )}
+    </div>
+  )
+}
+
+/**
+ * Cómo están los tiempos de viaje: calculándose (se ve lo guardado), estimados en línea recta (el mapa
+ * vial no respondió) o sin calcular. En los dos últimos se vuelven a pedir solos; el botón, ya.
+ */
+function AvisoTiempos({ estado, hayMatriz, alReintentar }: { estado: EstadoMatriz; hayMatriz: boolean; alReintentar: () => void }) {
+  if (estado === 'lista' || (estado === 'cargando' && hayMatriz)) return null
+  if (estado === 'cargando')
+    return (
+      <div className="mt-2 flex items-center gap-1.5 text-[11px] text-tenue" aria-live="polite">
+        <Loader2 className="size-3 animate-spin" /> Calculando los tiempos de viaje: los números son los del último guardado.
+      </div>
+    )
+  const texto =
+    estado === 'estimada'
+      ? 'Tiempos estimados en línea recta: el mapa vial no responde. Los vuelvo a pedir solos.'
+      : hayMatriz
+        ? 'No pude calcular los tiempos de los puntos nuevos: los vuelvo a pedir solos.'
+        : 'Sin tiempos de viaje: los números son los del último guardado. Los vuelvo a pedir solos.'
+  return (
+    <div className="mt-2 flex items-start gap-1.5 rounded-lg bg-naranja/10 px-2.5 py-1.5 text-[11px] text-naranja" aria-live="polite">
+      <TriangleAlert className="mt-px size-3.5 shrink-0" />
+      <span className="flex-1">{texto}</span>
+      <button type="button" className="shrink-0 font-semibold underline-offset-2 hover:underline" onClick={alReintentar}>
+        Reintentar
+      </button>
     </div>
   )
 }
@@ -773,6 +807,7 @@ function Encabezado({
           <ChevronRight className="size-4" />
         </Boton>
       </div>
+      {dia && <AvisoTiempos estado={plan.estadoMatriz} hayMatriz={!!plan.matriz} alReintentar={() => void plan.cargarMatriz()} />}
       {dia?.plan.historico && dia.referencia.length > 0 && (
         <div className="mt-2 flex gap-1.5 rounded-lg bg-celeste/10 px-2.5 py-1.5 text-[11px] text-celeste">
           <History className="mt-px size-3.5 shrink-0" />

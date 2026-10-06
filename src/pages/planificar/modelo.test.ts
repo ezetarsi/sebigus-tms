@@ -4,23 +4,33 @@
  */
 import { describe, expect, it } from 'vitest'
 import { evaluarJornada } from '@shared/optimizador/evaluar'
-import type { JornadaOpt, ParadaOpt } from '@shared/optimizador/tipos'
-import type { DestinoFueraDelMapa, DestinoPlan, PedidoPlan } from '@shared/planes/tipos'
+import type { JornadaOpt, JornadaPlan, ParadaOpt } from '@shared/optimizador/tipos'
+import type { DestinoFueraDelMapa, DestinoPlan, PedidoPlan, PlanDia } from '@shared/planes/tipos'
 import {
   adentro,
   alternarFija,
+  claveDibujo,
+  estadoTiempos,
   desdeDiasHabiles,
   filtrar,
   filtrarFuera,
+  firmaPuntos,
   FILTROS_INICIALES,
   indiceBusqueda,
   iguales,
+  leerClaveVuelta,
   limpia,
+  matrizVigente,
   moverSobre,
   nuevaVuelta,
+  numeroDeVuelta,
   ordenMasCorto,
+  planConIdsDeParada,
+  planesDesactualizados,
+  planesGuardados,
   quitar,
   reemplazarVueltas,
+  reintentarTiempos,
   sumar,
   tramos,
   ubicaciones,
@@ -80,7 +90,21 @@ describe('operaciones de la asignación', () => {
     const a = reemplazarVueltas(base, 1, [[it_(12), it_(10)], [], [it_(11)]])
     expect(a[0].vueltas.map((v) => v.map((x) => x.destinoId))).toEqual([[12, 10], [11]])
     expect(iguales([{ jornadaId: 1, vueltas: [[it_(1)], []] }], [{ jornadaId: 1, vueltas: [[it_(1)]] }])).toBe(true)
-    expect(limpia([{ jornadaId: 1, vueltas: [[], [it_(1)]] }])).toEqual([{ jornadaId: 1, vueltas: [[it_(1)]] }])
+    expect(limpia([{ jornadaId: 1, vueltas: [[], [it_(1)]] }])).toEqual([{ jornadaId: 1, vueltas: [[it_(1, { fija: false, ordenFijo: false })]] }])
+    // Lo armado en pantalla ({ destinoId }) es igual a lo que devuelve el servidor (fija y ordenFijo explícitos).
+    expect(iguales([{ jornadaId: 1, vueltas: [[it_(1)]] }], [{ jornadaId: 1, vueltas: [[it_(1, { fija: false, ordenFijo: false })]] }])).toBe(true)
+    expect(iguales([{ jornadaId: 1, vueltas: [[it_(1, { ordenFijo: true })]] }], [{ jornadaId: 1, vueltas: [[it_(1, { fija: true, ordenFijo: true })]] }])).toBe(true)
+    expect(iguales([{ jornadaId: 1, vueltas: [[it_(1, { fija: true })]] }], [{ jornadaId: 1, vueltas: [[it_(1)]] }])).toBe(false)
+  })
+
+  it('una vuelta nueva y vacía al final lleva el número siguiente (no repite el de la anterior)', () => {
+    const { asig, vuelta } = nuevaVuelta(base, 2)
+    const vs = asig[1].vueltas
+    expect(vs.map((_, vi) => numeroDeVuelta(vs, vi))).toEqual([1, 2])
+    expect(numeroDeVuelta(vs, vuelta)).toBe(2)
+    // Con dos vueltas armadas y una nueva: 1, 2, 3.
+    const otra = nuevaVuelta(base, 1).asig[0].vueltas
+    expect(otra.map((_, vi) => numeroDeVuelta(otra, vi))).toEqual([1, 2, 3])
   })
 })
 
@@ -227,6 +251,10 @@ describe('lo que no entra al mapa', () => {
     expect(filtrarFuera(lista, { ...FILTROS_INICIALES, recientes: false }, '2026-10-06', 'retiro').map((x) => x.destino.id)).toEqual([1, 3])
     expect(filtrarFuera(lista, { ...FILTROS_INICIALES, texto: 'cabify' }, '2026-10-06').map((x) => x.destino.id)).toEqual([1])
     expect(filtrarFuera(lista, FILTROS_INICIALES, '2026-10-06', 'fuera_de_zona').map((x) => x.destino.nombre)).toEqual(['Rosario Centro'])
+
+    // Varias palabras en cualquier orden (antes se partía por la letra «s»).
+    expect(filtrarFuera(lista, { ...FILTROS_INICIALES, texto: 'centro rosario' }, '2026-10-06').map((x) => x.destino.id)).toEqual([2])
+    expect(filtrarFuera(lista, { ...FILTROS_INICIALES, texto: 'propio reparto' }, '2026-10-06').map((x) => x.destino.id)).toEqual([2])
   })
 })
 
@@ -258,3 +286,115 @@ describe('arrastrar sobre otra parada en el mapa', () => {
   })
 })
 
+
+describe('lo que vale para ciertos puntos (matriz y dibujo por calle)', () => {
+  type Punto = { id: number; lat: number | null; lng: number | null }
+  const dia: { deposito: { lat: number; lng: number }; destinos: Punto[] } = {
+    deposito: { lat: -34.67, lng: -58.42 },
+    destinos: [
+      { id: 10, lat: -34.645, lng: -58.41 },
+      { id: 11, lat: -34.65, lng: -58.4 },
+      { id: 12, lat: null, lng: null },
+    ],
+  }
+  const moverPin = (id: number, lat: number) => ({ ...dia, destinos: dia.destinos.map((d) => (d.id === id ? { ...d, lat, lng: -58.4 } : d)) })
+
+  it('la matriz no sirve más si se mueve un pin o el depósito, o si aparece un destino con punto', () => {
+    const pedida = firmaPuntos(dia)
+    const m = { nodos: [10, 11] }
+    expect(matrizVigente(m, pedida, firmaPuntos(dia))).toBe(true)
+    // Un pin corregido (aunque el aviso que llegó no haya sido 'destino-editado').
+    expect(matrizVigente(m, pedida, firmaPuntos(moverPin(11, -34.7)))).toBe(false)
+    // El depósito movido.
+    expect(matrizVigente(m, pedida, firmaPuntos({ ...dia, deposito: { lat: -34.7, lng: -58.45 } }))).toBe(false)
+    // Un destino que se ubicó.
+    expect(matrizVigente(m, pedida, firmaPuntos(moverPin(12, -34.6)))).toBe(false)
+    // Un destino que ya no está (se entregó) no obliga a pedirla de nuevo.
+    expect(matrizVigente(m, pedida, firmaPuntos({ ...dia, destinos: dia.destinos.slice(0, 1) }))).toBe(true)
+    expect(matrizVigente(null, pedida, firmaPuntos(dia))).toBe(false)
+  })
+
+  it('el dibujo por calle de una vuelta se identifica también por sus puntos', () => {
+    const porId = (d: typeof dia) => new Map(d.destinos.map((x) => [x.id, x]))
+    const antes = claveDibujo(dia, porId(dia), [10, 11], false)
+    expect(claveDibujo(dia, porId(dia), [10, 11], false)).toBe(antes)
+    const movido = moverPin(11, -34.7)
+    expect(claveDibujo(movido, porId(movido), [10, 11], false)).not.toBe(antes)
+    const otroDeposito = { ...dia, deposito: { lat: -34.7, lng: -58.45 } }
+    expect(claveDibujo(otroDeposito, porId(dia), [10, 11], false)).not.toBe(antes)
+    expect(claveDibujo(dia, porId(dia), [10, 11], true)).not.toBe(antes)
+    expect(leerClaveVuelta('v:10,11')).toEqual({ destinoIds: [10, 11], vuelve: true })
+    expect(leerClaveVuelta('f:7')).toEqual({ destinoIds: [7], vuelve: false })
+  })
+})
+
+describe('cómo están los tiempos de viaje', () => {
+  it('si la matriz no se pudo calcular queda en error (no «Calculando…» para siempre) y se reintenta sola', () => {
+    expect(estadoTiempos(null, null)).toBe('error')
+    expect(reintentarTiempos('error')).toBe(true)
+  })
+
+  it('la estimada en línea recta se dice y se vuelve a pedir; la de verdad no', () => {
+    expect(estadoTiempos({ estimada: true }, null)).toBe('estimada')
+    expect(reintentarTiempos('estimada')).toBe(true)
+    expect(estadoTiempos({}, null)).toBe('lista')
+    expect(reintentarTiempos('lista')).toBe(false)
+    expect(reintentarTiempos('cargando')).toBe(false)
+  })
+
+  it('un reintento que falla no borra la que sigue sirviendo para estos puntos', () => {
+    expect(estadoTiempos(null, { estimada: true })).toBe('estimada')
+    expect(estadoTiempos(null, {})).toBe('lista')
+  })
+})
+
+describe('planes guardados (mientras no está la matriz)', () => {
+  const parada = (id: number, jornadaId: number, destinoId: number, orden: number) => ({ id, jornadaId, destinoId, vuelta: 1, orden, fija: false, ordenFijo: false, etaLlegada: null, etaSalida: null, estado: 'pendiente' })
+  const plan = (jornadaId: number, ids: string[]) =>
+    ({
+      jornadaId: String(jornadaId),
+      vueltas: [{ numero: 1, paradas: ids.map((id, i) => ({ id, llegada: 480 + i * 30, inicio: 480 + i * 30, salida: 490 + i * 30 })) }],
+    }) as unknown as JornadaPlan
+  // El servidor guarda el plan con el id de la PARADA (501, 502), no el del destino (10, 11).
+  const dia = {
+    jornadas: [
+      { id: 1, plan: plan(1, ['501', '502']) },
+      { id: 2, plan: plan(2, ['601']) },
+    ],
+    paradas: [parada(501, 1, 10, 1), parada(502, 1, 11, 2), parada(601, 2, 20, 1)],
+  } as unknown as Pick<PlanDia, 'jornadas' | 'paradas'>
+  const vista: Asig = [
+    { jornadaId: 1, vueltas: [[it_(10), it_(11)]] },
+    { jornadaId: 2, vueltas: [[it_(20)]] },
+  ]
+
+  it('traen el id del destino (la ruta, la línea de tiempo y la tarjeta los buscan por destino)', () => {
+    const ps = planesGuardados(dia, vista)
+    expect(ps.get(1)!.vueltas[0].paradas.map((p) => p.id)).toEqual(['10', '11'])
+    expect(ps.get(2)!.vueltas[0].paradas.map((p) => p.id)).toEqual(['20'])
+  })
+
+  it('un camión que cambió en pantalla no muestra los números viejos', () => {
+    const ps = planesGuardados(dia, [{ jornadaId: 1, vueltas: [[it_(11), it_(10)]] }, vista[1]])
+    expect(ps.has(1)).toBe(false)
+    expect(ps.has(2)).toBe(true)
+  })
+
+  it('al guardar, el plan que devuelve el servidor (por destino) queda como lo guarda él (por parada)', () => {
+    const conIds = planConIdsDeParada(plan(1, ['10', '11']), 1, dia.paradas)
+    expect(conIds.vueltas[0].paradas.map((p) => p.id)).toEqual(['501', '502'])
+  })
+
+  it('lo guardado que ya no da lo mismo que la cuenta de ahora (depósito movido) se detecta para volver a guardarlo', () => {
+    const guardados = planesGuardados(dia, vista)
+    // La misma cuenta (con decimales que se redondean igual): nada que rehacer.
+    const iguales = new Map([...guardados].map(([id, p]) => [id, { ...p, vueltas: p.vueltas.map((v) => ({ ...v, paradas: v.paradas.map((x) => ({ ...x, llegada: x.llegada + 0.2 })) })) }]))
+    expect(planesDesactualizados(guardados, iguales)).toEqual([])
+    // Con el depósito en otro lado, el camión 1 llega 12 minutos más tarde a su primera parada.
+    const p1 = guardados.get(1)!
+    const movido = new Map(guardados).set(1, { ...p1, vueltas: [{ ...p1.vueltas[0], paradas: p1.vueltas[0].paradas.map((x) => ({ ...x, llegada: x.llegada + 12 })) }] })
+    expect(planesDesactualizados(guardados, movido)).toEqual([1])
+    // Un camión que no está en lo calculado no cuenta.
+    expect(planesDesactualizados(guardados, new Map([[2, guardados.get(2)!]]))).toEqual([])
+  })
+})

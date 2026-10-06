@@ -5,7 +5,8 @@
  */
 import type { JornadaPlan, VueltaPlan } from '@shared/optimizador/tipos'
 import type { FueraDelMapa, TipoEntrega } from '@shared/alcance'
-import type { AsignacionJornada, DestinoFueraDelMapa, DestinoPlan, ItemAsignacion, PedidoPlan } from '@shared/planes/tipos'
+import { asignacionDeParadas, claveVuelta } from '@shared/planes/armar'
+import type { AsignacionJornada, DestinoFueraDelMapa, DestinoPlan, ItemAsignacion, MatrizPlan, ParadaDia, PedidoPlan, PlanDia } from '@shared/planes/tipos'
 
 export type Asig = AsignacionJornada[]
 
@@ -35,6 +36,15 @@ export function ubicaciones(a: Asig): Map<number, Ubicacion> {
     })
   }
   return m
+}
+
+/**
+ * El número (1..n) con el que se muestra la vuelta `vi`: las vueltas con paradas que tiene antes, más
+ * uno. Una vuelta vacía recién creada al final lleva el número que va a tener cuando se le sumen
+ * puntos (no el de la anterior).
+ */
+export function numeroDeVuelta(vueltas: unknown[][], vi: number): number {
+  return vueltas.slice(0, vi).filter((v) => v.length).length + 1
 }
 
 /** El plan (evaluado) de la vuelta `vi` de la asignación, salteando las vacías. */
@@ -181,13 +191,136 @@ export function vaciar(a: Asig, jornadaId: number): Asig {
   return a.map((j) => (j.jornadaId === jornadaId ? { ...j, vueltas: [] } : j))
 }
 
-/** La asignación sin vueltas vacías (lo que se guarda y se compara). */
+/**
+ * La asignación sin vueltas vacías y con cada parada en la misma forma que la devuelve el servidor
+ * (`fija` y `ordenFijo` siempre presentes; el orden fijo implica fijar): lo que se guarda y se compara.
+ */
 export function limpia(a: Asig): Asig {
-  return a.map((j) => ({ jornadaId: j.jornadaId, vueltas: j.vueltas.filter((v) => v.length) }))
+  return a.map((j) => ({
+    jornadaId: j.jornadaId,
+    vueltas: j.vueltas.filter((v) => v.length).map((v) => v.map((it) => ({ destinoId: it.destinoId, fija: !!(it.fija || it.ordenFijo), ordenFijo: !!it.ordenFijo }))),
+  }))
 }
 
+/** ¿Es la misma asignación? (sin mirar vueltas vacías ni la forma de cada parada). */
 export function iguales(a: Asig, b: Asig): boolean {
   return JSON.stringify(limpia(a)) === JSON.stringify(limpia(b))
+}
+
+/** Deja la asignación alineada con las jornadas del plan (agrega las nuevas, saca las que no están). */
+export function alinear(a: Asig, jornadas: { id: number }[]): Asig {
+  return jornadas.map((j) => a.find((x) => x.jornadaId === j.id) ?? { jornadaId: j.id, vueltas: [] })
+}
+
+// ───────────────────────────── Lo que vale para ciertos puntos ─────────────────────────────
+// La matriz de tiempos y el dibujo por calle se calculan para las COORDENADAS del depósito y de los
+// destinos: si se corrige un pin o se mueve el depósito, lo calculado antes deja de servir.
+
+type ConPunto = { lat: number | null; lng: number | null }
+
+const punto = (p: ConPunto | undefined) => (p && p.lat != null && p.lng != null ? `${p.lat.toFixed(6)},${p.lng.toFixed(6)}` : 'x')
+
+/** Las coordenadas del depósito y de cada destino con punto. */
+export type FirmaPuntos = { deposito: string; destinos: Map<number, string> }
+
+export function firmaPuntos(dia: { deposito: ConPunto; destinos: (ConPunto & { id: number })[] }): FirmaPuntos {
+  return { deposito: punto(dia.deposito), destinos: new Map(dia.destinos.filter((d) => d.lat != null && d.lng != null).map((d) => [d.id, punto(d)])) }
+}
+
+/**
+ * ¿La matriz (pedida con las coordenadas `pedida`) sirve para los puntos de `ahora`? No, si se movió
+ * el depósito, si hay un destino con punto que no está o si alguno cambió de lugar.
+ */
+export function matrizVigente(m: Pick<MatrizPlan, 'nodos'> | null, pedida: FirmaPuntos | null, ahora: FirmaPuntos): boolean {
+  if (!m || !pedida || pedida.deposito !== ahora.deposito) return false
+  const nodos = new Set(m.nodos)
+  for (const [id, p] of ahora.destinos) if (!nodos.has(id) || pedida.destinos.get(id) !== p) return false
+  return true
+}
+
+/**
+ * Los tiempos de viaje: 'cargando' (todavía no hay), 'lista', 'estimada' (en línea recta: el mapa
+ * vial no respondió) o 'error' (no se pudieron calcular). Estimada y error se vuelven a pedir solas.
+ */
+export type EstadoMatriz = 'cargando' | 'lista' | 'estimada' | 'error'
+
+/**
+ * Cómo quedan los tiempos de viaje después de pedir la matriz: con la que llegó (`nueva`) o, si el
+ * pedido falló (null), con la que había si todavía sirve para estos puntos (`vigente`).
+ */
+export function estadoTiempos(nueva: Pick<MatrizPlan, 'estimada'> | null, vigente: Pick<MatrizPlan, 'estimada'> | null): EstadoMatriz {
+  const m = nueva ?? vigente
+  if (!m) return 'error'
+  return m.estimada ? 'estimada' : 'lista'
+}
+
+/** ¿Hay que volver a pedir la matriz sola en un rato? */
+export const reintentarTiempos = (e: EstadoMatriz) => e === 'estimada' || e === 'error'
+
+/** Clave del dibujo por calle de una vuelta: sus destinos, si vuelve y por qué puntos pasa. */
+export function claveDibujo(dia: { deposito: ConPunto }, destinos: Map<number, ConPunto>, destinoIds: number[], vuelve: boolean): string {
+  return `${claveVuelta(destinoIds, vuelve)}@${punto(dia.deposito)};${destinoIds.map((id) => punto(destinos.get(id))).join(';')}`
+}
+
+/** Lo contrario de claveVuelta: los destinos y si vuelve. */
+export function leerClaveVuelta(clave: string): { destinoIds: number[]; vuelve: boolean } {
+  const [tipo, lista = ''] = clave.split(':')
+  return { destinoIds: lista ? lista.split(',').map(Number) : [], vuelve: tipo === 'v' }
+}
+
+// ───────────────────────────── Planes guardados ─────────────────────────────
+
+/**
+ * Lo que se ve mientras no está la matriz: los planes guardados de cada jornada, con los ids de
+ * destino (el servidor los guarda con el id de la parada) y sólo de las jornadas que en pantalla
+ * siguen igual que lo guardado (si cambiaron, esos números ya no son de lo que se ve).
+ */
+export function planesGuardados(dia: Pick<PlanDia, 'jornadas' | 'paradas'>, vista: Asig): Map<number, JornadaPlan> {
+  const destinoDeParada = new Map(dia.paradas.map((p) => [String(p.id), p.destinoId]))
+  const guardada = asignacionDeParadas(dia.jornadas, dia.paradas)
+  const salida = new Map<number, JornadaPlan>()
+  for (const j of dia.jornadas) {
+    if (!j.plan) continue
+    const enPantalla = vista.find((a) => a.jornadaId === j.id) ?? { jornadaId: j.id, vueltas: [] }
+    const enServidor = guardada.find((a) => a.jornadaId === j.id) ?? { jornadaId: j.id, vueltas: [] }
+    if (!iguales([enPantalla], [enServidor])) continue
+    const ids = j.plan.vueltas.flatMap((v) => v.paradas.map((p) => p.id))
+    if (ids.some((id) => !destinoDeParada.has(id))) continue
+    salida.set(j.id, {
+      ...j.plan,
+      vueltas: j.plan.vueltas.map((v) => ({ ...v, paradas: v.paradas.map((p) => ({ ...p, id: String(destinoDeParada.get(p.id)) })) })),
+    })
+  }
+  return salida
+}
+
+/** Lo que imprime la hoja de ruta de un plan (ETAs, salidas y regresos de cada vuelta, fin, metros), redondeado. */
+function firmaHoja(p: JornadaPlan): string {
+  const r = Math.round
+  return JSON.stringify([
+    r(p.inicio),
+    r(p.fin),
+    r(p.metros),
+    p.vueltas.map((v) => [r(v.salida), v.regreso == null ? null : r(v.regreso), v.paradas.map((x) => [x.id, r(x.llegada), r(x.salida)])]),
+  ])
+}
+
+/**
+ * Las jornadas cuyo plan guardado (`guardados`, de planesGuardados: lo que imprime la hoja de ruta)
+ * ya no da lo mismo que la cuenta de ahora (`calculados`): se movió el depósito o un pin, cambiaron
+ * los parámetros o se guardó con el mapa vial caído.
+ */
+export function planesDesactualizados(guardados: Map<number, JornadaPlan>, calculados: Map<number, JornadaPlan>): number[] {
+  return [...guardados].filter(([id, g]) => {
+    const c = calculados.get(id)
+    return c != null && firmaHoja(c) !== firmaHoja(g)
+  }).map(([id]) => id)
+}
+
+/** El plan de una jornada como lo guarda el servidor: con el id de la parada en vez del destino. */
+export function planConIdsDeParada(plan: JornadaPlan, jornadaId: number, paradas: Pick<ParadaDia, 'id' | 'jornadaId' | 'destinoId'>[]): JornadaPlan {
+  const parada = new Map(paradas.filter((p) => p.jornadaId === jornadaId).map((p) => [String(p.destinoId), String(p.id)]))
+  return { ...plan, vueltas: plan.vueltas.map((v) => ({ ...v, paradas: v.paradas.map((p) => ({ ...p, id: parada.get(p.id) ?? p.id })) })) }
 }
 
 // ───────────────────────────── Orden más corto (lazo) ─────────────────────────────
@@ -391,7 +524,7 @@ export function filtrar(destinos: DestinoPlan[], f: Filtros, fecha: string, indi
 /** Lo que no entra al mapa (retiros o fuera de zona), con la búsqueda y "últimos 3 días" de la lista. */
 export function filtrarFuera(lista: DestinoFueraDelMapa[], f: Pick<Filtros, 'texto' | 'recientes'>, fecha: string, motivo?: FueraDelMapa): DestinoFueraDelMapa[] {
   const limite = f.recientes ? desdeDiasHabiles(fecha, 3) : null
-  const palabras = normalizar(f.texto).split(/s+/).filter(Boolean)
+  const palabras = normalizar(f.texto).split(/\s+/).filter(Boolean)
   return lista.filter((x) => {
     if (motivo && x.motivo !== motivo) return false
     if (limite && x.cargaMasNueva && diaBA(x.cargaMasNueva) < limite) return false

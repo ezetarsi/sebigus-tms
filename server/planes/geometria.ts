@@ -1,23 +1,30 @@
 /**
  * El dibujo por calle de cada vuelta (ctx.motor.geometria), en segundo plano y cacheado: mientras no
  * está, la web dibuja líneas rectas punteadas. Cuando termina un lote se guarda en
- * jornadas.geometria (si la jornada no cambió en el medio) y se avisa por el bus (`plan-geometria`).
+ * jornadas.geometria, junto con los puntos con los que se dibujó cada vuelta (geometriaPuntos), y se
+ * avisa por el bus (`plan-geometria`).
+ *
+ * Todo dibujo vale para sus PUNTOS (depósito y paradas, con sus coordenadas), no para los destinos:
+ * si se corrige el pin de un destino o se mueve el depósito, el dibujo viejo deja de servir y se
+ * rehace. La línea recta que el motor devuelve cuando OSRM no responde tampoco se guarda, y mientras
+ * OSRM está en pausa (no respondió hace poco, ver SaludMotor) no se lo espera: queda sin dibujar y se
+ * vuelve a pedir.
  */
 import { and, asc, eq, inArray, ne } from 'drizzle-orm'
 import { claveVuelta, vuelveAlDeposito } from '../../shared/planes/armar'
 import type { GeometriaVuelta, PedidoGeometria } from '../../shared/planes/tipos'
 import type { Contexto } from '../contexto'
 import { depositos, destinos, jornadas, paradas, planes } from '../db/schema'
-import { esEstimada } from '../geo/motores'
+import { esEstimado } from '../geo/motores'
 import type { LatLng } from '../geo/tipos'
 import { enSegundoPlano, seEstaCerrando } from '../trabajos'
+import { saludDe } from './matriz'
 
 type Coords = [number, number][]
 
-const clavePuntos = (ps: LatLng[]) => ps.map((p) => `${p.lat.toFixed(6)},${p.lng.toFixed(6)}`).join(';')
+/** Los puntos por los que pasa una vuelta, en orden: lo que identifica a su dibujo. */
+export const clavePuntos = (ps: LatLng[]) => ps.map((p) => `${p.lat.toFixed(6)},${p.lng.toFixed(6)}`).join(';')
 
-/** La línea recta que pasa justo por los puntos (lo que da el respaldo sin OSRM), no un recorrido por calle. */
-const esRecta = (coords: Coords, ps: LatLng[]) => coords.length === ps.length && coords.every((c, i) => c[0] === ps[i].lng && c[1] === ps[i].lat)
 
 /** Una vuelta para dibujar: su clave para la web y los puntos por los que pasa. */
 export type VueltaADibujar = { clave: string; puntos: LatLng[] }
@@ -33,6 +40,12 @@ class Dibujante {
     return this.cache.get(clavePuntos(puntos))
   }
 
+  /** Lo que estaba guardado en la base para estos mismos puntos (después de reiniciar el servidor). */
+  recordar(puntos: LatLng[], coords: Coords): void {
+    const k = clavePuntos(puntos)
+    if (!this.cache.has(k)) this.cache.set(k, coords)
+  }
+
   /** Encola lo que falta. Devuelve una promesa que termina cuando está todo. */
   pedir(vueltas: LatLng[][]): Promise<void> {
     const faltan = vueltas.filter((ps) => {
@@ -41,16 +54,19 @@ class Dibujante {
     })
     if (!faltan.length) return this.cola.then(() => undefined)
     for (const ps of faltan) this.pendientes.add(clavePuntos(ps))
+    const salud = saludDe(this.ctx.motor)
     const tarea = this.cola.then(async () => {
       for (const ps of faltan) {
         const k = clavePuntos(ps)
         try {
           // Al apagarse el servidor no pide más: lo que falte se dibuja la próxima vez que se abra el plan.
-          if (!seEstaCerrando(this.ctx)) {
-            const g = await this.ctx.motor.geometria(ps)
-            // La recta de cuando OSRM no responde no es el dibujo por calle: no se guarda (se vuelve a pedir).
-            if (!esEstimada(g)) this.cache.set(k, g)
-          }
+          if (seEstaCerrando(this.ctx)) continue
+          // OSRM no respondió hace poco: no se lo espera (la web lo vuelve a pedir en un rato).
+          if (!(await salud.disponible(ps))) continue
+          const coords = await this.ctx.motor.geometria(ps)
+          // La línea recta del respaldo (OSRM no respondió) no se guarda: se vuelve a pedir.
+          if (esEstimado(coords)) salud.fallo()
+          else this.cache.set(k, coords)
         } catch (err) {
           this.ctx.log.warn('No pude dibujar una vuelta por calle', (err as Error)?.message ?? err)
         } finally {
@@ -108,8 +124,9 @@ async function vueltasGuardadas(ctx: Contexto, planId: number): Promise<{ deposi
       ),
     )
     .orderBy(asc(paradas.jornadaId), asc(paradas.vuelta), asc(paradas.orden))
+  const deposito = { lat: dep.lat, lng: dep.lng }
   return {
-    deposito: dep,
+    deposito,
     jornadas: js.map((j) => {
       const porVuelta = new Map<number, typeof ps>()
       for (const p of ps.filter((x) => x.jornadaId === j.id && x.lat != null && x.lng != null)) {
@@ -123,8 +140,8 @@ async function vueltasGuardadas(ctx: Contexto, planId: number): Promise<{ deposi
         finModo: j.finModo,
         vueltas: listas.map((l, i) => {
           const vuelve = vuelveAlDeposito(j, i, listas.length)
-          const puntos: LatLng[] = [dep, ...l.map((p) => ({ lat: p.lat!, lng: p.lng! }))]
-          if (vuelve) puntos.push(dep)
+          const puntos: LatLng[] = [deposito, ...l.map((p) => ({ lat: p.lat!, lng: p.lng! }))]
+          if (vuelve) puntos.push(deposito)
           return { clave: claveVuelta(l.map((p) => p.destinoId), vuelve), puntos }
         }),
       }
@@ -132,62 +149,78 @@ async function vueltasGuardadas(ctx: Contexto, planId: number): Promise<{ deposi
   }
 }
 
+/** Lo guardado de cada jornada: el dibujo y con qué puntos se hizo. */
+async function dibujosGuardados(ctx: Contexto, jornadaIds: number[]): Promise<Map<number, { geometria: Coords[] | null; puntos: string[] | null }>> {
+  if (!jornadaIds.length) return new Map()
+  const filas = await ctx.database.db
+    .select({ id: jornadas.id, geometria: jornadas.geometria, puntos: jornadas.geometriaPuntos })
+    .from(jornadas)
+    .where(inArray(jornadas.id, jornadaIds))
+  return new Map(filas.map((f) => [f.id, { geometria: f.geometria, puntos: f.puntos }]))
+}
+
 /**
  * Lo que hay dibujado de las vueltas guardadas de un plan (lo que falta se encola). Lo de la caché en
- * memoria manda; si el servidor se reinició, sirve lo guardado en jornadas.geometria.
+ * memoria manda; si el servidor se reinició, sirve lo guardado en jornadas.geometria, pero sólo si se
+ * dibujó con estos mismos puntos (si se movió un pin o el depósito, se rehace).
  */
 export async function geometriaDelPlan(ctx: Contexto, planId: number): Promise<GeometriaVuelta[]> {
   const d = dibujante(ctx)
   const { jornadas: js } = await vueltasGuardadas(ctx, planId)
-  const guardadas = js.length
-    ? await ctx.database.db
-        .select({ id: jornadas.id, geometria: jornadas.geometria })
-        .from(jornadas)
-        .where(
-          inArray(
-            jornadas.id,
-            js.map((j) => j.jornadaId),
-          ),
-        )
-    : []
+  const guardados = await dibujosGuardados(
+    ctx,
+    js.map((j) => j.jornadaId),
+  )
   const salida: GeometriaVuelta[] = []
-  const faltan: LatLng[][] = []
+  let faltan = false
   for (const j of js) {
-    const g = guardadas.find((x) => x.id === j.jornadaId)?.geometria
+    const g = guardados.get(j.jornadaId)
     j.vueltas.forEach((v, i) => {
-      // Una recta guardada de cuando OSRM no respondía no es el dibujo por calle: se vuelve a pedir.
-      const coords = d.tiene(v.puntos) ?? (g && g.length === j.vueltas.length && !esRecta(g[i], v.puntos) ? g[i] : undefined)
+      let coords = d.tiene(v.puntos)
+      if (!coords && g?.geometria?.[i]?.length && g.puntos?.[i] === clavePuntos(v.puntos)) {
+        coords = g.geometria[i]
+        d.recordar(v.puntos, coords)
+      }
       if (coords?.length) salida.push({ clave: v.clave, coords })
-      else faltan.push(v.puntos)
+      else faltan = true
     })
   }
-  if (faltan.length) enSegundoPlano(ctx, 'Dibujando las vueltas', dibujarPlan(ctx, planId))
+  if (faltan) enSegundoPlano(ctx, 'Dibujando las vueltas', dibujarPlan(ctx, planId))
   return salida
 }
 
 /**
- * Dibuja por calle lo que falte de un plan y, al terminar, lo guarda en cada jornada que siga igual
- * y avisa por el bus.
+ * Dibuja por calle lo que falte de un plan y guarda, en cada jornada que lo tenga todo dibujado, el
+ * dibujo con los puntos con los que se hizo (si no estaba ya así). Avisa por el bus si dibujó algo.
  */
 export async function dibujarPlan(ctx: Contexto, planId: number): Promise<void> {
   const d = dibujante(ctx)
   const { jornadas: js } = await vueltasGuardadas(ctx, planId)
   const faltan = js.flatMap((j) => j.vueltas.filter((v) => !d.tiene(v.puntos)).map((v) => v.puntos))
-  if (!faltan.length) return
-  await d.pedir(faltan)
-  // No se pudo dibujar nada (OSRM no responde): no hay nada que guardar ni avisar.
-  if (!faltan.some((ps) => d.tiene(ps))) return
+  if (faltan.length) await d.pedir(faltan)
   // Lo que está ahora guardado (puede haber cambiado mientras se dibujaba).
-  const ahora = await vueltasGuardadas(ctx, planId)
-  for (const j of ahora.jornadas) {
+  const ahora = faltan.length ? (await vueltasGuardadas(ctx, planId)).jornadas : js
+  const guardados = await dibujosGuardados(
+    ctx,
+    ahora.map((j) => j.jornadaId),
+  )
+  for (const j of ahora) {
     const coords = j.vueltas.map((v) => d.tiene(v.puntos))
-    if (coords.every((c) => !!c)) {
-      await ctx.database.db
-        .update(jornadas)
-        .set({ geometria: coords as Coords[] })
-        .where(eq(jornadas.id, j.jornadaId))
-    }
+    if (!coords.every((c) => !!c)) continue
+    const puntos = j.vueltas.map((v) => clavePuntos(v.puntos))
+    const g = guardados.get(j.jornadaId)
+    const yaEsta = g?.geometria?.length === coords.length && g.puntos?.length === puntos.length && puntos.every((k, i) => g.puntos![i] === k)
+    if (yaEsta) continue
+    // Si la jornada cambió entre que se leyó y se escribe, los puntos guardados no coinciden con los
+    // de sus paradas y la próxima lectura lo rehace: nunca se sirve un dibujo de otros puntos.
+    await ctx.database.db
+      .update(jornadas)
+      .set({ geometria: coords as Coords[], geometriaPuntos: puntos })
+      .where(eq(jornadas.id, j.jornadaId))
   }
+  // Sólo hace falta avisar si hay dibujos nuevos (si no, la web ya los tiene). Si OSRM no respondió no
+  // se dibujó nada: no se avisa, así la web no vuelve a pedir en vano.
+  if (!faltan.some((ps) => d.tiene(ps))) return
   const [plan] = await ctx.database.db.select({ fecha: planes.fecha, version: planes.version }).from(planes).where(eq(planes.id, planId))
   if (plan) ctx.bus.publicar({ canal: `plan:${plan.fecha}`, tipo: 'plan-geometria', datos: { planId, fecha: plan.fecha, version: plan.version } })
 }
@@ -201,7 +234,8 @@ export function geometriaVigente(ctx: Contexto, vueltas: LatLng[][]): Coords[] |
 
 /**
  * El recorrido por calle de una secuencia cualquiera (la que se ve en pantalla aunque todavía no se
- * haya guardado, o la de una propuesta). Espera el dibujo; null si algún destino no tiene punto.
+ * haya guardado, o la de una propuesta). Espera el dibujo; null si algún destino no tiene punto o si
+ * no se pudo dibujar por calle (la web lo vuelve a pedir más tarde).
  */
 export async function dibujarSecuencia(ctx: Contexto, fecha: string, pedido: PedidoGeometria): Promise<GeometriaVuelta | null> {
   const db = ctx.database.db

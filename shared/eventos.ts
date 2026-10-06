@@ -4,7 +4,7 @@
  * Canales:
  *   `plan:<fecha>`  cambios del plan de ese día
  *   `vivo`          ejecución: posiciones y estados de jornadas y paradas
- *   `pedidos`       sincronización con Odoo y destinos
+ *   `pedidos`       sincronización con Odoo, destinos y el depósito
  *   `costos`        historia de Odoo importada, regresos estimados, una jornada con costos cargados
  */
 
@@ -30,6 +30,8 @@ export type EventoPedidos =
   | { tipo: 'sincronizado'; datos: unknown }
   | { tipo: 'destino-ubicado'; datos: { id: number; lat: number; lng: number; revisar: boolean } }
   | { tipo: 'destino-editado'; datos: unknown }
+  /** Se editó el depósito (Configuración): si se movió, cambian la matriz, el dibujo y las ETAs del plan. */
+  | { tipo: 'deposito-editado'; datos: { id: number; lat: number; lng: number } }
   /** Cambió la zona de reparto (Configuración): cambian los destinos fuera de zona. */
   | { tipo: 'zona-cambiada'; datos: { fuera: number } }
   /** El WMS avisó que estos pedidos están (o ya no están) listos para despachar. */

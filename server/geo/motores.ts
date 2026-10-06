@@ -33,6 +33,11 @@ export function metrosEntre(a: LatLng, b: LatLng): number {
   return 2 * R * Math.asin(Math.sqrt(s))
 }
 
+/** Lo mismo que esEstimada (el nombre que usa el planificador): la estimación de cuando OSRM no respondió. */
+export function esEstimado(resultado: object): boolean {
+  return esEstimada(resultado as { estimada?: boolean })
+}
+
 export class MotorDistancia implements MotorRuteo {
   readonly nombre = 'distancia'
   constructor(

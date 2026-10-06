@@ -26,7 +26,7 @@ import { duracion, entero, hhmm, km, numero, pct, pesos } from '@/lib/formato'
 import { Boton } from '@/ui/Boton'
 import { Panel } from '@/ui/Panel'
 import { Pista } from '@/ui/Pista'
-import { vueltaDelPlan } from './modelo'
+import { numeroDeVuelta, vueltaDelPlan } from './modelo'
 import { BarraCarga } from './piezas'
 
 export type AccionesRuta = {
@@ -180,7 +180,7 @@ export function Ruta({
                 <Encabezado
                   id={`v:${vi}`}
                   vi={vi}
-                  numeroVuelta={vueltas.slice(0, vi + 1).filter((x) => x.length).length || vi + 1}
+                  numeroVuelta={numeroDeVuelta(vueltas, vi)}
                   vp={vueltaDelPlan(vueltas, plan, vi)}
                   jornada={jornada}
                   plan={plan}

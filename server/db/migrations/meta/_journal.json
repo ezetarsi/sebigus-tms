@@ -36,6 +36,13 @@
       "when": 1791249667752,
       "tag": "0004_costos",
       "breakpoints": true
+    },
+    {
+      "idx": 5,
+      "version": "7",
+      "when": 1791254291934,
+      "tag": "0005_planificar-ui",
+      "breakpoints": true
     }
   ]
 }

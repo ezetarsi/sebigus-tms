@@ -10,7 +10,9 @@ import { pesos } from '@/lib/formato'
 import { Boton } from '@/ui/Boton'
 import { Campo, Etiqueta } from '@/ui/Campo'
 import { Dialogo } from '@/ui/Dialogo'
+import { escribirNumero, leerNumero, leerNumerosJornada } from './numeros'
 import { Segmentado } from './piezas'
+import type { Mutar } from './sincro'
 import { pedir } from './usePlan'
 
 function Grupo({ titulo, children }: { titulo: string; children: ReactNode }) {
@@ -27,56 +29,51 @@ export function EditarJornada({
   fecha,
   editable,
   alCerrar,
-  alGuardar,
+  mutar,
 }: {
   jornada: JornadaDia
   fecha: string
   editable: boolean
   alCerrar: () => void
-  alGuardar: (d: PlanDia) => void
+  /** Va por la cola del plan: guarda antes lo del mapa y no pisa lo que se toque mientras tanto. */
+  mutar: Mutar
 }) {
   const [f, setF] = useState({
     inicio: hhmm(jornada.inicioMin),
     finModo: jornada.finModo,
-    capacidadBultos: jornada.capacidadBultos?.toString() ?? '',
-    vueltasMax: String(jornada.vueltasMax),
-    extraMaxMin: String(jornada.extraMaxMin),
-    pagasHoras: String(jornada.pagasMin / 60),
-    cargaMin: String(jornada.cargaMin),
-    costoServicio: String(Math.round(jornada.costoServicio)),
-    costoHoraExtra: String(Math.round(jornada.costoHoraExtra)),
-    costoRegresoOperario: String(Math.round(jornada.costoRegresoOperario)),
+    capacidadBultos: escribirNumero(jornada.capacidadBultos),
+    vueltasMax: escribirNumero(jornada.vueltasMax),
+    extraMaxMin: escribirNumero(jornada.extraMaxMin),
+    pagasHoras: escribirNumero(jornada.pagasMin / 60),
+    cargaMin: escribirNumero(jornada.cargaMin),
+    costoServicio: escribirNumero(Math.round(jornada.costoServicio)),
+    costoHoraExtra: escribirNumero(Math.round(jornada.costoHoraExtra)),
+    costoRegresoOperario: escribirNumero(Math.round(jornada.costoRegresoOperario)),
     choferNombre: jornada.choferNombre ?? '',
     choferTelefono: jornada.choferTelefono ?? '',
     notas: jornada.notas ?? '',
   })
   const [guardando, setGuardando] = useState(false)
   const set = (k: keyof typeof f) => (e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) => setF((x) => ({ ...x, [k]: e.target.value }))
-  const num = (s: string) => (s.trim() === '' ? null : Number(s.replace(',', '.')))
+  /** El número de un campo (a la argentina: punto de miles, coma decimal) para mostrar mientras se escribe. */
+  const num = (s: string) => {
+    const n = leerNumero(s)
+    return n == null || Number.isNaN(n) ? null : n
+  }
 
   const guardar = async () => {
     const inicio = deHhmm(f.inicio)
     if (inicio == null) return toast.error('La hora de citación tiene que ser HH:MM.')
-    const cuerpo = editable
-      ? {
-          inicioMin: inicio,
-          finModo: f.finModo,
-          capacidadBultos: num(f.capacidadBultos),
-          vueltasMax: num(f.vueltasMax) ?? 1,
-          extraMaxMin: num(f.extraMaxMin) ?? 0,
-          pagasMin: Math.round((num(f.pagasHoras) ?? 8) * 60),
-          cargaMin: num(f.cargaMin) ?? 0,
-          costoServicio: num(f.costoServicio) ?? 0,
-          costoHoraExtra: num(f.costoHoraExtra) ?? 0,
-          costoRegresoOperario: num(f.costoRegresoOperario) ?? 0,
-          choferNombre: f.choferNombre.trim() || null,
-          choferTelefono: f.choferTelefono.trim() || null,
-          notas: f.notas.trim() || null,
-        }
-      : { choferNombre: f.choferNombre.trim() || null, choferTelefono: f.choferTelefono.trim() || null, notas: f.notas.trim() || null }
+    const chofer = { choferNombre: f.choferNombre.trim() || null, choferTelefono: f.choferTelefono.trim() || null, notas: f.notas.trim() || null }
+    let cuerpo: Record<string, unknown> = chofer
+    if (editable) {
+      const numeros = leerNumerosJornada(f)
+      if ('error' in numeros) return toast.error(numeros.error)
+      cuerpo = { inicioMin: inicio, finModo: f.finModo, ...numeros.valores, ...chofer }
+    }
     setGuardando(true)
     try {
-      alGuardar(await pedir<PlanDia>(`/api/planes/${fecha}/jornadas/${jornada.id}`, 'PATCH', cuerpo))
+      await mutar(() => pedir<PlanDia>(`/api/planes/${fecha}/jornadas/${jornada.id}`, 'PATCH', cuerpo))
       alCerrar()
     } catch (e) {
       toast.error((e as Error).message)
@@ -136,7 +133,7 @@ export function EditarJornada({
             </label>
             <label className="block">
               <Etiqueta ayuda="(sugerido)">Extra máxima, min</Etiqueta>
-              <Campo inputMode="numeric" value={f.extraMaxMin} onChange={set('extraMaxMin')} disabled={!editable} />
+              <Campo inputMode="decimal" value={f.extraMaxMin} onChange={set('extraMaxMin')} disabled={!editable} />
             </label>
           </div>
         </Grupo>
@@ -144,31 +141,31 @@ export function EditarJornada({
           <div className="grid grid-cols-2 gap-3">
             <label className="block">
               <Etiqueta>Bultos por vuelta</Etiqueta>
-              <Campo inputMode="numeric" placeholder="sin límite" value={f.capacidadBultos} onChange={set('capacidadBultos')} disabled={!editable} />
+              <Campo inputMode="decimal" placeholder="sin límite" value={f.capacidadBultos} onChange={set('capacidadBultos')} disabled={!editable} />
             </label>
             <label className="block">
               <Etiqueta>Vueltas máximas</Etiqueta>
-              <Campo inputMode="numeric" value={f.vueltasMax} onChange={set('vueltasMax')} disabled={!editable} />
+              <Campo inputMode="decimal" value={f.vueltasMax} onChange={set('vueltasMax')} disabled={!editable} />
             </label>
           </div>
           <label className="block">
             <Etiqueta>Minutos de carga en el depósito (por vuelta)</Etiqueta>
-            <Campo inputMode="numeric" value={f.cargaMin} onChange={set('cargaMin')} disabled={!editable} />
+            <Campo inputMode="decimal" value={f.cargaMin} onChange={set('cargaMin')} disabled={!editable} />
           </label>
         </Grupo>
         <Grupo titulo="Costos">
           <label className="block">
             <Etiqueta ayuda={servicio ? `(${pesos(servicio)})` : undefined}>Servicio por el día</Etiqueta>
-            <Campo inputMode="numeric" value={f.costoServicio} onChange={set('costoServicio')} disabled={!editable} />
+            <Campo inputMode="decimal" value={f.costoServicio} onChange={set('costoServicio')} disabled={!editable} />
           </label>
           <div className="grid grid-cols-2 gap-3">
             <label className="block">
               <Etiqueta ayuda={`(${pctExtra} %)`}>Hora extra</Etiqueta>
-              <Campo inputMode="numeric" value={f.costoHoraExtra} onChange={set('costoHoraExtra')} disabled={!editable} />
+              <Campo inputMode="decimal" value={f.costoHoraExtra} onChange={set('costoHoraExtra')} disabled={!editable} />
             </label>
             <label className="block">
               <Etiqueta>Uber del operario</Etiqueta>
-              <Campo inputMode="numeric" value={f.costoRegresoOperario} onChange={set('costoRegresoOperario')} disabled={!editable} />
+              <Campo inputMode="decimal" value={f.costoRegresoOperario} onChange={set('costoRegresoOperario')} disabled={!editable} />
             </label>
           </div>
         </Grupo>
