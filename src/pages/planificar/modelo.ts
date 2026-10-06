@@ -6,6 +6,7 @@
 import type { JornadaPlan, VueltaPlan } from '@shared/optimizador/tipos'
 import type { FueraDelMapa, TipoEntrega } from '@shared/alcance'
 import { asignacionDeParadas, claveVuelta } from '@shared/planes/armar'
+import { duracion } from '@shared/tiempo'
 import type { AsignacionJornada, DestinoFueraDelMapa, DestinoPlan, ItemAsignacion, MatrizPlan, ParadaDia, PedidoPlan, PlanDia } from '@shared/planes/tipos'
 
 export type Asig = AsignacionJornada[]
@@ -433,6 +434,35 @@ export function tramos(plan: JornadaPlan): Tramo[] {
     salida.push({ tipo: 'fantasma', desde: plan.fin, hasta: plan.fin + plan.regresoNoPagoMin, vuelta: plan.vueltas.length })
   }
   return salida
+}
+
+// ───────────────────────────── La extra del día ─────────────────────────────
+
+export type TonoExtra = 'rojo' | 'naranja' | 'verde'
+
+/**
+ * Cómo se muestra la extra (de un camión o del día): roja sólo si se paga; la que queda dentro de la
+ * tolerancia (no se paga) va en naranja y lo dice; sin extra, verde.
+ */
+export function extraDelDia(extraMin: number, extraPagaMin: number): { valor: string; tono: TonoExtra; detalle: string } {
+  if (extraPagaMin > 0.5) return { valor: `+${duracion(extraMin)}`, tono: 'rojo', detalle: `se pagan ${duracion(extraPagaMin)}` }
+  if (extraMin > 0.5) return { valor: `+${duracion(extraMin)}`, tono: 'naranja', detalle: 'no se paga (tolerancia)' }
+  return { valor: '0', tono: 'verde', detalle: 'sin horas extra' }
+}
+
+/**
+ * Qué números de la barra no entran en `disponible` px: se van primero los de menos prioridad (el
+ * orden de `prioridad`, de más a menos importante), nunca se achican ni se pisan.
+ */
+export function queNoEntra(items: { clave: string; ancho: number }[], disponible: number, prioridad: readonly string[]): Set<string> {
+  const rango = (c: string) => (prioridad.includes(c) ? prioridad.indexOf(c) : prioridad.length)
+  const fuera = new Set<string>()
+  let libre = disponible
+  for (const x of [...items].sort((a, b) => rango(a.clave) - rango(b.clave))) {
+    if (x.ancho <= libre + 0.5) libre -= x.ancho
+    else fuera.add(x.clave)
+  }
+  return fuera
 }
 
 // ───────────────────────────── Filtros de pendientes ─────────────────────────────

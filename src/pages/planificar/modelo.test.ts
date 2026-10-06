@@ -11,6 +11,8 @@ import {
   alternarFija,
   claveDibujo,
   estadoTiempos,
+  extraDelDia,
+  queNoEntra,
   desdeDiasHabiles,
   filtrar,
   filtrarFuera,
@@ -396,5 +398,35 @@ describe('planes guardados (mientras no está la matriz)', () => {
     expect(planesDesactualizados(guardados, movido)).toEqual([1])
     // Un camión que no está en lo calculado no cuenta.
     expect(planesDesactualizados(guardados, new Map([[2, guardados.get(2)!]]))).toEqual([])
+  })
+})
+
+describe('la extra en la barra', () => {
+  it('roja sólo si se paga; dentro de la tolerancia es naranja y lo dice', () => {
+    expect(extraDelDia(498, 480)).toEqual({ valor: '+8 h 18 min', tono: 'rojo', detalle: 'se pagan 8 h' })
+    expect(extraDelDia(9, 0)).toEqual({ valor: '+9 min', tono: 'naranja', detalle: 'no se paga (tolerancia)' })
+    expect(extraDelDia(0, 0)).toEqual({ valor: '0', tono: 'verde', detalle: 'sin horas extra' })
+    // Menos de medio minuto no cuenta.
+    expect(extraDelDia(0.3, 0).tono).toBe('verde')
+  })
+})
+
+describe('los números que entran en la barra', () => {
+  const prioridad = ['costo', 'extra', 'camiones', 'horas', 'paradas']
+  const items = [
+    { clave: 'camiones', ancho: 105 },
+    { clave: 'paradas', ancho: 80 },
+    { clave: 'horas', ancho: 130 },
+    { clave: 'extra', ancho: 140 },
+    { clave: 'costo', ancho: 105 },
+  ]
+  it('si entra todo, no se esconde nada', () => {
+    expect(queNoEntra(items, 560, prioridad).size).toBe(0)
+  })
+  it('si no entra, se va entero el de menos prioridad (nunca el costo ni la extra)', () => {
+    expect([...queNoEntra(items, 540, prioridad)]).toEqual(['paradas'])
+    expect([...queNoEntra(items, 400, prioridad)].sort()).toEqual(['horas', 'paradas'])
+    expect(queNoEntra(items, 250, prioridad).has('costo')).toBe(false)
+    expect(queNoEntra(items, 250, prioridad).has('extra')).toBe(false)
   })
 })
