@@ -53,6 +53,15 @@ describe('chip de envío del chofer', () => {
     expect(hoja({ ...base, items: [item(1)], pausas: [pausa(5)] })).toContain('Logística está cambiando tu ruta')
   })
 
+  it('el recorrido del GPS sin enviar dice "1 punto" y "2 puntos"', () => {
+    const gps = (n: number): ItemCola => ({
+      ...item(1),
+      op: { tipo: 'posiciones', id: 'op-gps-xxxx', ts: 1, posiciones: Array.from({ length: n }, (_, i) => ({ ts: i, lat: -34.6, lng: -58.4 })) as never },
+    })
+    expect(hoja({ ...base, items: [gps(1)] })).toContain('Recorrido del GPS (1 punto)')
+    expect(hoja({ ...base, items: [gps(2)] })).toContain('Recorrido del GPS (2 puntos)')
+  })
+
   it('"Código vencido" sólo si venció el token de esta sesión', () => {
     expect(chip({ ...base, tokenVencido: 't' })).toContain('Código vencido')
     expect(chip({ ...base, tokenVencido: 'otro' })).not.toContain('Código vencido')

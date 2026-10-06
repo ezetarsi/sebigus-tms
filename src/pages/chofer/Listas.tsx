@@ -92,7 +92,7 @@ function describir(it: ItemCola, j: MiJornada | null): string {
   const op = it.op
   const parada = 'paradaId' in op && j ? j.vueltas.flatMap((v) => v.paradas).find((p) => p.id === op.paradaId) : null
   const otra = j && it.jornadaId !== j.id ? ' · de otra jornada' : ''
-  if (op.tipo === 'posiciones') return `${NOMBRE_OP.posiciones} (${entero(op.posiciones.length)} puntos)${otra}`
+  if (op.tipo === 'posiciones') return `${NOMBRE_OP.posiciones} (${entero(op.posiciones.length)} ${op.posiciones.length === 1 ? 'punto' : 'puntos'})${otra}`
   return `${NOMBRE_OP[op.tipo]}${parada ? ` · ${parada.destino.nombre}` : ''}${op.tipo === 'gasto' ? ` · ${pesosExactos(op.importe)}` : ''}${it.foto ? ' · con foto' : ''}${otra}`
 }
 
