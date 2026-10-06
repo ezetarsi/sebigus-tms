@@ -102,6 +102,19 @@ describe('importarHistoriaOdoo', () => {
     expect(await filasDeCostos(base.db, { desde: '2026-09-01', hasta: '2026-09-30' })).toHaveLength(3)
   })
 
+  it('una hoja de ruta que sale de la citación en Odoo deja de sumar bultos y remitos', async () => {
+    const sinHoja = lecturaChica()
+    sinHoja.hojasRuta = sinHoja.hojasRuta!.filter((h) => h.id !== 11)
+    sinHoja.lineasHojaRuta = sinHoja.lineasHojaRuta!.filter((x) => x.roadmap_id !== 11)
+    await importarHistoriaOdoo(base.db, sinHoja, P)
+    const f101 = (await filasDeCostos(base.db, { desde: '2026-09-01', hasta: '2026-09-01' })).find((f) => f.citacion === 'CT/101')!
+    expect(f101).toMatchObject({ bultos: 0, remitos: 0, paradas: 0 })
+    expect(f101.avisos.map((a) => a.codigo)).toContain('sin_hoja')
+    expect((await base.db.select().from(odooHojasRuta)).map((h) => h.odooId).sort()).toEqual([12, 13])
+    await importarHistoriaOdoo(base.db, lecturaChica(), P)
+    expect(await base.db.select().from(odooHojasRuta)).toHaveLength(3)
+  })
+
   it('una citación que vuelve un rato a borrador (para corregirla) no pierde sus gastos ni lo cargado a mano', async () => {
     const [antes] = await base.db.select().from(jornadas).where(eq(jornadas.odooCitacionId, 102))
     await base.db.insert(gastos).values({ jornadaId: antes.id, tipo: 'estacionamiento', importe: 2_500 })

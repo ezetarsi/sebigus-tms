@@ -333,7 +333,12 @@ export async function importarHistoriaOdoo(db: Db, l: LecturaOdoo, p: Parametros
         }
       }
 
-      // ── Hojas de ruta y renglones.
+      // ── Hojas de ruta y renglones. Las que ya no son de esta citación (borradas en Odoo o pasadas a
+      // otra) dejan de contar sus bultos y remitos.
+      const vigentes = hs.map((h) => h.id)
+      await tx
+        .delete(odooHojasRuta)
+        .where(vigentes.length ? and(eq(odooHojasRuta.jornadaId, jornadaId), notInArray(odooHojasRuta.odooId, vigentes)) : eq(odooHojasRuta.jornadaId, jornadaId))
       for (const h of hs) {
         const valoresHoja = {
           jornadaId,
