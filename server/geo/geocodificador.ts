@@ -93,7 +93,17 @@ type GeorefDireccion = {
 
 type GeorefLocalidad = { nombre: string; provincia_id: string; departamento_nombre: string | null }
 
-type NominatimLugar = { lat: string; lon: string; display_name: string; addresstype?: string; type?: string; class?: string; category?: string }
+export type NominatimLugar = {
+  lat: string
+  lon: string
+  display_name: string
+  addresstype?: string
+  type?: string
+  class?: string
+  category?: string
+  /** Con addressdetails=1: la calle y la altura que encontró. */
+  address?: { road?: string; pedestrian?: string; house_number?: string }
+}
 
 /** Distancia de edición (para tolerar IRIGOYEN/YRIGOYEN). */
 function lev(x: string, y: string): number {
@@ -454,7 +464,7 @@ export class GeocodificadorEncadenado implements Geocodificador {
     // Política de uso: 1 consulta por segundo, User-Agent identificable.
     const tarea = this.colaNominatim.then(async () => {
       await new Promise((ok) => setTimeout(ok, this.opciones.pausaNominatimMs ?? 1100))
-      const params = new URLSearchParams({ q, format: 'jsonv2', limit: String(limite), countrycodes: 'ar', addressdetails: '0' })
+      const params = new URLSearchParams({ q, format: 'jsonv2', limit: String(limite), countrycodes: 'ar', addressdetails: '1' })
       if (this.opciones.nominatimEmail) params.set('email', this.opciones.nominatimEmail)
       const r = await this.f(`${this.opciones.nominatimUrl ?? 'https://nominatim.openstreetmap.org'}/search?${params}`, {
         headers: { 'User-Agent': 'TMS-Sebigus/0.1 (tms.sebigus.com.ar)' },
@@ -477,18 +487,7 @@ export class GeocodificadorEncadenado implements Geocodificador {
   private async nominatim(p: DireccionPartida): Promise<ResultadoGeo | null> {
     if (!p.nombreCalle) return null
     const lista = await this.nominatimPedir(this.textoNominatim(p), 1)
-    const g = lista[0]
-    if (!g) return null
-    const lat = Number(g.lat)
-    const lng = Number(g.lon)
-    const exacta = g.addresstype === 'building' || g.addresstype === 'house' || g.type === 'house'
-    // ¿Cayó donde dice la dirección?
-    const esperado = p.esCaba ? 'CIUDAD AUTONOMA DE BUENOS AIRES' : (p.partido ?? p.localidad)
-    const dondeDice = !esperado || plano(g.display_name).includes(plano(esperado))
-    let motivo: string | undefined
-    if (!exacta) motivo = 'Nominatim encontró la calle pero no la altura.'
-    else if (!dondeDice) motivo = `Nominatim la ubicó fuera de ${p.esCaba ? 'CABA' : (p.partido ?? p.localidad)}.`
-    return { lat, lng, fuente: 'nominatim', precision: exacta ? 'exacta' : 'calle', normalizada: g.display_name, dudosa: !exacta || !dondeDice, motivo }
+    return lista[0] ? juzgarNominatim(p, lista[0]) : null
   }
 
   // ───────────────────────────── Búsqueda ─────────────────────────────
@@ -545,6 +544,34 @@ export class GeocodificadorEncadenado implements Geocodificador {
       .slice(0, max)
       .map((x) => x.c)
   }
+}
+
+/** ¿El nombre tiene alguna palabra que no sea un número? ("CALLE 844" no: en OpenStreetMap puede figurar con su nombre). */
+const conNombre = (calle: string) => palabrasDeCalle(calle).todas.some((x) => !/^\d+$/.test(x))
+
+/**
+ * Lo que devolvió Nominatim, con las mismas reglas que Georef. Nominatim busca parecido y a veces
+ * devuelve otra calle con la casa ("1 DE MAYO 1500, Ciudadela" → "1, 256 - 25 de Mayo"; "Corrientes
+ * 1170" → la estación Corrientes, en Av. Pueyrredón): si la calle que encontró no es la pedida
+ * (mismaCalle), no sirve. Las calles numeradas no se comparan: "CALLE 844" de Solano es "José Andrés
+ * López" en OpenStreetMap. Si la casa es otra altura, no es exacta.
+ */
+export function juzgarNominatim(p: DireccionPartida, g: NominatimLugar): ResultadoGeo | null {
+  const calle = g.address?.road ?? g.address?.pedestrian
+  const pedidas = [p.nombreCalle, ...(p.entre ?? [])].filter(Boolean)
+  if (calle && conNombre(calle) && pedidas.every(conNombre) && !pedidas.some((c) => mismaCalle(c, calle))) return null
+  const casa = g.address?.house_number
+  const altura = casa ? Number(/\d+/.exec(casa)?.[0] ?? NaN) : NaN
+  const otraAltura = p.altura != null && !p.entre && Number.isFinite(altura) && Math.abs(altura - p.altura) > 10
+  const exacta = (g.addresstype === 'building' || g.addresstype === 'house' || g.type === 'house') && !otraAltura
+  // ¿Cayó donde dice la dirección?
+  const esperado = p.esCaba ? 'CIUDAD AUTONOMA DE BUENOS AIRES' : (p.partido ?? p.localidad)
+  const dondeDice = !esperado || plano(g.display_name).includes(plano(esperado))
+  let motivo: string | undefined
+  if (otraAltura) motivo = `Nominatim no tiene la altura ${p.altura} (encontró la ${casa}): sólo la calle.`
+  else if (!exacta) motivo = 'Nominatim encontró la calle pero no la altura.'
+  else if (!dondeDice) motivo = `Nominatim la ubicó fuera de ${p.esCaba ? 'CABA' : (p.partido ?? p.localidad)}.`
+  return { lat: Number(g.lat), lng: Number(g.lon), fuente: 'nominatim', precision: exacta ? 'exacta' : 'calle', normalizada: g.display_name, dudosa: !exacta || !dondeDice, motivo }
 }
 
 const punto = (g: GeorefDireccion) => ({ lat: g.ubicacion_lat!, lng: g.ubicacion_lon! })

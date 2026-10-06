@@ -6,7 +6,7 @@ import { openDatabase, type Database } from '../db/client'
 import { geocache } from '../db/schema'
 import { silentLogger } from '../log'
 import { partirDireccion, variantesCalle } from './direcciones'
-import { dentroDeAmba, GeocodificadorEncadenado, igualCalle, mismaCalle, normalizarClave } from './geocodificador'
+import { dentroDeAmba, GeocodificadorEncadenado, igualCalle, juzgarNominatim, mismaCalle, normalizarClave, type NominatimLugar } from './geocodificador'
 
 describe('partirDireccion', () => {
   const casos: [string, Partial<ReturnType<typeof partirDireccion>>][] = [
@@ -132,6 +132,31 @@ describe('igualCalle (se llama como la pedida, no sólo la contiene)', () => {
   for (const [pedida, georef, esperado] of casos) {
     it(`${pedida} ${esperado ? '=' : '≠'} ${georef}`, () => expect(igualCalle(pedida, georef)).toBe(esperado))
   }
+})
+
+describe('juzgarNominatim (lo que Nominatim devolvió de verdad, con addressdetails)', () => {
+  const casa = (road: string, numero: string | undefined, display: string): NominatimLugar => ({ lat: '-34.64', lon: '-58.54', display_name: display, addresstype: 'place', type: 'house', address: { road, house_number: numero } })
+
+  it('otra calle con la casa no sirve, aunque Nominatim la dé por casa', () => {
+    // "1 DE MAYO 1500" → la casa 1 de "25 de Mayo"; "Corrientes 1170" → la estación Corrientes, en Av. Pueyrredón.
+    expect(juzgarNominatim(partirDireccion('1° de Mayo 1500, 1702, Ciudadela'), casa('256 - 25 de Mayo', '1', '1, 256 - 25 de Mayo, Ciudadela, Partido de Tres de Febrero, Buenos Aires'))).toBeNull()
+    expect(juzgarNominatim(partirDireccion('Corrientes 1170, 1043, caba'), { ...casa('Avenida Pueyrredón', undefined, 'Corrientes, Avenida Pueyrredón, Balvanera, Ciudad Autónoma de Buenos Aires'), type: 'station', addresstype: 'railway' })).toBeNull()
+  })
+
+  it('la misma calle escrita entera sí ("Avenida Brigadier General Juan Manuel de Rosas")', () => {
+    const r = juzgarNominatim(partirDireccion('JUAN MANUEL DE ROSAS 5158, 1174, SAN JUSTO'), casa('Avenida Brigadier General Juan Manuel de Rosas', '5158', '5158, Avenida Brigadier General Juan Manuel de Rosas, San Justo, Partido de La Matanza, Buenos Aires'))
+    expect(r).toMatchObject({ precision: 'exacta', dudosa: false })
+  })
+
+  it('una calle numerada no se compara por el nombre ("CALLE 844" de Solano es "José Andrés López")', () => {
+    const r = juzgarNominatim(partirDireccion('CALLE 844 NRO. 2439  , -, SAN FRANCISCO SOLANO'), casa('Avenida José Andrés López', '2439', '2439, Avenida José Andrés López, San Francisco Solano, Partido de Quilmes, Buenos Aires'))
+    expect(r).toMatchObject({ precision: 'exacta' })
+  })
+
+  it('si la casa es otra altura, no es exacta', () => {
+    const r = juzgarNominatim(partirDireccion('Pergamino 3751, Villa Soldati'), casa('Pergamino', '120', '120, Pergamino, Villa Soldati, Ciudad Autónoma de Buenos Aires'))
+    expect(r).toMatchObject({ precision: 'calle', dudosa: true, motivo: expect.stringMatching(/altura 3751.*120/) })
+  })
 })
 
 // ───────────────────────────── Georef y Nominatim falsos ─────────────────────────────
