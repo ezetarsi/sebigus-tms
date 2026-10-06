@@ -28,15 +28,26 @@ Sólo deja de pasar a Odoo. Cada intento queda en el log y en la bitácora (`eve
 | `tms.transport` | Vehículos | `name`, patentes, `transport_type_id`, `transportista_id`, capacidades, `active` |
 | `tms.service` | Servicios (el de código `PG`) | `name`, `code` |
 | `tms.citation` | Citaciones de los últimos 45 días (para costos) | fecha, empresa, vehículo, horas, importes, estado |
+| `tms.roadmap`, `tms.roadmap.line` | Hojas de ruta de esas citaciones y sus renglones (costos), y el renglón de cada remito abierto aunque su citación sea más vieja | hoja: citación, vuelta, estado; renglón: remito, vuelta, bultos, `is_canceled`, `name` (Etiqueta) |
 
 Un remito que en Odoo ya tiene hoja de ruta se ve en el TMS como **planificado** (lo armaron a mano
-en Odoo), salvo que esa hoja sea de una citación que escribió el propio TMS: si el TMS lo soltó (se
+en Odoo), salvo que su renglón lo haya escrito el propio TMS (Etiqueta `TMS`): si el TMS lo soltó (se
 sacó la parada o el camión con el plan en borrador), sigue **pendiente** hasta que la próxima
-confirmación borre su renglón. Uno anulado (`estado_despacho = void`) o entregado (`delivery_state`)
-queda así y, si el camión todavía no salió hacia su parada, **sale de la parada**: no vuelve a
-planificado, no se carga y no va en la hoja de ruta. Si Odoo le cambia la dirección a un remito
-planificado: con el plan en borrador se suelta (se ofrece en el destino nuevo); con el camión
-confirmado o en la calle sigue en su parada.
+escritura borre su renglón. Lo que puso una persona sigue planificado aunque esté en una citación que
+creó el TMS o que se trajo con "Traer citaciones".
+
+Uno anulado (`estado_despacho = void`) o entregado (`delivery_state`) queda así y, si el camión
+**todavía no salió** hacia su parada, **sale de la parada**: no vuelve a planificado, no se carga y no
+va en la hoja de ruta. "Todavía no salió" es: la parada sigue pendiente y el plan es de un día que viene,
+o de hoy y todavía no llegó la hora de citación del camión (o está en borrador y no es de un día que ya
+pasó). La jornada pasa a "en curso" sólo desde la app del chofer: si el chofer no la usa, lo que Odoo
+marque entregado después de la hora de citación **queda en su parada** (viajó en ese camión y Costos lo
+cuenta). Una parada que se queda sin nada que entregar antes de que salga el camión sale del recorrido
+(hojas, app del chofer y Costos) y queda en la bitácora del camión (`parada.sin_remitos`); la hoja de
+ruta tampoco lista una parada que sólo tiene remitos anulados.
+
+Si Odoo le cambia la dirección a un remito planificado: con el plan en borrador se suelta (se ofrece en
+el destino nuevo); con el camión confirmado o en la calle sigue en su parada.
 
 El destino es el contacto de entrega: los remitos del mismo contacto en el mismo número de calle son
 un solo destino aunque la dirección venga escrita distinto. Los expresos se juntan por dirección.
@@ -105,6 +116,8 @@ una hoja por vuelta.
 **Idempotente.** Volver a confirmar (o confirmar después de mover algo) reconcilia contra lo que ya
 hay en todas las hojas de la citación: un remito que cambió de vuelta se actualiza, uno que salió del
 plan se borra (Odoo suelta el remito solo), uno nuevo se agrega, y si nada cambió no se escribe nada.
+Un remito anulado o entregado no se agrega nunca; si sigue en su parada (el camión ya salió, por ejemplo
+al volver a confirmar un día que ya pasó) su renglón queda como está: es lo que llevó el camión.
 Un remito que pasó de un camión a otro se mueve de una citación a la otra.
 **Lo que alguien cargó a mano en Odoo no se toca** (renglones sin la marca: retiros, muestras), salvo
 un remito que el plan también lleva en esa citación: el TMS lo adopta en vez de duplicarlo.
@@ -119,16 +132,27 @@ Avisos que vuelven al planificador (no frenan la escritura):
 
 Errores (esa jornada no se escribe; las demás sí): vehículo o transportista que no están en Odoo,
 citación ya **Despachada** (no se modifica), falta el servicio `PG`, más de 6 vueltas (Odoo admite
-del 1 al 6).
+del 1 al 6). Si el error llega con la citación ya creada (o adoptada), el TMS **guarda su número**
+igual; si se perdió la respuesta al crearla, toma la citación viva de ese camión ese día. Así, sacar
+después ese camión la cancela en vez de dejarla huérfana en Odoo.
 
 Una jornada **cancelada** en el TMS que ya tenía citación: se borran sus renglones (los remitos
-quedan libres) y se cancela la citación (`action_cancel`). En el planificador, **sacar un camión que
-ya tiene citación** (se confirmó antes, o vino de "Traer citaciones") no lo borra: lo deja cancelado
-(el plan, la validación y Costos lo ignoran) y la citación se cancela en Odoo al confirmar. Si se lo
-vuelve a sumar antes de confirmar, vuelve con su misma citación.
+quedan libres) y se cancela la citación (`action_cancel`); queda en la bitácora
+(`odoo.citacion_cancelada`). En el planificador, **sacar un camión que ya tiene citación** (se confirmó
+antes, vino de "Traer citaciones", o una escritura falló con la citación ya creada) no lo borra: lo deja
+cancelado (el plan, la validación y Costos lo ignoran) y la citación se cancela en Odoo al confirmar.
+Si con eso el plan se queda **sin camiones** (y entonces no se puede confirmar), se cancela en el
+momento. Confirmar avisa qué citaciones se van a cancelar. Si se lo vuelve a sumar, vuelve la misma
+jornada con lo que tenía (la hora y el importe de la citación o lo que cargó el analista) y su citación;
+si esa ya se canceló, al confirmar se crea otra.
+
+Con la escritura apagada el TMS no cancela nada: al confirmar avisa que la citación del camión sacado
+sigue viva en Odoo y que hay que cancelarla allá. Si igual se despacha en Odoo, la importación de Costos
+toma esa jornada como la historia de Odoo del día: el camión salió y se paga.
 
 Mientras se escribe un plan en Odoo, el plan no puede volver a borrador: lo que se cambiara en el
-medio no le llegaría a Odoo.
+medio no le llegaría a Odoo. Lo que se escribe de un mismo plan va de a uno (una cancelación y una
+confirmación no se cruzan).
 
 ### 2. Cuando el chofer marca una parada → `registrarParadaEnOdoo(parada)`
 
