@@ -1,8 +1,9 @@
 import { asc, eq } from 'drizzle-orm'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { crearUsuario } from '../auth'
 import { destinos, hitos, jornadas, paradas, planes, posiciones } from '../db/schema'
 import { crearEntorno, ingresar, nuevoId, sembrarJornada, type Entorno } from '../chofer/prueba'
+import { HUECO_GPS_APAGADO_MS } from '../../shared/seguimiento'
 import { fechaBA, minutoBA } from '../../shared/tiempo'
 import type { EstadoVivo } from '../../shared/chofer'
 import { estadoVivo } from './estado'
@@ -123,6 +124,30 @@ describe('seguimiento en vivo (servidor)', () => {
     // Alertas: GPS apagado y batería baja.
     const tipos = e.eventos.filter((x) => x.tipo === 'alerta').map((x) => (x.datos as { tipo: string }).tipo)
     expect(tipos).toEqual(expect.arrayContaining(['gps_apagado', 'bateria_baja']))
+  })
+
+  it('si el latido dice que apagó el GPS, se vuelve a mirar sola en cuanto ya es un hueco (sin esperar al vigilante)', () => {
+    const seg = seguimiento(e.ctx)
+    const mirar = vi.spyOn(seg, 'programar').mockImplementation(() => {})
+    vi.useFakeTimers({ toFake: ['setTimeout'] })
+    try {
+      const latido = (gps: boolean) => seg.latido(s.jornada.id, { ts: Date.now(), gps, primerPlano: true, bateria: 80, red: '4g', app: 'android' })
+      // Un latido común: se mira una vez y nada más.
+      latido(true)
+      vi.advanceTimersByTime(seg.esperaGpsApagadoMs + 1000)
+      expect(mirar).toHaveBeenCalledTimes(1)
+      // GPS apagado: se mira ahora (todavía no falta nada) y otra vez cuando ya pasó el rato del hueco.
+      latido(false)
+      expect(mirar).toHaveBeenCalledTimes(2)
+      expect(seg.esperaGpsApagadoMs).toBeGreaterThan(HUECO_GPS_APAGADO_MS)
+      vi.advanceTimersByTime(seg.esperaGpsApagadoMs - 100)
+      expect(mirar).toHaveBeenCalledTimes(2)
+      vi.advanceTimersByTime(200)
+      expect(mirar).toHaveBeenCalledTimes(3)
+    } finally {
+      vi.useRealTimers()
+      mirar.mockRestore()
+    }
   })
 
   it('ETA en vivo entre vueltas: suma el regreso al depósito y la carga de la vuelta (con sus bultos)', async () => {

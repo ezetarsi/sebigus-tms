@@ -371,7 +371,7 @@ const VELOCIDAD_PASO_MS = 15 / 3.6
 /** Lo que se da por sentado después del último dato del teléfono (manda cada pocos segundos). */
 const TOLERANCIA_SENAL_MS = 30_000
 /** Con el latido diciendo que el GPS está apagado, un hueco más largo que esto ya es "GPS apagado". */
-const HUECO_GPS_APAGADO_MS = 20_000
+export const HUECO_GPS_APAGADO_MS = 20_000
 /** Margen para decir que un botón del chofer cae en una estadía del GPS. */
 const MARGEN_BOTON_MS = 5 * 60_000
 const minutos = (ms: number) => ms / 60_000

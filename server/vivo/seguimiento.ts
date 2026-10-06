@@ -21,6 +21,7 @@ import { enSegundoPlano } from '../trabajos'
 import { calcularAlertas, proyectar, type AlertaVivo, type NivelAlerta } from '../../shared/chofer'
 import {
   AJUSTES_SEGUIMIENTO,
+  HUECO_GPS_APAGADO_MS,
   analizarRecorrido,
   calcularEtaVivo,
   cargasPorVuelta,
@@ -190,6 +191,8 @@ export class Seguimiento {
   pausaRuteoMs = 1100
   /** Cada cuánto, como mucho, se recalcula una jornada. */
   intervaloMs = 1500
+  /** Cuándo se vuelve a mirar una jornada cuyo latido dijo que el GPS está apagado (ya es un hueco). */
+  esperaGpsApagadoMs = HUECO_GPS_APAGADO_MS + 1500
 
   constructor(private ctx: Contexto) {
     // Los botones del chofer cambian las paradas: hay que volver a leerlas.
@@ -233,6 +236,9 @@ export class Seguimiento {
     if (c.latidos) insertarOrdenado(c.latidos, l)
     else c.latidosPendientes.push(l)
     this.programar(jornadaId)
+    // El teléfono avisa que apagó el GPS: en cuanto falten unos puntos ya es "GPS apagado". Sin puntos
+    // nuevos nada dispara otro análisis, así que se mira de nuevo pasado ese rato (no al vigilante).
+    if (l.gps === false) setTimeout(() => this.programar(jornadaId), this.esperaGpsApagadoMs).unref?.()
   }
 
   /** Recalcula pronto (agrupando: como mucho una vez cada `intervaloMs`). */
