@@ -27,6 +27,7 @@ import { MapaRuta } from './MapaRuta'
 import { pesosExactos } from './numeros'
 import { esNativo, Rastreo } from './nativo'
 import { PantallaCodigo } from './PantallaCodigo'
+import { registrarSinSenal } from './sinSenal'
 import { fmtBultos, horaDe, TarjetaDeposito, TarjetaParada } from './TarjetaParada'
 import { BotonGrande, Hoja, vibrar } from './ui'
 
@@ -84,6 +85,8 @@ export function Chofer() {
   useEffect(() => {
     void cola.iniciar().then(() => cola.ahora())
   }, [])
+  // Si el navegador recarga la pestaña sin señal, la app abre igual (sinSenal.ts).
+  useEffect(() => registrarSinSenal(), [])
 
   const entrar = (s: Sesion) => {
     guardarSesion(s)
