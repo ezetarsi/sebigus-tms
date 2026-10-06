@@ -20,6 +20,35 @@ export const ESTILOS = {
 /** AMBA. */
 export const CENTRO_INICIAL: [number, number] = [-58.45, -34.63]
 
+/** Los textos de MapLibre (pistas de los botones, el nombre del mapa para los lectores de pantalla…) en castellano. */
+export const TEXTOS_MAPA: Record<string, string> = {
+  'AttributionControl.ToggleAttribution': 'Mostrar u ocultar los créditos del mapa',
+  'AttributionControl.MapFeedback': 'Avisar un error en el mapa',
+  'FullscreenControl.Enter': 'Pantalla completa',
+  'FullscreenControl.Exit': 'Salir de pantalla completa',
+  'GeolocateControl.FindMyLocation': 'Dónde estoy',
+  'GeolocateControl.LocationNotAvailable': 'No se puede saber dónde estás',
+  'LogoControl.Title': 'Logo de MapLibre',
+  'Map.Title': 'Mapa',
+  'Marker.Title': 'Marcador',
+  'NavigationControl.ResetBearing': 'Arrastrá para girar el mapa; clic para volver al norte',
+  'NavigationControl.ZoomIn': 'Acercar',
+  'NavigationControl.ZoomOut': 'Alejar',
+  'Popup.Close': 'Cerrar',
+  'ScaleControl.Feet': 'pies',
+  'ScaleControl.Meters': 'm',
+  'ScaleControl.Kilometers': 'km',
+  'ScaleControl.Miles': 'millas',
+  'ScaleControl.NauticalMiles': 'mn',
+  'GlobeControl.Enable': 'Ver como globo',
+  'GlobeControl.Disable': 'Ver plano',
+  'TerrainControl.Enable': 'Mostrar el relieve',
+  'TerrainControl.Disable': 'Ocultar el relieve',
+  'CooperativeGesturesHandler.WindowsHelpText': 'Usá Ctrl + la rueda del mouse para acercar o alejar',
+  'CooperativeGesturesHandler.MacHelpText': 'Usá ⌘ + la rueda del mouse para acercar o alejar',
+  'CooperativeGesturesHandler.MobileHelpText': 'Usá dos dedos para mover el mapa',
+}
+
 type EstadoMapa = { mapa: MapaML | null; version: number }
 const Ctx = createContext<EstadoMapa>({ mapa: null, version: 0 })
 
@@ -56,6 +85,7 @@ export function Mapa({
       center: centro,
       zoom,
       attributionControl: { compact: true },
+      locale: TEXTOS_MAPA,
       dragRotate: false,
       pitchWithRotate: false,
       fadeDuration: 150,
