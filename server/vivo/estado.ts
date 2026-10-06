@@ -354,6 +354,7 @@ export async function entregasDeJornada(db: Executor, id: number): Promise<Entre
     const r = rem.filter((x) => x.paradaId === p.id)
     return {
       id: p.id,
+      destinoId: d.id,
       estado: p.estado,
       nombre: d.nombre,
       direccion: d.direccion,

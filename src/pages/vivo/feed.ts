@@ -6,14 +6,15 @@
  *    los desvíos, paradas no planificadas, excesos de velocidad, cortes de señal, GPS apagado, app
  *    cerrada y entregas fuera de secuencia son alertas con su nivel, que "siguen" mientras el hito no
  *    terminó. Si el servidor borra un hito (llegaron los puntos de un corte y no pasó), se va.
- *  - Lo que no pudo entregar (las paradas no entregadas, con el motivo).
+ *  - Lo que no pudo entregar (las paradas no entregadas, con el motivo) y lo que se entregó sin la foto
+ *    del remito firmado (con el motivo).
  *  - Las alertas activas de cada camión (el estado de cada 20 s y el SSE al instante): una fila por
  *    alerta (jornada y tipo) que se actualiza en el lugar, aunque cambie el número ("Va 46 min…",
  *    "45"…) o el nivel. Si hay un hito que es esa misma alerta (el desvío que sigue), es esa fila.
  *    Resuelta, queda unos minutos apagada y se va: no quedan alertas viejas que ya no aplican (y si
  *    es un hito que ya terminó, el corte que volvió o el desvío, es la fila de ese hito: no una más).
  */
-import { textoMotivo, type AlertaVivo, type DetalleJornada, type JornadaVivo, type NivelAlerta, type TipoAlerta } from '@shared/chofer'
+import { textoMotivo, textoSinFoto, type AlertaVivo, type DetalleJornada, type JornadaVivo, type NivelAlerta, type TipoAlerta } from '@shared/chofer'
 
 export type Aviso = {
   clave: string
@@ -202,10 +203,14 @@ export function armarFeed(detalles: Iterable<DetalleJornada>, vivas: AlertasViva
       if (esa) unidas.add(a.clave)
     }
     for (const p of d.paradas) {
-      if (p.estado !== 'no_entregada') continue
       const ts = p.salidaReal ?? p.llegadaReal
       if (!ts) continue
-      filas.push({ clave: `noentrega:${d.id}:${p.id}`, jornadaId: d.id, nivel: 'info', texto: `No pudo entregar en ${p.nombre}${p.motivo ? `: ${textoMotivo(p.motivo)}` : ''}`, ts, clase: 'alerta' })
+      if (p.estado === 'no_entregada') {
+        filas.push({ clave: `noentrega:${d.id}:${p.id}`, jornadaId: d.id, nivel: 'info', texto: `No pudo entregar en ${p.nombre}${p.motivo ? `: ${textoMotivo(p.motivo)}` : ''}`, ts, clase: 'alerta' })
+      } else if (p.sinFoto && (p.estado === 'entregada' || p.estado === 'parcial')) {
+        // La prueba de la entrega no está: logística lo tiene que ver (para reclamos y para facturar).
+        filas.push({ clave: `sinfoto:${d.id}:${p.id}`, jornadaId: d.id, nivel: 'atencion', texto: `Entregó en ${p.nombre} sin foto del remito: ${textoSinFoto(p.sinFoto)}`, ts, clase: 'alerta' })
+      }
     }
   }
   for (const a of vivas.values()) {

@@ -106,6 +106,18 @@ describe('feed de alertas', () => {
     expect(armarFeed([volvio], otro).filter((a) => a.activa).map((a) => a.clave)).toEqual(['alerta:7:desvio'])
   })
 
+  it('una entrega sin la foto del remito queda en el feed con su motivo (también después de recargar)', () => {
+    const d = detalle([], [
+      { id: 2, nombre: 'Almacén Pepe', estado: 'entregada', salidaReal: T(1500), sinFoto: { motivo: 'sin_firma' } },
+      // Con la foto que llegó después, o si no la pudo entregar, no.
+      { id: 3, nombre: 'Kiosco Tito', estado: 'no_entregada', salidaReal: T(1600), motivo: 'cerrado', sinFoto: null },
+    ])
+    const feed = armarFeed([d], new Map())
+    expect(feed.find((a) => a.clave === 'sinfoto:7:2')).toMatchObject({ nivel: 'atencion', clase: 'alerta', ts: T(1500), texto: 'Entregó en Almacén Pepe sin foto del remito: No le firmaron el remito' })
+    expect(feed.filter((a) => a.clave.startsWith('sinfoto:'))).toHaveLength(1)
+    expect(armarFeed([d], new Map())).toEqual(feed)
+  })
+
   it('un aviso sin clave no es una alerta que sigue (la no entrega sale de la parada)', () => {
     const v = conAlertaDelEvento(new Map(), 7, { nivel: 'info', texto: 'No pudo entregar en Kiosco', ts: T(5) })
     expect(v.size).toBe(0)

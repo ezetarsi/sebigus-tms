@@ -2,14 +2,16 @@
  * Línea de tiempo de una jornada, plan contra real: la banda de las horas pagas (y la extra en rojo),
  * los estados según el GPS (depósito, manejando, cliente, detenido, sin señal…), las paradas según el
  * plan, lo que detectó el GPS en cada una y lo que marcó el chofer con los botones, más la hora de
- * ahora (o la que se está repitiendo). Abajo, el detalle parada por parada.
+ * ahora (o la que se está repitiendo). Abajo, el detalle parada por parada, con las fotos de los remitos firmados
+ * (miniaturas que abren el visor) y las entregas sin foto con su motivo.
  */
-import { AlertTriangle, Camera } from 'lucide-react'
+import { AlertTriangle } from 'lucide-react'
 import { cn } from '@/lib/cn'
 import { contraPlan } from '@/lib/formato'
 import { duracion, hhmm } from '@shared/tiempo'
 import { estaCerrada, minutoDelPlan, textoMotivo, type DetalleJornada, type JornadaVivo } from '@shared/chofer'
 import { TEXTO_ESTADO, type EstadoSeguimiento } from '@shared/seguimiento'
+import { FotosEnFila, SinFoto } from './FotosParada'
 
 const COLOR_REAL: Record<string, string> = { entregada: 'bg-verde', parcial: 'bg-verde', no_entregada: 'bg-rojo', en_destino: 'bg-naranja' }
 
@@ -149,7 +151,7 @@ export function LineaTiempo({ d, j, ahora, repitiendo = false }: { d: DetalleJor
               <th className="py-1.5 pr-2 text-right font-medium">Contra el plan</th>
               <th className="py-1.5 pr-2 text-right font-medium">En el cliente</th>
               <th className="py-1.5 pr-2 font-medium">Qué pasó</th>
-              <th className="py-1.5 font-medium" />
+              <th className="py-1.5 text-right font-medium">Fotos</th>
             </tr>
           </thead>
           <tbody className="numeros divide-y divide-borde">
@@ -175,18 +177,15 @@ export function LineaTiempo({ d, j, ahora, repitiendo = false }: { d: DetalleJor
                     <EstadoParada estado={p.estado} />
                     {p.estado === 'no_entregada' && p.motivo && <span className="ml-1.5 text-rojo">{textoMotivo(p.motivo)}</span>}
                     {p.receptor && <span className="ml-1.5 text-suave">· {p.receptor}</span>}
+                    <SinFoto p={p} conMotivo />
                     {p.discrepancias.map((x) => (
                       <span key={x} className="ml-1.5 inline-flex items-center gap-0.5 text-naranja" title={x}>
                         <AlertTriangle className="size-3" /> {x}
                       </span>
                     ))}
                   </td>
-                  <td className="py-1.5 text-right">
-                    {p.foto && (
-                      <a href={p.foto} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 text-celeste hover:underline">
-                        <Camera className="size-3.5" /> foto
-                      </a>
-                    )}
+                  <td className="py-1 text-right whitespace-nowrap">
+                    <FotosEnFila p={p} nombre={p.nombre} />
                   </td>
                 </tr>
               )

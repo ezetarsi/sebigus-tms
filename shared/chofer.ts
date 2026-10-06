@@ -550,7 +550,7 @@ export type ParadaDetalle = {
 export type EntregaParada = Pick<
   ParadaDetalle,
   'id' | 'estado' | 'nombre' | 'direccion' | 'llegadaReal' | 'salidaReal' | 'receptor' | 'motivo' | 'nota' | 'bultos' | 'bultosEntregados' | 'remitos' | 'fotos' | 'fotosEsperadas' | 'sinFoto'
->
+> & { destinoId: number }
 
 /** Fotos del remito que llegaron de una parada (las del lugar, al no poder entregar, no cuentan). */
 export const fotosDelRemito = <F extends { tipo: TipoFoto }>(fotos: F[]): F[] => fotos.filter((f) => f.tipo === 'entrega')
