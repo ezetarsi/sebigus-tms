@@ -7,21 +7,26 @@
  * `operaciones_chofer`; si vuelve a llegar, se responde lo mismo sin tocar nada. Las posiciones no
  * pasan por esa tabla: el índice único (jornada, hora) ya las deduplica.
  */
-import { and, asc, eq, gte, inArray, lte, max, ne, notInArray, sql } from 'drizzle-orm'
-import type { Contexto } from '../contexto'
+import { and, asc, eq, gt, gte, inArray, isNotNull, lt, lte, max, min, ne, notInArray, sql } from 'drizzle-orm'
+import { revocarDispositivos } from '../auth'
+import type { ChoferSesion, Contexto } from '../contexto'
 import type { Db, Executor, Tx } from '../db/client'
 import { depositos, destinos, dispositivos, eventos, gastos, jornadas, latidos, operacionesChofer, paradas, pedidos, planes, posiciones, transportistas, vehiculos } from '../db/schema'
 import { seguimiento } from '../vivo/seguimiento'
-import { cerrarJornadaEnOdoo, registrarParadaEnOdoo } from '../odoo/escribir'
 import { enSegundoPlano } from '../trabajos'
 import {
   aprenderAtencion,
   calcularReal,
   CERRADAS,
+  CIERRE_DEL_DIA_MIN,
   estaCerrada,
+  MARGEN_TERMINE_MIN,
+  metrosEntre,
   metrosRecorridos,
   minutosEntre,
+  MOTIVO_SIN_MARCAR,
   textoMotivo,
+  ventanaDeLaJornada,
   type EstadoParadaChofer,
   type JornadaReal,
   type MiJornada,
@@ -30,7 +35,9 @@ import {
   type PosicionChofer,
   type TipoGastoChofer,
 } from '../../shared/chofer'
+import { fechaBA, hhmm, instanteBA } from '../../shared/tiempo'
 import { ErrorChofer, guardarFoto } from './fotos'
+import { anotarEscrituras, escribirPendientesEnOdoo } from './odoo'
 
 // ───────────────────────────── Mi jornada ─────────────────────────────
 
@@ -58,7 +65,14 @@ export async function cargarMiJornada(db: Db, jornadaId: number): Promise<MiJorn
     .where(eq(paradas.jornadaId, jornadaId))
     .orderBy(asc(paradas.vuelta), asc(paradas.orden))
   const ids = filasParadas.map((f) => f.p.id)
-  const remitos = ids.length ? await db.select().from(pedidos).where(inArray(pedidos.paradaId, ids)).orderBy(asc(pedidos.nombre)) : []
+  // Lo que Odoo anuló no se entrega: no se lista ni suma bultos (tampoco va en la hoja de carga).
+  const remitos = ids.length
+    ? await db
+        .select()
+        .from(pedidos)
+        .where(and(inArray(pedidos.paradaId, ids), ne(pedidos.estado, 'anulado')))
+        .orderBy(asc(pedidos.nombre))
+    : []
 
   const lista: ParadaChofer[] = filasParadas.map(({ p, d }) => {
     const r = remitos.filter((x) => x.paradaId === p.id)
@@ -112,6 +126,7 @@ export async function cargarMiJornada(db: Db, jornadaId: number): Promise<MiJorn
     geometria: j.geometria,
     real: j.real,
     servidor: new Date().toISOString(),
+    marcas: (({ desde, hasta }) => ({ desde: desde.toISOString(), hasta: hasta.toISOString() }))(ventanaDeLaJornada(fila.fecha, j.inicioMin)),
   }
 }
 
@@ -136,22 +151,44 @@ type Efectos = {
   jornada?: { estado: string; ts: Date }
   odooParadas: number[]
   cerrarOdoo: boolean
+  /** Se anotó algo para escribir en Odoo (server/chofer/odoo.ts). */
+  odooAnotado?: boolean
 }
 
-/** Hora del dispositivo, salvo que venga del futuro (reloj corrido): ahí manda la del servidor. */
-export function horaDispositivo(ts: number, ahora = Date.now()): Date {
-  return new Date(ts > ahora + 5 * 60_000 ? ahora : ts)
+/** Desfase del reloj del teléfono que se corrige: menos que esto es el ruido de la red. */
+const DESFASE_MINIMO_MS = 2 * 60_000
+/** Más que esto no es un reloj corrido (es otra fecha, otra zona): no se usa. */
+const DESFASE_MAXIMO_MS = 12 * 3600_000
+
+/**
+ * Hora del dispositivo. Si se sabe cuánto atrasa o adelanta su reloj (por sus latidos), se corrige; y si igual viene
+ * del futuro (reloj adelantado que todavía no se midió), manda la del servidor.
+ */
+export function horaDispositivo(ts: number, ahora = Date.now(), desfaseMs: number | null = null): Date {
+  const d = desfaseMs ?? 0
+  const corregida = Math.abs(d) >= DESFASE_MINIMO_MS && Math.abs(d) <= DESFASE_MAXIMO_MS ? ts + d : ts
+  return new Date(corregida > ahora + 5 * 60_000 ? ahora : corregida)
 }
 
 type FilaJornada = typeof jornadas.$inferSelect
 type FilaParada = typeof paradas.$inferSelect
+type JornadaConFecha = FilaJornada & { fecha: string; depositoId: number | null }
 
-async function jornadaParaEscribir(tx: Tx, jornadaId: number): Promise<FilaJornada> {
+const diaMes = (fecha: string) => `${fecha.slice(8, 10)}/${fecha.slice(5, 7)}`
+
+async function jornadaParaEscribir(tx: Tx, jornadaId: number): Promise<JornadaConFecha> {
   // FOR UPDATE: dos teléfonos con el mismo código no se pisan.
-  const [j] = await tx.select().from(jornadas).where(eq(jornadas.id, jornadaId)).for('update')
-  if (!j) throw new ErrorChofer(404, 'No encontré tu jornada.')
-  if (j.estado === 'cancelada' || j.estado === 'borrador') throw new ErrorChofer(409, 'Esta jornada ya no está activa. Hablá con logística.')
-  return j
+  const [f] = await tx
+    .select({ j: jornadas, fecha: planes.fecha, depositoId: planes.depositoId })
+    .from(jornadas)
+    .innerJoin(planes, eq(planes.id, jornadas.planId))
+    .where(eq(jornadas.id, jornadaId))
+    .for('update', { of: jornadas })
+  if (!f) throw new ErrorChofer(404, 'No encontré tu jornada.')
+  // 401 y no 409: la app guarda lo que tiene en la cola y pide el código otra vez (al reconfirmar, entra y lo manda).
+  if (f.j.estado === 'borrador') throw new ErrorChofer(401, 'Logística está cambiando tu ruta. Cuando la confirme, volvé a entrar con el código: lo que marcaste quedó guardado en el teléfono.')
+  if (f.j.estado === 'cancelada') throw new ErrorChofer(409, 'Esta jornada ya no está activa. Hablá con logística.')
+  return { ...f.j, fecha: f.fecha, depositoId: f.depositoId }
 }
 
 async function paradaDeJornada(tx: Tx, jornadaId: number, paradaId: number): Promise<FilaParada & { nombre: string; destinoId: number; atencionAprendidaMin: number | null }> {
@@ -166,14 +203,14 @@ async function paradaDeJornada(tx: Tx, jornadaId: number, paradaId: number): Pro
 }
 
 /** El chofer se olvidó de tocar "Iniciar" y ya está entregando: la jornada arranca con la primera acción. */
-async function iniciarSiHaceFalta(tx: Tx, j: FilaJornada, ts: Date, ef: Efectos): Promise<FilaJornada> {
+async function iniciarSiHaceFalta<J extends FilaJornada>(tx: Tx, j: J, ts: Date, ef: Efectos): Promise<J> {
   if (j.estado !== 'confirmada') return j
   const [nueva] = await tx.update(jornadas).set({ estado: 'en_curso', inicioReal: j.inicioReal ?? ts }).where(eq(jornadas.id, j.id)).returning()
   const ids = (await tx.select({ id: paradas.id }).from(paradas).where(eq(paradas.jornadaId, j.id))).map((x) => x.id)
   if (ids.length) await tx.update(pedidos).set({ estado: 'en_ruta', actualizado: new Date() }).where(and(inArray(pedidos.paradaId, ids), inArray(pedidos.estado, ['pendiente', 'planificado'])))
   await tx.update(planes).set({ estado: 'en_curso' }).where(and(eq(planes.id, j.planId), eq(planes.estado, 'confirmado')))
   ef.jornada = { estado: 'en_curso', ts }
-  return nueva
+  return { ...j, ...nueva }
 }
 
 /** La próxima parada sin cerrar (en el orden del plan) queda "en camino"; las demás abiertas, pendientes. */
@@ -190,7 +227,7 @@ async function marcarProxima(tx: Tx, jornadaId: number): Promise<void> {
   if (proxima && proxima.estado !== 'en_camino') await tx.update(paradas).set({ estado: 'en_camino' }).where(eq(paradas.id, proxima.id))
 }
 
-async function bitacora(tx: Tx, jornadaId: number, tipo: string, entidad: string | null, entidadId: number | null, datos: unknown) {
+async function bitacora(tx: Executor, jornadaId: number, tipo: string, entidad: string | null, entidadId: number | null, datos: unknown) {
   await tx.insert(eventos).values({ jornadaId, tipo, entidad, entidadId: entidadId == null ? null : String(entidadId), datos })
 }
 
@@ -199,11 +236,122 @@ function coords(op: Coordenadas) {
 }
 
 /**
- * Aplica una operación del chofer una sola vez. `foto` es opcional (entregada, no entregada, gasto).
+ * ¿Esa parada ya se cerró con una marca MÁS NUEVA (otra entrega o "no pude", con la hora del teléfono posterior)?
+ * Pasa con dos teléfonos en la misma jornada, o con uno que se quedó sin batería con la cola llena: lo que llega
+ * último no es lo último que pasó. Lo viejo no pisa lo nuevo (ni en los remitos ni en Odoo).
  */
-export async function procesarOperacion(ctx: Contexto, jornadaId: number, op: OpServidor, foto?: File | null): Promise<ResultadoOp> {
+async function hayMarcaMasNueva(tx: Tx, jornadaId: number, paradaId: number, opId: string, ts: Date): Promise<boolean> {
+  const [otra] = await tx
+    .select({ id: operacionesChofer.id })
+    .from(operacionesChofer)
+    .where(
+      and(
+        eq(operacionesChofer.jornadaId, jornadaId),
+        eq(operacionesChofer.paradaId, paradaId),
+        inArray(operacionesChofer.tipo, ['entregada', 'no_entregada']),
+        ne(operacionesChofer.id, opId),
+        gt(operacionesChofer.ts, ts),
+        isNotNull(operacionesChofer.resultado),
+      ),
+    )
+    .limit(1)
+  return !!otra
+}
+
+/**
+ * La última marca real de una jornada hasta `hasta` (el cierre de su día, o la hora de un "Terminé"): cuándo se liberó
+ * el camión si el chofer no tocó "Terminé" a tiempo. Es la más nueva de las salidas y llegadas de sus paradas (si
+ * entregó en A a las 10 y llegó a B a las 12 y se quedó sin batería, estuvo hasta las 12); si no marcó ninguna, la
+ * última posición del GPS (o el inicio). Con fin en el depósito, si el GPS lo muestra volviendo al depósito después
+ * de la última parada, la primera posición ahí.
+ */
+export async function ultimaMarcaReal(db: Executor, j: Pick<JornadaConFecha, 'id' | 'inicioReal' | 'finModo' | 'depositoId'>, hasta: Date): Promise<Date | null> {
+  const [{ salida }] = await db
+    .select({ salida: max(paradas.salidaReal) })
+    .from(paradas)
+    .where(and(eq(paradas.jornadaId, j.id), lte(paradas.salidaReal, hasta)))
+  const [{ llegada }] = await db
+    .select({ llegada: max(paradas.llegadaReal) })
+    .from(paradas)
+    .where(and(eq(paradas.jornadaId, j.id), lte(paradas.llegadaReal, hasta)))
+  const ultimaParada = salida && llegada ? (salida > llegada ? salida : llegada) : (salida ?? llegada ?? null)
+  const filtro = [eq(posiciones.jornadaId, j.id), lte(posiciones.ts, hasta)]
+  if (ultimaParada) {
+    if (j.finModo !== 'deposito') return ultimaParada
+    const dep = await depositoDelPlan(db, j.depositoId)
+    if (!dep) return ultimaParada
+    const despues = await db
+      .select({ ts: posiciones.ts, lat: posiciones.lat, lng: posiciones.lng })
+      .from(posiciones)
+      .where(and(...filtro, gt(posiciones.ts, ultimaParada)))
+      .orderBy(asc(posiciones.ts))
+    const enElDeposito = despues.find((p) => metrosEntre(p, dep) <= 300)
+    return enElDeposito?.ts ?? ultimaParada
+  }
+  const [{ ultima }] = await db.select({ ultima: max(posiciones.ts) }).from(posiciones).where(and(...filtro))
+  if (ultima) return ultima
+  return j.inicioReal && j.inicioReal <= hasta ? j.inicioReal : null
+}
+
+/**
+ * Cierra las paradas que quedaron abiertas (no se entregaron) y pasa sus remitos a "no entregado", que Planificar
+ * vuelve a ofrecer. Lo que Odoo anuló o ya entregó no se toca.
+ */
+async function cerrarParadasAbiertas(tx: Tx, jornadaId: number, motivo: MotivoNoEntrega, nota: string, ts: Date, ef: Efectos, avisarOdoo: boolean): Promise<number> {
+  const abiertas = await tx
+    .select({ id: paradas.id, nombre: destinos.nombre })
+    .from(paradas)
+    .innerJoin(destinos, eq(destinos.id, paradas.destinoId))
+    .where(and(eq(paradas.jornadaId, jornadaId), notInArray(paradas.estado, [...CERRADAS])))
+  if (!abiertas.length) return 0
+  const ids = abiertas.map((a) => a.id)
+  await tx
+    .update(paradas)
+    .set({ estado: 'no_entregada', motivo, nota: sql`coalesce(${paradas.nota}, ${nota})`, bultosEntregados: 0 })
+    .where(inArray(paradas.id, ids))
+  await tx
+    .update(pedidos)
+    .set({ estado: 'no_entregado', actualizado: new Date() })
+    .where(and(inArray(pedidos.paradaId, ids), notInArray(pedidos.estado, ['anulado', 'entregado'])))
+  for (const a of abiertas) {
+    ef.paradas.push({ paradaId: a.id, estado: 'no_entregada', ts, nombre: a.nombre, motivo })
+    if (avisarOdoo) ef.odooParadas.push(a.id)
+  }
+  return abiertas.length
+}
+
+/** Si ya no quedan jornadas vivas en el plan, el plan queda cerrado. */
+async function cerrarPlanSiTerminaron(tx: Tx, planId: number) {
+  const [{ vivas }] = await tx
+    .select({ vivas: sql<number>`count(*)::int` })
+    .from(jornadas)
+    .where(and(eq(jornadas.planId, planId), inArray(jornadas.estado, ['confirmada', 'en_curso'])))
+  if (vivas === 0) await tx.update(planes).set({ estado: 'cerrado' }).where(and(eq(planes.id, planId), inArray(planes.estado, ['confirmado', 'en_curso'])))
+}
+
+const NOTA_SIN_MARCAR_TERMINE = 'Quedó sin marcar: el chofer tocó "Terminé" sin ninguna otra marca.'
+const NOTA_SIN_MARCAR_CIERRE = 'Quedó sin marcar: la jornada no se cerró desde la app y se cerró sola al terminar el día.'
+
+/**
+ * Aplica una operación del chofer una sola vez. `foto` es opcional (entregada, no entregada, gasto). `sesion` es la
+ * del teléfono que la manda (cuánto atrasa su reloj).
+ *
+ * La hora del teléfono se valida contra el día del plan: nada antes de 3 h de la citación (una jornada de mañana no
+ * se puede empezar hoy) ni después de que cerró su día (las 4 de la mañana siguiente). Un "Terminé" tocado otro día,
+ * o más de 2 h después de su última marca real y del fin del plan (se olvidó y lo tocó a la noche), cierra con la
+ * última marca real, no con la hora en que se tocó. Con la jornada ya terminada entra lo que estaba en la cola de un
+ * teléfono sin señal, si se hizo antes del "Terminé" del chofer (o, si se cerró sola, en su día): no importa si ese
+ * teléfono quedó desconectado antes (al volver a borrador), lo que hizo el chofer no se pierde.
+ */
+export async function procesarOperacion(
+  ctx: Contexto,
+  jornadaId: number,
+  op: OpServidor,
+  foto?: File | null,
+  sesion: Pick<ChoferSesion, 'desfaseMs'> = {},
+): Promise<ResultadoOp> {
   const db = ctx.database.db
-  const ts = horaDispositivo(op.ts)
+  const ts = horaDispositivo(op.ts, Date.now(), sesion.desfaseMs ?? null)
   const paradaId = 'paradaId' in op ? op.paradaId : null
   const ef: Efectos = { paradas: [], odooParadas: [], cerrarOdoo: false }
 
@@ -219,6 +367,21 @@ export async function procesarOperacion(ctx: Contexto, jornadaId: number, op: Op
       return { ...(ya.resultado as ResultadoOp), repetida: true }
     }
     let j = await jornadaParaEscribir(tx, jornadaId)
+    const { desde, hasta } = ventanaDeLaJornada(j.fecha, j.inicioMin)
+    if (ts < desde) {
+      throw new ErrorChofer(409, `Tu jornada es del ${diaMes(j.fecha)} con citación a las ${hhmm(j.inicioMin)}: todavía no se puede marcar nada.`)
+    }
+    const fueraDelDia = ts > hasta
+    if (fueraDelDia && op.tipo !== 'terminar') {
+      throw new ErrorChofer(409, `Tu jornada es del ${diaMes(j.fecha)} y ese día ya cerró: esto no se registró. Avisale a logística.`)
+    }
+    // Jornada terminada: entra lo que se hizo antes de que el chofer tocara "Terminé" (la cola de un teléfono sin
+    // señal, aunque ese teléfono haya quedado desconectado antes, al volver a borrador). Si se cerró sola, todo lo de
+    // su día (ya filtrado arriba).
+    const termino = j.estado === 'terminada' ? await terminoDelChofer(tx, jornadaId, op.id) : null
+    if (op.tipo !== 'terminar' && termino && ts.getTime() > termino.getTime() + 60_000) {
+      throw new ErrorChofer(409, 'Tu jornada ya terminó: esto no se registró. Si falta algo, avisale a logística.')
+    }
     let resultado: ResultadoOp
     switch (op.tipo) {
       case 'iniciar': {
@@ -234,7 +397,8 @@ export async function procesarOperacion(ctx: Contexto, jornadaId: number, op: Op
         if (!estaCerrada(p.estado)) {
           await tx
             .update(paradas)
-            .set({ estado: 'en_destino', llegadaReal: p.llegadaReal ?? ts, ...coords(op) })
+            // Dos teléfonos: vale la llegada más temprana, llegue en el orden que llegue.
+            .set({ estado: 'en_destino', llegadaReal: p.llegadaReal && p.llegadaReal <= ts ? p.llegadaReal : ts, ...coords(op) })
             .where(eq(paradas.id, p.id))
           // Si había otra "en camino", ya no.
           await tx.update(paradas).set({ estado: 'pendiente' }).where(and(eq(paradas.jornadaId, jornadaId), eq(paradas.estado, 'en_camino'), ne(paradas.id, p.id)))
@@ -247,7 +411,18 @@ export async function procesarOperacion(ctx: Contexto, jornadaId: number, op: Op
       case 'entregada': {
         j = await iniciarSiHaceFalta(tx, j, ts, ef)
         const p = await paradaDeJornada(tx, jornadaId, op.paradaId)
-        const remitos = await tx.select({ id: pedidos.id, bultos: pedidos.bultos }).from(pedidos).where(eq(pedidos.paradaId, p.id))
+        if (await hayMarcaMasNueva(tx, jornadaId, p.id, op.id, ts)) {
+          // No cambia nada, pero la foto (la firma del remito) se guarda igual y queda en la bitácora.
+          const archivo = foto ? await guardarFoto(ctx, jornadaId, `parada-${p.id}-${op.id}`, foto) : null
+          await bitacora(tx, jornadaId, 'chofer.marca_vieja', 'parada', p.id, { ts, tipo: op.tipo, receptor: op.receptor ?? null, quedo: p.estado, foto: archivo })
+          resultado = { ok: true, repetida: false, estado: p.estado, paradaId: p.id }
+          break
+        }
+        // Lo que Odoo anuló no se entrega ni cuenta: queda anulado.
+        const remitos = await tx
+          .select({ id: pedidos.id, bultos: pedidos.bultos })
+          .from(pedidos)
+          .where(and(eq(pedidos.paradaId, p.id), ne(pedidos.estado, 'anulado')))
         const noEntregados = new Set((op.remitosNoEntregados ?? []).filter((id) => remitos.some((r) => r.id === id)))
         if (remitos.length && noEntregados.size === remitos.length) throw new ErrorChofer(422, 'Marcaste todos los remitos como no entregados: usá "No pude entregar".')
         const total = remitos.reduce((s, r) => s + r.bultos, 0)
@@ -289,6 +464,12 @@ export async function procesarOperacion(ctx: Contexto, jornadaId: number, op: Op
       case 'no_entregada': {
         j = await iniciarSiHaceFalta(tx, j, ts, ef)
         const p = await paradaDeJornada(tx, jornadaId, op.paradaId)
+        if (await hayMarcaMasNueva(tx, jornadaId, p.id, op.id, ts)) {
+          const archivo = foto ? await guardarFoto(ctx, jornadaId, `parada-${p.id}-${op.id}`, foto) : null
+          await bitacora(tx, jornadaId, 'chofer.marca_vieja', 'parada', p.id, { ts, tipo: op.tipo, motivo: op.motivo, quedo: p.estado, foto: archivo })
+          resultado = { ok: true, repetida: false, estado: p.estado, paradaId: p.id }
+          break
+        }
         const archivo = foto ? await guardarFoto(ctx, jornadaId, `parada-${p.id}-${op.id}`, foto) : null
         await tx
           .update(paradas)
@@ -304,7 +485,10 @@ export async function procesarOperacion(ctx: Contexto, jornadaId: number, op: Op
             ...coords(op),
           })
           .where(eq(paradas.id, p.id))
-        await tx.update(pedidos).set({ estado: 'no_entregado', actualizado: new Date() }).where(eq(pedidos.paradaId, p.id))
+        await tx
+          .update(pedidos)
+          .set({ estado: 'no_entregado', actualizado: new Date() })
+          .where(and(eq(pedidos.paradaId, p.id), ne(pedidos.estado, 'anulado')))
         await marcarProxima(tx, jornadaId)
         await bitacora(tx, jornadaId, 'chofer.no_entregada', 'parada', p.id, { ts, motivo: op.motivo, nota: op.nota, foto: archivo })
         ef.paradas.push({ paradaId: p.id, estado: 'no_entregada', ts, nombre: p.nombre, motivo: op.motivo })
@@ -313,61 +497,100 @@ export async function procesarOperacion(ctx: Contexto, jornadaId: number, op: Op
         break
       }
       case 'gasto': {
+        // El peaje vive sólo en `gastos` (lo que leen Costos, lo real y el cierre en Odoo): `jornadas.peajes` es el
+        // de la citación de Odoo o el que carga el analista. Sumarlo a los dos lo contaba dos veces.
         const archivo = foto ? await guardarFoto(ctx, jornadaId, `gasto-${op.id}`, foto) : null
         const [g] = await tx
           .insert(gastos)
           .values({ jornadaId, tipo: op.gasto, importe: op.importe, nota: op.nota?.trim() || null, comprobante: archivo, creado: ts, porChofer: true })
           .returning({ id: gastos.id })
-        if (op.gasto === 'peaje') await tx.update(jornadas).set({ peajes: sql`${jornadas.peajes} + ${op.importe}` }).where(eq(jornadas.id, jornadaId))
         await bitacora(tx, jornadaId, 'chofer.gasto', 'gasto', g.id, { ts, tipo: op.gasto, importe: op.importe })
         resultado = { ok: true, repetida: false, gastoId: g.id }
         break
       }
       case 'terminar': {
+        // Hasta dónde trabajó de verdad sin contar este "Terminé": la última marca real (de su día, si lo tocó otro día).
+        const ultima = await ultimaMarcaReal(tx, j, fueraDelDia ? hasta : ts)
+        const finPlan = instanteBA(j.fecha, j.plan?.fin ?? j.inicioMin + j.pagasMin)
+        const referencia = Math.max(ultima?.getTime() ?? 0, finPlan.getTime())
+        // Lo tocó otro día, o a la noche, mucho después de lo último que hizo y del fin del plan: se olvidó. No se paga
+        // hasta esa hora (sería casi todo extra): termina con la última marca real, como si se hubiera cerrado sola.
+        const tardio = fueraDelDia || ts.getTime() > referencia + MARGEN_TERMINE_MIN * 60_000
+        const arranco = j.estado === 'en_curso' || j.inicioReal != null
+        const fin = !tardio ? ts : arranco ? ultima : null
         if (j.estado !== 'terminada') {
-          j = await iniciarSiHaceFalta(tx, j, ts, ef)
-          // Lo que quedó sin visitar: no se entregó.
-          const abiertas = await tx
-            .select({ id: paradas.id, nombre: destinos.nombre })
-            .from(paradas)
-            .innerJoin(destinos, eq(destinos.id, paradas.destinoId))
-            .where(and(eq(paradas.jornadaId, jornadaId), notInArray(paradas.estado, [...CERRADAS])))
-          if (abiertas.length) {
-            const ids = abiertas.map((a) => a.id)
-            await tx
-              .update(paradas)
-              .set({ estado: 'no_entregada', motivo: 'sin_tiempo', nota: sql`coalesce(${paradas.nota}, 'Quedó sin visitar: la jornada terminó antes.')`, bultosEntregados: 0 })
-              .where(inArray(paradas.id, ids))
-            await tx.update(pedidos).set({ estado: 'no_entregado', actualizado: new Date() }).where(inArray(pedidos.paradaId, ids))
-            for (const a of abiertas) {
-              ef.paradas.push({ paradaId: a.id, estado: 'no_entregada', ts, nombre: a.nombre, motivo: 'sin_tiempo' })
-              ef.odooParadas.push(a.id)
-            }
-          }
-          await tx.update(jornadas).set({ estado: 'terminada', finReal: ts }).where(eq(jornadas.id, jornadaId))
+          if (!tardio) j = await iniciarSiHaceFalta(tx, j, ts, ef)
+          // Sin ninguna marca (nunca arrancó y lo tocó tarde): como el cierre automático, no se sabe qué pasó. A Odoo no
+          // se le dice "devuelto" ni se le cierra la citación con las horas del plan.
+          const sinMarcas = fin == null
+          // Si no, lo que quedó sin visitar no se entregó.
+          const sinVisitar = sinMarcas
+            ? await cerrarParadasAbiertas(tx, jornadaId, MOTIVO_SIN_MARCAR, NOTA_SIN_MARCAR_TERMINE, ts, ef, false)
+            : await cerrarParadasAbiertas(tx, jornadaId, 'sin_tiempo', 'Quedó sin visitar: la jornada terminó antes.', ts, ef, true)
+          await tx.update(jornadas).set({ estado: 'terminada', finReal: fin }).where(eq(jornadas.id, jornadaId))
           // ¿Terminaron todas las del día? El plan queda cerrado.
-          const [{ vivas }] = await tx
-            .select({ vivas: sql<number>`count(*)::int` })
-            .from(jornadas)
-            .where(and(eq(jornadas.planId, j.planId), inArray(jornadas.estado, ['confirmada', 'en_curso'])))
-          if (vivas === 0) await tx.update(planes).set({ estado: 'cerrado' }).where(and(eq(planes.id, j.planId), inArray(planes.estado, ['confirmado', 'en_curso'])))
+          await cerrarPlanSiTerminaron(tx, j.planId)
+          // Los teléfonos de esta jornada ya no la siguen: sólo ven cómo quedó y mandan lo que tenían en la cola.
+          await revocarDispositivos(tx, [jornadaId])
           ef.jornada = { estado: 'terminada', ts }
+          ef.cerrarOdoo = !sinMarcas
+          await bitacora(tx, jornadaId, 'chofer.terminar', 'jornada', jornadaId, { ts, fin, fueraDelDia, tardio, ...coords(op), sinVisitar })
+        } else if (fin && !termino) {
+          // Se había cerrado sola (el chofer no tocó "Terminé" ese día) y ahora llega su "Terminé" de la cola: su hora
+          // es mejor que la última marca.
+          await tx.update(jornadas).set({ finReal: fin }).where(eq(jornadas.id, jornadaId))
           ef.cerrarOdoo = true
-          await bitacora(tx, jornadaId, 'chofer.terminar', 'jornada', jornadaId, { ts, ...coords(op), sinVisitar: abiertas.length })
+          await bitacora(tx, jornadaId, 'chofer.terminar', 'jornada', jornadaId, { ts, fin, fueraDelDia, tardio, ...coords(op), despuesDelCierreAutomatico: true })
         }
         const real = await recalcularReal(tx, jornadaId)
         resultado = { ok: true, repetida: false, estado: 'terminada', real }
         break
       }
     }
-    // Llegó tarde algo de una jornada ya terminada (estaba sin señal): lo real se rehace.
-    if (op.tipo !== 'terminar' && j.estado === 'terminada') await recalcularReal(tx, jornadaId)
+    // Llegó tarde algo de una jornada ya terminada (estaba sin señal): lo real se rehace. Si su fin salió de las marcas
+    // (se cerró sola, o con un "Terminé" tardío), su inicio y su fin se recalculan con las que llegan ahora: sin inicio
+    // no se paga el servicio, y sin fin lo real pagaría hasta "ahora". Si cambia el fin, se vuelve a cerrar en Odoo.
+    if (op.tipo !== 'terminar' && j.estado === 'terminada') {
+      const [actual] = await tx.select({ inicioReal: jornadas.inicioReal, finReal: jornadas.finReal }).from(jornadas).where(eq(jornadas.id, jornadaId))
+      const finDeMarcas = !termino || !actual.finReal || actual.finReal.getTime() < termino.getTime() - 60_000
+      if (finDeMarcas) {
+        const inicioReal = actual.inicioReal ?? (op.tipo === 'gasto' ? null : ts)
+        const tope = termino && termino < hasta ? termino : hasta
+        const finReal = inicioReal ? await ultimaMarcaReal(tx, { ...j, inicioReal }, tope) : actual.finReal
+        if (inicioReal?.getTime() !== actual.inicioReal?.getTime() || finReal?.getTime() !== actual.finReal?.getTime()) {
+          await tx.update(jornadas).set({ inicioReal, finReal }).where(eq(jornadas.id, jornadaId))
+          if (finReal && finReal.getTime() !== actual.finReal?.getTime()) ef.cerrarOdoo = true
+        }
+      }
+      await recalcularReal(tx, jornadaId)
+    }
+    // Lo que va a Odoo se anota acá, con la marca: si la marca se guardó, la escritura queda pendiente.
+    ef.odooAnotado = await anotarEscrituras(tx, ctx, jornadaId, ef.odooParadas, ef.cerrarOdoo)
     await tx.update(operacionesChofer).set({ resultado }).where(eq(operacionesChofer.id, op.id))
     return resultado
   })
 
   if (!salida.repetida) publicarEfectos(ctx, jornadaId, ef)
   return salida
+}
+
+/**
+ * ¿Cuándo tocó "Terminé" el chofer (el primero que se aplicó, sin contar `opId`)? null = no lo tocó: la jornada sigue
+ * abierta o se cerró sola. Con la hora del teléfono: lo de la cola hecho antes de eso todavía es de la jornada.
+ */
+async function terminoDelChofer(db: Executor, jornadaId: number, opId?: string): Promise<Date | null> {
+  const [f] = await db
+    .select({ ts: min(operacionesChofer.ts) })
+    .from(operacionesChofer)
+    .where(
+      and(
+        eq(operacionesChofer.jornadaId, jornadaId),
+        eq(operacionesChofer.tipo, 'terminar'),
+        isNotNull(operacionesChofer.resultado),
+        ...(opId ? [ne(operacionesChofer.id, opId)] : []),
+      ),
+    )
+  return f?.ts ?? null
 }
 
 function publicarEfectos(ctx: Contexto, jornadaId: number, ef: Efectos) {
@@ -378,20 +601,147 @@ function publicarEfectos(ctx: Contexto, jornadaId: number, ef: Efectos) {
       ctx.bus.publicar({ canal: 'vivo', tipo: 'alerta', datos: { jornadaId, nivel: 'info', texto: `No pudo entregar en ${p.nombre}: ${textoMotivo(p.motivo)}`, ts: p.ts.toISOString() } })
     }
   }
-  for (const id of ef.odooParadas) enSegundoPlano(ctx, `Odoo: no pude registrar la parada ${id}`, registrarParadaEnOdoo(ctx, id))
-  if (ef.cerrarOdoo) enSegundoPlano(ctx, `Odoo: no pude cerrar la jornada ${jornadaId}`, cerrarJornadaEnOdoo(ctx, jornadaId))
+  if (ef.odooAnotado) enSegundoPlano(ctx, 'Odoo: lo que marcó el chofer', escribirPendientesEnOdoo(ctx))
+}
+
+// ───────────────────────────── Cierre del día ─────────────────────────────
+
+/**
+ * Cierra solas las jornadas de días que ya terminaron (pasadas las 4 de la mañana siguiente) que quedaron
+ * confirmadas o en curso: el chofer no usó la app, o no tocó "Terminé" (se quedó sin batería). Hace lo mismo que
+ * "Terminé" con lo que se sabe:
+ *  - el fin es la última marca real del día (la última salida de una parada o la última posición), no la hora del
+ *    cierre: no se pagan horas que nadie trabajó;
+ *  - las paradas sin marcar quedan "no entregada" (motivo 'sin_marcar') y sus remitos "no entregado": Planificar los
+ *    vuelve a ofrecer (lo que Odoo anuló o entregó no se toca). A Odoo no se le dice "devuelto": no se sabe qué pasó,
+ *    y Costos los sigue contando como planificados; la citación sí se cierra con la hora de la última marca si el
+ *    camión salió;
+ *  - se revocan los teléfonos y el código ya no sirve.
+ * No toca un plan que se confirmó después de que cerró su día (el analista lo confirma para registrar lo que salió con
+ * hoja en papel, o lo corrige): ese día no hubo nadie marcando en la app, sus remitos quedan planificados (no se
+ * vuelven a ofrecer) y el plan puede volver a borrador. Una jornada en curso (el chofer usó la app) se cierra siempre.
+ * Devuelve las jornadas que cerró.
+ */
+export async function cerrarJornadasVencidas(ctx: Contexto, ahora: Date = ctx.ahora?.() ?? new Date()): Promise<number[]> {
+  const db = ctx.database.db
+  // El día de una fecha cierra a las 4 de la mañana siguiente: las de antes de "ahora menos 4 h" ya cerraron.
+  const ultimoAbierto = fechaBA(new Date(ahora.getTime() - (CIERRE_DEL_DIA_MIN - 24 * 60) * 60_000))
+  const candidatas = await db
+    .select({ id: jornadas.id, estado: jornadas.estado, fecha: planes.fecha, inicioMin: jornadas.inicioMin, confirmado: planes.confirmado })
+    .from(jornadas)
+    .innerJoin(planes, eq(planes.id, jornadas.planId))
+    .where(and(eq(jornadas.origen, 'tms'), inArray(jornadas.estado, ['confirmada', 'en_curso']), lt(planes.fecha, ultimoAbierto)))
+    .orderBy(asc(jornadas.id))
+  const vencidas = candidatas.filter((c) => c.estado === 'en_curso' || !c.confirmado || c.confirmado <= ventanaDeLaJornada(c.fecha, c.inicioMin).hasta)
+  const cerradas: number[] = []
+  for (const { id } of vencidas) {
+    const ef: Efectos = { paradas: [], odooParadas: [], cerrarOdoo: false }
+    const cerro = await db.transaction(async (tx) => {
+      const [f] = await tx
+        .select({ j: jornadas, fecha: planes.fecha, depositoId: planes.depositoId })
+        .from(jornadas)
+        .innerJoin(planes, eq(planes.id, jornadas.planId))
+        .where(eq(jornadas.id, id))
+        .for('update', { of: jornadas })
+      if (!f || (f.j.estado !== 'confirmada' && f.j.estado !== 'en_curso')) return false
+      const j = { ...f.j, fecha: f.fecha, depositoId: f.depositoId }
+      const { hasta } = ventanaDeLaJornada(j.fecha, j.inicioMin)
+      const salio = j.estado === 'en_curso'
+      const fin = salio ? await ultimaMarcaReal(tx, j, hasta) : null
+      const sinMarcar = await cerrarParadasAbiertas(tx, id, MOTIVO_SIN_MARCAR, NOTA_SIN_MARCAR_CIERRE, fin ?? ahora, ef, false)
+      await tx.update(jornadas).set({ estado: 'terminada', finReal: fin }).where(eq(jornadas.id, id))
+      await cerrarPlanSiTerminaron(tx, j.planId)
+      await revocarDispositivos(tx, [id], ahora)
+      await bitacora(tx, id, 'jornada.cierre_automatico', 'jornada', id, { fin, sinMarcar, estadoAnterior: j.estado })
+      await recalcularReal(tx, id)
+      ef.jornada = { estado: 'terminada', ts: fin ?? ahora }
+      ef.cerrarOdoo = salio && fin != null
+      ef.odooAnotado = await anotarEscrituras(tx, ctx, id, [], ef.cerrarOdoo)
+      return true
+    })
+    if (!cerro) continue
+    cerradas.push(id)
+    publicarEfectos(ctx, id, ef)
+    ctx.log.info(`Jornada ${id}: se cerró sola (quedó abierta de un día que ya pasó).`)
+  }
+  return cerradas
 }
 
 // ───────────────────────────── Posiciones ─────────────────────────────
 
-/** Guarda un lote de posiciones (las repetidas se ignoran) y avisa la más nueva al mapa en vivo. */
-export async function guardarPosiciones(ctx: Contexto, jornadaId: number, lote: PosicionChofer[]): Promise<{ recibidas: number; nuevas: number }> {
+/** Lo que el GPS manda hasta unos minutos después del fin todavía es de la jornada (la vuelta del último punto). */
+const MARGEN_FIN_GPS_MS = 5 * 60_000
+
+/** Del futuro: más que esto adelante de la hora del servidor. */
+const TOLERANCIA_FUTURO_MS = 5 * 60_000
+
+/**
+ * Corrige las horas de un lote de posiciones con el reloj adelantado, sin que un punto suelto lo arrastre todo:
+ *  - la referencia es la mediana (baja) de los 5 puntos más nuevos: un punto con una hora rota (un año adelante) no la
+ *    mueve; un reloj adelantado sí (todos los puntos nuevos vienen corridos lo mismo);
+ *  - los que quedan muy por delante de la referencia son atípicos y no se guardan;
+ *  - si lo que queda sigue en el futuro, se corre TODO lo mismo (no se aplastan en la misma hora, que el índice único
+ *    dejaría en una sola posición) hasta que el más nuevo quede en la hora del servidor.
+ * Devuelve el lote corregido y cuántos puntos se descartaron.
+ */
+export function corregirHorasDelLote<P extends { ts: number }>(lote: P[], ahora: number): { posiciones: P[]; atipicas: number } {
+  if (!lote.length) return { posiciones: lote, atipicas: 0 }
+  const horas = lote.map((p) => p.ts).sort((a, b) => a - b)
+  const nuevas = horas.slice(-5)
+  const referencia = nuevas[Math.floor((nuevas.length - 1) / 2)]
+  const buenas = lote.filter((p) => p.ts <= Math.max(referencia, ahora) + TOLERANCIA_FUTURO_MS)
+  const mayor = Math.max(...buenas.map((p) => p.ts))
+  const corrimiento = mayor > ahora + TOLERANCIA_FUTURO_MS ? mayor - ahora : 0
+  return { posiciones: corrimiento ? buenas.map((p) => ({ ...p, ts: p.ts - corrimiento })) : buenas, atipicas: lote.length - buenas.length }
+}
+
+/**
+ * Hasta cuándo entran las posiciones de una jornada terminada: si el chofer tocó "Terminé", hasta el fin (más la vuelta
+ * del último punto); si se cerró sola, lo de su día (la cola de un teléfono sin señal).
+ */
+async function corteDelGps(db: Executor, jornadaId: number): Promise<number> {
+  const [f] = await db
+    .select({ finReal: jornadas.finReal, fecha: planes.fecha, inicioMin: jornadas.inicioMin })
+    .from(jornadas)
+    .innerJoin(planes, eq(planes.id, jornadas.planId))
+    .where(eq(jornadas.id, jornadaId))
+  if (!f) return 0
+  const termino = await terminoDelChofer(db, jornadaId)
+  if (termino) return (f.finReal ?? termino).getTime() + MARGEN_FIN_GPS_MS
+  return ventanaDeLaJornada(f.fecha, f.inicioMin).hasta.getTime()
+}
+
+/**
+ * Guarda un lote de posiciones (las repetidas se ignoran) y avisa la más nueva al mapa en vivo.
+ *
+ * - Reloj adelantado: ver corregirHorasDelLote.
+ * - Jornada terminada (`sesion.revocado`): sólo entra lo de antes del fin (la cola sin señal); lo de después no se
+ *   guarda (el teléfono del acompañante que sigue prendido no rastrea a nadie fuera de su jornada) y `despues` dice
+ *   cuántos.
+ */
+export async function guardarPosiciones(
+  ctx: Contexto,
+  jornadaId: number,
+  lote: PosicionChofer[],
+  sesion: Pick<ChoferSesion, 'revocado'> = {},
+): Promise<{ recibidas: number; nuevas: number; despues: number; atipicas: number }> {
   const db = ctx.database.db
   const ahora = Date.now()
-  const validas = lote
-    .filter((p) => Number.isFinite(p.lat) && Number.isFinite(p.lng) && Math.abs(p.lat) <= 90 && Math.abs(p.lng) <= 180 && !(p.lat === 0 && p.lng === 0))
-    .map((p) => ({ ...p, ts: horaDispositivo(p.ts, ahora).getTime() }))
-  if (!validas.length) return { recibidas: lote.length, nuevas: 0 }
+  const corregido = corregirHorasDelLote(
+    lote.filter((p) => Number.isFinite(p.lat) && Number.isFinite(p.lng) && Math.abs(p.lat) <= 90 && Math.abs(p.lng) <= 180 && !(p.lat === 0 && p.lng === 0)),
+    ahora,
+  )
+  let validas = corregido.posiciones
+  const atipicas = corregido.atipicas
+  if (!validas.length) return { recibidas: lote.length, nuevas: 0, despues: 0, atipicas }
+  let despues = 0
+  if (sesion.revocado) {
+    const corte = await corteDelGps(db, jornadaId)
+    const antes = validas.filter((p) => p.ts <= corte)
+    despues = validas.length - antes.length
+    validas = antes
+    if (!validas.length) return { recibidas: lote.length, nuevas: 0, despues, atipicas }
+  }
   const [{ ultima }] = await db.select({ ultima: max(posiciones.ts) }).from(posiciones).where(eq(posiciones.jornadaId, jornadaId))
   const filas = await db
     .insert(posiciones)
@@ -419,16 +769,44 @@ export async function guardarPosiciones(ctx: Contexto, jornadaId: number, lote: 
   }
   // Al seguimiento automático (geocercas, estados, ETA en vivo).
   if (filas.length) seguimiento(ctx).posiciones(jornadaId, filas.map((f) => ({ ...f, ts: f.ts.getTime(), recibido: f.recibido.getTime() })))
-  return { recibidas: lote.length, nuevas: filas.length }
+  return { recibidas: lote.length, nuevas: filas.length, despues, atipicas }
 }
 
-/** El latido del teléfono (cada ~60 s, aunque esté quieto): batería, red, GPS y si la app está adelante. */
+/** Una medición de desfase vale media hora: después se toma la próxima aunque sea peor (el reloj pudo cambiar). */
+const DESFASE_VIGENCIA_MS = 30 * 60_000
+
+/**
+ * Cuánto atrasa (+) o adelanta (−) el reloj del teléfono, con su latido: el latido sale en el momento (no pasa por la
+ * cola), así que hora del servidor − hora del teléfono es el desfase más la demora de la red. Se queda con la menor
+ * (la de menos demora) mientras sea reciente. Devuelve el desfase vigente.
+ */
+async function medirDesfase(db: Executor, tokenHash: string, tsTelefono: number, ahora: number): Promise<number | null> {
+  const muestra = Math.round(ahora - tsTelefono)
+  const [d] = await db.select({ desfaseMs: dispositivos.desfaseMs, desfaseEn: dispositivos.desfaseEn }).from(dispositivos).where(eq(dispositivos.tokenHash, tokenHash))
+  if (!d) return null
+  const vencida = !d.desfaseEn || ahora - d.desfaseEn.getTime() > DESFASE_VIGENCIA_MS
+  if (d.desfaseMs == null || vencida || muestra < d.desfaseMs) {
+    await db.update(dispositivos).set({ desfaseMs: muestra, desfaseEn: new Date(ahora) }).where(eq(dispositivos.tokenHash, tokenHash))
+    return muestra
+  }
+  return d.desfaseMs
+}
+
+/**
+ * El latido del teléfono (cada ~60 s, aunque esté quieto): batería, red, GPS y si la app está adelante. También mide
+ * el desfase de su reloj (con eso se corrigen las horas de sus marcas: un reloj atrasado no achica la extra). Con la
+ * jornada terminada no se guarda (410).
+ */
 export async function guardarLatido(
   ctx: Contexto,
   jornadaId: number,
   l: { ts: number; bateria?: number | null; cargando?: boolean | null; red?: string | null; gps?: boolean | null; primerPlano?: boolean | null; app?: string | null; version?: string | null },
+  sesion: Partial<Pick<ChoferSesion, 'revocado' | 'tokenHash'>> = {},
 ) {
-  const ts = horaDispositivo(l.ts)
+  if (sesion.revocado) throw new ErrorChofer(410, 'Tu jornada terminó: el teléfono ya no la sigue.')
+  const ahora = Date.now()
+  const desfase = sesion.tokenHash ? await medirDesfase(ctx.database.db, sesion.tokenHash, l.ts, ahora) : null
+  const ts = horaDispositivo(l.ts, ahora, desfase)
   await ctx.database.db.insert(latidos).values({ jornadaId, ts, bateria: l.bateria ?? null, cargando: l.cargando ?? null, red: l.red ?? null, gps: l.gps ?? null, primerPlano: l.primerPlano ?? null, app: l.app ?? null, version: l.version ?? null })
   const datos = { jornadaId, ts: ts.toISOString(), bateria: l.bateria ?? null, cargando: l.cargando ?? null, red: l.red ?? null, gps: l.gps ?? null, primerPlano: l.primerPlano ?? null, app: l.app ?? null }
   ctx.bus.publicar({ canal: 'vivo', tipo: 'latido', datos })
@@ -443,21 +821,34 @@ export async function recalcularReal(db: Executor, jornadaId: number, ahora = ne
   if (!f) return null
   const { j } = f
   const ps = await db
-    .select({
-      estado: paradas.estado,
-      llegadaReal: paradas.llegadaReal,
-      salidaReal: paradas.salidaReal,
-      bultosEntregados: paradas.bultosEntregados,
-      bultos: sql<number>`coalesce((select sum(${pedidos.bultos}) from ${pedidos} where ${pedidos.paradaId} = ${paradas.id}), 0)::float8`,
-    })
+    .select({ id: paradas.id, estado: paradas.estado, llegadaReal: paradas.llegadaReal, salidaReal: paradas.salidaReal, bultosEntregados: paradas.bultosEntregados })
     .from(paradas)
     .where(eq(paradas.jornadaId, jornadaId))
+  // Los bultos de cada parada, aparte (una subconsulta correlacionada dentro del select de una sola tabla sale sin el
+  // nombre de la tabla y compara el id del pedido). Lo que Odoo anuló no cuenta.
+  const bultosDe = new Map<number, number>()
+  if (ps.length) {
+    const filas = await db
+      .select({ paradaId: pedidos.paradaId, bultos: sql<number>`coalesce(sum(${pedidos.bultos}), 0)::float8` })
+      .from(pedidos)
+      .where(
+        and(
+          inArray(
+            pedidos.paradaId,
+            ps.map((p) => p.id),
+          ),
+          ne(pedidos.estado, 'anulado'),
+        ),
+      )
+      .groupBy(pedidos.paradaId)
+    for (const x of filas) bultosDe.set(x.paradaId!, Number(x.bultos))
+  }
   const gs = await db.select({ tipo: gastos.tipo, importe: gastos.importe }).from(gastos).where(eq(gastos.jornadaId, jornadaId))
   const filtroPos = [eq(posiciones.jornadaId, jornadaId)]
   if (j.inicioReal) filtroPos.push(gte(posiciones.ts, new Date(j.inicioReal.getTime() - 10 * 60_000)))
   if (j.finReal) filtroPos.push(lte(posiciones.ts, j.finReal))
   const pos = await db
-    .select({ ts: posiciones.ts, lat: posiciones.lat, lng: posiciones.lng, precision: posiciones.precision })
+    .select({ ts: posiciones.ts, lat: posiciones.lat, lng: posiciones.lng, precision: posiciones.precision, velocidad: posiciones.velocidad })
     .from(posiciones)
     .where(and(...filtroPos))
     .orderBy(asc(posiciones.ts))
@@ -473,8 +864,9 @@ export async function recalcularReal(db: Executor, jornadaId: number, ahora = ne
       costoRegresoOperario: j.costoRegresoOperario,
       inicioReal: j.inicioReal,
       finReal: j.finReal,
-      paradas: ps.map((p) => ({ ...p, bultos: Number(p.bultos) })),
+      paradas: ps.map((p) => ({ estado: p.estado, llegadaReal: p.llegadaReal, salidaReal: p.salidaReal, bultosEntregados: p.bultosEntregados, bultos: bultosDe.get(p.id) ?? 0 })),
       gastos: gs,
+      // Con la misma cuenta que el seguimiento: dos teléfonos en la cabina no duplican los km.
       metrosGps: metrosRecorridos(pos.map((p) => ({ ...p, ts: p.ts.getTime() }))),
       plan: j.plan ? { pagoMin: j.plan.pagoMin, extraPagaMin: j.plan.extraPagaMin, regresoNoPagoMin: j.plan.regresoNoPagoMin } : null,
     },

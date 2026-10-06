@@ -13,8 +13,11 @@ import type { Trabajos } from './trabajos'
 
 export type UsuarioSesion = { id: number; usuario: string; nombre: string; rol: Rol; tema: string }
 
-/** Un chofer autenticado con el código de su jornada. */
-export type ChoferSesion = { jornadaId: number; tokenHash: string }
+/**
+ * Un chofer autenticado con el código de su jornada. `revocado`: la jornada terminó y el token quedó revocado
+ * (sólo ve cómo quedó y manda lo que hizo antes de esa hora; ver auth.ts). `desfaseMs`: cuánto atrasa su reloj.
+ */
+export type ChoferSesion = { jornadaId: number; tokenHash: string; revocado?: Date | null; desfaseMs?: number | null }
 
 export type AppEnv = {
   Variables: {

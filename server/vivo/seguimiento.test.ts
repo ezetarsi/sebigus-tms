@@ -29,6 +29,8 @@ beforeEach(async () => {
   // La jornada es de hoy y la citación fue hace 70 minutos (las posiciones son "de verdad").
   await e.db.update(planes).set({ fecha: fechaBA() }).where(eq(planes.id, s.plan.id))
   await e.db.update(jornadas).set({ inicioMin: minutoBA() - 70 }).where(eq(jornadas.id, s.jornada.id))
+  // "Hoy" también para el código del chofer (sólo sirve para las jornadas de hoy o de mañana).
+  e.ctx.ahora = () => new Date()
   seguimiento(e.ctx).pausaRuteoMs = 0
 })
 afterEach(async () => {

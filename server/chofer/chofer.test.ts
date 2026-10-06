@@ -4,10 +4,12 @@ import { eq, inArray } from 'drizzle-orm'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { destinos, jornadas, paradas, pedidos, planes, posiciones } from '../db/schema'
 import type { MiJornada, JornadaReal } from '../../shared/chofer'
+import { escribirPendientesEnOdoo } from './odoo'
 import { a, crearEntorno, fotoJpeg, ingresar, nuevoId, sembrarJornada, type Entorno } from './prueba'
 
 const odoo = vi.hoisted(() => ({ parada: vi.fn(), jornada: vi.fn() }))
 vi.mock('../odoo/escribir', () => ({
+  escribeEnOdoo: () => true,
   registrarParadaEnOdoo: async (_ctx: unknown, id: number) => (odoo.parada(id), { escrito: false }),
   cerrarJornadaEnOdoo: async (_ctx: unknown, id: number) => (odoo.jornada(id), { escrito: false }),
   escribirPlanEnOdoo: async () => ({ escrito: false }),
@@ -101,6 +103,7 @@ describe('app del chofer', () => {
     expect(b.estado).toBe('en_camino')
     // Al bus: una vez la llegada y una vez la entrega; a Odoo, una vez.
     expect(e.eventos.filter((x) => x.tipo === 'parada').map((x) => (x.datos as { estado: string }).estado)).toEqual(['en_destino', 'entregada'])
+    await escribirPendientesEnOdoo(e.ctx)
     expect(odoo.parada).toHaveBeenCalledTimes(1)
     expect(odoo.parada).toHaveBeenCalledWith(p.id)
   })
@@ -202,7 +205,7 @@ describe('app del chofer', () => {
     expect(await e.db.$count(posiciones)).toBe(5)
   })
 
-  it('gastos: el peaje suma a la jornada, con su foto, una sola vez', async () => {
+  it('gastos: el peaje queda como gasto de la jornada, con su foto, una sola vez', async () => {
     const yo = await ingresar(e)
     const op = { id: nuevoId(), ts: a(600), gasto: 'peaje', importe: 1850, nota: 'Riccheri' }
     await yo.multipart('/api/chofer/gastos', op, fotoJpeg())
@@ -213,8 +216,9 @@ describe('app del chofer', () => {
       ['peaje', 1850, true],
       ['estacionamiento', 500, false],
     ])
+    // El peaje de la citación (jornadas.peajes) es otra cosa: el del chofer vive sólo en los gastos (Costos no lo duplica).
     const [j] = await e.db.select().from(jornadas)
-    expect(j.peajes).toBe(1850)
+    expect(j.peajes).toBe(0)
   })
 
   it('terminar: cierra la jornada, lo que quedó sin visitar no se entregó, calcula lo real y avisa a Odoo', async () => {
@@ -247,12 +251,14 @@ describe('app del chofer', () => {
     expect(c).toMatchObject({ estado: 'no_entregada', motivo: 'sin_tiempo' })
     const [plan] = await e.db.select().from(planes)
     expect(plan.estado).toBe('cerrado')
+    await escribirPendientesEnOdoo(e.ctx)
     expect(odoo.jornada).toHaveBeenCalledTimes(1)
     expect(odoo.jornada).toHaveBeenCalledWith(s.jornada.id)
 
     // Repetido: misma respuesta, no se vuelve a cerrar.
     const r2 = await yo.post<Resp>('/api/chofer/terminar', fin)
     expect(r2.json.repetida).toBe(true)
+    await escribirPendientesEnOdoo(e.ctx)
     expect(odoo.jornada).toHaveBeenCalledTimes(1)
     // Y el código ya no sirve para entrar.
     const otro = await e.app.request('/api/chofer/ingresar', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ codigo: '123456' }) })

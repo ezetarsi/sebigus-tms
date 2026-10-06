@@ -180,9 +180,11 @@ export function filaCosto(e: EntradaFila): FilaCosto {
   }
 
   const otros = e.gastos.otros + e.gastos.combustible + kmPlan
-  // Los peajes de la jornada (los de la citación de Odoo, o los que cargó el chofer) y los gastos de
-  // peaje suelen ser los mismos: al cerrar, el TMS escribe en la citación la suma de los gastos de peaje,
-  // y el chofer suma cada peaje a los dos. No se suman: se toma el mayor y, si no coinciden, se avisa.
+  // Los peajes de la jornada (los de la citación de Odoo o los que cargó el analista a mano) y los gastos de
+  // peaje (los que cargan el chofer y el analista, uno por uno) pueden ser los mismos: una citación de Odoo con
+  // sus peajes a la que además se le cargaron los gastos. No se suman: se toma el mayor y, si no coinciden, se
+  // avisa. (El chofer sólo carga gastos, y los peajes que el TMS escribe en la citación al cerrarla no vuelven a
+  // la jornada al leer Odoo: si el analista borra un gasto de peaje, deja de contar.)
   const peajes = Math.max(e.peajes, e.gastos.peaje)
   if (e.peajes > 0 && e.gastos.peaje > 0 && Math.abs(e.peajes - e.gastos.peaje) > 1) {
     avisos.push({

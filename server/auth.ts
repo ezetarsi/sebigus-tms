@@ -6,14 +6,15 @@ import { createHash, randomBytes, randomInt } from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 import { getConnInfo } from '@hono/node-server/conninfo'
-import { and, eq, gt, gte, inArray, isNotNull, lt, ne } from 'drizzle-orm'
+import { and, eq, gt, gte, inArray, isNotNull, isNull, lt, lte, ne } from 'drizzle-orm'
 import type { Context, Hono, MiddlewareHandler } from 'hono'
 import { deleteCookie, getCookie, setCookie } from 'hono/cookie'
 import { z } from 'zod'
+import { CIERRE_DEL_DIA_MIN } from '../shared/chofer'
 import { fechaBA } from '../shared/tiempo'
-import type { Db } from './db/client'
+import type { Db, Executor } from './db/client'
 import { dispositivos, jornadas, planes, sesiones, usuarios, type Rol } from './db/schema'
-import type { AppEnv, Contexto, UsuarioSesion } from './contexto'
+import type { AppEnv, ChoferSesion, Contexto, UsuarioSesion } from './contexto'
 import { getDummyHash, hashPassword, verifyPassword } from './passwords'
 
 export const COOKIE = 'tms_sesion'
@@ -88,13 +89,15 @@ export function cargarIdentidad(ctx: Contexto): MiddlewareHandler<AppEnv> {
     if (auth?.startsWith('Chofer ')) {
       const tokenHash = hashToken(auth.slice(7).trim())
       const [d] = await db
-        .select({ jornadaId: dispositivos.jornadaId, creado: dispositivos.creado })
+        .select({ jornadaId: dispositivos.jornadaId, creado: dispositivos.creado, revocado: dispositivos.revocado, desfaseMs: dispositivos.desfaseMs, estado: jornadas.estado })
         .from(dispositivos)
+        .innerJoin(jornadas, eq(jornadas.id, dispositivos.jornadaId))
         .where(eq(dispositivos.tokenHash, tokenHash))
-      if (d && Date.now() - d.creado.getTime() < DURACION_DISPOSITIVO_MS) {
-        c.set('chofer', { jornadaId: d.jornadaId, tokenHash })
-        // Sin await: no frena la petición por actualizar "visto por última vez".
-        void db.update(dispositivos).set({ ultimo: new Date() }).where(eq(dispositivos.tokenHash, tokenHash)).catch(() => {})
+      const chofer = d && Date.now() - d.creado.getTime() < DURACION_DISPOSITIVO_MS ? sesionDeChofer(d) : null
+      if (chofer) {
+        c.set('chofer', { ...chofer, tokenHash })
+        // Sin await: no frena la petición por actualizar "visto por última vez" (un teléfono de una jornada cerrada no cuenta).
+        if (!chofer.revocado) void db.update(dispositivos).set({ ultimo: new Date() }).where(eq(dispositivos.tokenHash, tokenHash)).catch(() => {})
       }
     }
     await next()
@@ -155,6 +158,36 @@ export function requiereRol(...roles: Rol[]): MiddlewareHandler<AppEnv> {
 /** Cualquier usuario logueado (incluido monitor). */
 export const requiereUsuario = requiereRol()
 
+/**
+ * Qué puede hacer el token de un teléfono según cómo está su jornada:
+ *  - confirmada o en curso, sin revocar: todo.
+ *  - terminada (`revocado` no null en la sesión): sirve para ver cómo quedó (la app deja de rastrear al verla
+ *    terminada) y para mandar lo que se hizo ANTES del cierre de la JORNADA (la cola sin señal): antes del "Terminé"
+ *    del chofer, o en su día si se cerró sola (servicio.ts lo controla). Vale también para un token que había quedado
+ *    revocado antes (al volver a borrador): lo que el chofer hizo sin señal no se pierde porque la jornada terminó
+ *    antes de que volviera a entrar. Las posiciones de después y los latidos se rechazan.
+ *  - en borrador o cancelada, o revocado y la jornada se volvió a confirmar: nada (401). La app guarda lo que tiene
+ *    en la cola y pide el código otra vez: cuando logística vuelve a confirmar, entra y lo manda.
+ * Un teléfono que logística desconecta a propósito (el código se compartió de más) se borra: no vuelve nunca.
+ */
+export function sesionDeChofer(d: { jornadaId: number; revocado: Date | null; desfaseMs?: number | null; estado: string }): Omit<ChoferSesion, 'tokenHash'> | null {
+  if (d.estado === 'terminada') return { jornadaId: d.jornadaId, revocado: d.revocado ?? new Date(), desfaseMs: d.desfaseMs ?? null }
+  if (d.estado !== 'confirmada' && d.estado !== 'en_curso') return null
+  if (d.revocado) return null
+  return { jornadaId: d.jornadaId, revocado: null, desfaseMs: d.desfaseMs ?? null }
+}
+
+/** Revoca los tokens de los teléfonos de esas jornadas (al terminar, al cerrarse solas, al cancelar o volver a borrador). */
+export async function revocarDispositivos(db: Executor, jornadaIds: number[], cuando = new Date()): Promise<number> {
+  if (!jornadaIds.length) return 0
+  const filas = await db
+    .update(dispositivos)
+    .set({ revocado: cuando })
+    .where(and(inArray(dispositivos.jornadaId, jornadaIds), isNull(dispositivos.revocado)))
+    .returning({ tokenHash: dispositivos.tokenHash })
+  return filas.length
+}
+
 export function requiereChofer(): MiddlewareHandler<AppEnv> {
   return async (c, next) => {
     if (!c.get('chofer')) return c.json({ error: 'El código de la jornada venció o no es válido. Volvé a ingresarlo.' }, 401)
@@ -183,6 +216,31 @@ export const FRENO = { maximo: 10, ventanaMs: 15 * 60_000 }
 const intentos = new Map<string, { n: number; desde: number }>()
 let podadoEn = 0
 
+/**
+ * Tope de TODOS los códigos de chofer equivocados juntos (de cualquier IP) en la ventana. Con muchas IPs (una botnet)
+ * el freno por IP no alcanza: pasado este tope, cada IP tiene 3 intentos fallidos por ventana en vez de 10.
+ *
+ * El compromiso, a sabiendas: mientras dura (15 min desde el primer fallo de la ventana), una IP que ya juntó 3 códigos
+ * equivocados en esos 15 min recibe 429 aunque después ponga el bueno (antes de mirar el código: si no, cada intento
+ * de más sería un intento más para la botnet). Un chofer que se equivoca una o dos veces sigue entrando; el que comparte
+ * IP (el CGNAT del celular) con otros que se equivocaron puede tener que esperar o entrar por otra red (el wifi del
+ * depósito). Quien lo provoque a propósito necesita 200 fallos y sólo consigue bajar el freno de 10 a 3 por IP. Queda
+ * avisado en el log.
+ */
+export const FRENO_GLOBAL_CODIGOS = { maximo: 200, porIp: 3 }
+let fallosCodigos = { n: 0, desde: 0, avisado: false }
+
+function codigosBajoAtaque(ahora: number): boolean {
+  if (ahora - fallosCodigos.desde > FRENO.ventanaMs) fallosCodigos = { n: 0, desde: ahora, avisado: false }
+  return fallosCodigos.n >= FRENO_GLOBAL_CODIGOS.maximo
+}
+
+/** Para los tests: arranca de cero los frenos. */
+export function reiniciarFrenos() {
+  intentos.clear()
+  fallosCodigos = { n: 0, desde: 0, avisado: false }
+}
+
 function podar(ahora: number) {
   if (ahora - podadoEn < 60_000) return
   podadoEn = ahora
@@ -190,14 +248,14 @@ function podar(ahora: number) {
 }
 
 /** Reserva un intento. false = ya se pasó del límite: contestar 429 sin mirar nada. */
-export function reservarIntento(clave: string, ahora = Date.now()): boolean {
+export function reservarIntento(clave: string, ahora = Date.now(), maximo = FRENO.maximo): boolean {
   podar(ahora)
   let r = intentos.get(clave)
   if (!r || ahora - r.desde > FRENO.ventanaMs) {
     r = { n: 0, desde: ahora }
     intentos.set(clave, r)
   }
-  if (r.n >= FRENO.maximo) return false
+  if (r.n >= maximo) return false
   r.n++
   return true
 }
@@ -307,18 +365,22 @@ export function registrarAuth(app: Hono<AppEnv>, ctx: Contexto): void {
 
   /**
    * El chofer entra con el código de 6 dígitos de su jornada y recibe un token para su dispositivo.
-   * El código vence al cerrar el día del plan: sirve para las jornadas confirmadas o en curso de hoy
-   * (o de un plan ya confirmado para más adelante), nunca para las de días que ya pasaron.
+   * El código sólo sirve para las jornadas confirmadas o en curso de hoy (hasta que cierra el día: las 4 de la
+   * mañana del siguiente) o de mañana (el plan se confirma la tarde anterior y la app baja la ruta). Nunca para las de
+   * días que ya pasaron ni para las de más adelante.
    */
   app.post('/api/chofer/ingresar', async (c) => {
     const clave = `c:${ipDe(c)}`
-    if (!reservarIntento(clave)) return c.json({ error: DEMASIADOS }, 429)
+    const ataque = codigosBajoAtaque(Date.now())
+    if (!reservarIntento(clave, Date.now(), ataque ? FRENO_GLOBAL_CODIGOS.porIp : FRENO.maximo)) return c.json({ error: DEMASIADOS }, 429)
     const body = z.object({ codigo: z.string().regex(/^\d{6}$/), nombre: z.string().max(80).optional() }).safeParse(await c.req.json().catch(() => null))
     if (!body.success) {
       devolverIntento(clave)
       return c.json({ error: 'El código tiene 6 números.' }, 400)
     }
-    const hoy = fechaBA(ctx.ahora?.() ?? new Date())
+    const ahora = (ctx.ahora?.() ?? new Date()).getTime()
+    const desde = fechaBA(new Date(ahora - (CIERRE_DEL_DIA_MIN - 24 * 60) * 60_000))
+    const hasta = fechaBA(new Date(ahora + 24 * 60 * 60_000))
     const [j] = await db
       .select({ id: jornadas.id, estado: jornadas.estado })
       .from(jornadas)
@@ -328,10 +390,20 @@ export function registrarAuth(app: Hono<AppEnv>, ctx: Contexto): void {
           eq(jornadas.codigo, body.data.codigo),
           isNotNull(jornadas.codigo),
           inArray(jornadas.estado, ['confirmada', 'en_curso']),
-          gte(planes.fecha, hoy),
+          gte(planes.fecha, desde),
+          lte(planes.fecha, hasta),
         ),
       )
-    if (!j) return c.json({ error: 'No encontré una jornada confirmada de hoy con ese código.' }, 404)
+    if (!j) {
+      fallosCodigos.n++
+      if (fallosCodigos.n >= FRENO_GLOBAL_CODIGOS.maximo && !fallosCodigos.avisado) {
+        fallosCodigos.avisado = true
+        ctx.log.warn(
+          `Ingreso de choferes: ${fallosCodigos.n} códigos equivocados en 15 minutos (¿están probando códigos?). Cada IP tiene ${FRENO_GLOBAL_CODIGOS.porIp} intentos hasta que baje: un chofer que se equivocó más veces espera unos minutos.`,
+        )
+      }
+      return c.json({ error: 'No encontré una jornada confirmada de hoy con ese código.' }, 404)
+    }
     devolverIntento(clave)
     const token = nuevoToken()
     await db.insert(dispositivos).values({

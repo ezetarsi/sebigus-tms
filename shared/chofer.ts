@@ -8,12 +8,20 @@
 import { redondearExtra } from './optimizador/evaluar'
 import type { FinModo, RedondeoExtra, Ventana } from './optimizador/tipos'
 import { instanteBA } from './tiempo'
-import { AJUSTES_SEGUIMIENTO, TEXTO_ESTADO, type AjustesSeguimiento, type HitoSeguimiento, type ResumenSeguimiento, type SegmentoEstado } from './seguimiento'
+import { AJUSTES_SEGUIMIENTO, kmLimpios, TEXTO_ESTADO, type AjustesSeguimiento, type HitoSeguimiento, type ResumenSeguimiento, type SegmentoEstado } from './seguimiento'
 
 // ───────────────────────────── Catálogos ─────────────────────────────
 
-export type MotivoNoEntrega = 'cerrado' | 'rechazo' | 'direccion' | 'sin_tiempo' | 'otro'
+export type MotivoNoEntrega = 'cerrado' | 'rechazo' | 'direccion' | 'sin_tiempo' | 'otro' | 'sin_marcar'
 
+/**
+ * La parada quedó sin ninguna marca del chofer y se cerró sola al terminar el día (o con un "Terminé" de una jornada
+ * que nunca arrancó): no se sabe qué pasó. Sus remitos vuelven a Planificar, pero no es un "no pude" del chofer: a Odoo
+ * no se le dice "devuelto" y Costos los cuenta como planificados. El chofer no lo puede elegir (no está en MOTIVOS).
+ */
+export const MOTIVO_SIN_MARCAR = 'sin_marcar' satisfies MotivoNoEntrega
+
+/** Los motivos que elige el chofer en "No pude entregar". */
 export const MOTIVOS: { id: MotivoNoEntrega; texto: string; detalle: string }[] = [
   { id: 'cerrado', texto: 'Cerrado', detalle: 'No había nadie para recibir' },
   { id: 'rechazo', texto: 'No lo quisieron recibir', detalle: 'Rechazó la mercadería' },
@@ -22,7 +30,8 @@ export const MOTIVOS: { id: MotivoNoEntrega; texto: string; detalle: string }[] 
   { id: 'otro', texto: 'Otro motivo', detalle: 'Contalo en la nota' },
 ]
 
-export const textoMotivo = (m: string | null | undefined) => MOTIVOS.find((x) => x.id === m)?.texto ?? m ?? ''
+export const textoMotivo = (m: string | null | undefined) =>
+  m === MOTIVO_SIN_MARCAR ? 'Sin marcar (se cerró sola)' : (MOTIVOS.find((x) => x.id === m)?.texto ?? m ?? '')
 
 export type TipoGastoChofer = 'peaje' | 'estacionamiento' | 'combustible' | 'otro'
 
@@ -111,6 +120,11 @@ export type MiJornada = {
   real: JornadaReal | null
   /** Hora del servidor (ISO), para detectar un reloj del teléfono muy corrido. */
   servidor: string
+  /**
+   * Desde y hasta cuándo se puede marcar (ISO): desde 3 h antes de la citación hasta que cierra su día. Antes de
+   * `desde` (la ruta de mañana, vista la tarde anterior) "Iniciar" no va: el servidor lo rechaza.
+   */
+  marcas?: { desde: string; hasta: string }
 }
 
 // ───────────────────────────── Operaciones (lo que manda el chofer) ─────────────────────────────
@@ -224,6 +238,25 @@ export function minutoDelPlan(fecha: string, d: Date | string | number): number 
   return minutosEntre(instanteBA(fecha, 0), new Date(d))
 }
 
+/** Una marca vale desde 3 h antes de la citación (el chofer llega temprano al depósito). */
+export const MARGEN_ANTES_DE_LA_CITACION_MIN = 3 * 60
+/**
+ * El día de una jornada cierra a las 4 de la mañana del día siguiente (lo poco que cruce la medianoche). Pasado eso,
+ * la jornada que quedó abierta se cierra sola y su código ya no sirve.
+ */
+export const CIERRE_DEL_DIA_MIN = 24 * 60 + 4 * 60
+
+/**
+ * Un "Terminé" que llega más de esto después de la última marca real de la jornada y del fin del plan es un olvido
+ * (lo tocó a la noche, o al otro día): la jornada termina con la última marca real, no con la hora en que se tocó.
+ */
+export const MARGEN_TERMINE_MIN = 2 * 60
+
+/** Entre qué instantes valen las horas que manda el teléfono para una jornada (del día del plan). */
+export function ventanaDeLaJornada(fecha: string, inicioMin: number): { desde: Date; hasta: Date } {
+  return { desde: instanteBA(fecha, inicioMin - MARGEN_ANTES_DE_LA_CITACION_MIN), hasta: instanteBA(fecha, CIERRE_DEL_DIA_MIN) }
+}
+
 export function calcularReal(d: DatosJornadaReal, ahora: Date = new Date()): JornadaReal {
   const citacion = instanteBA(d.fecha, d.inicioMin)
   const fin = d.finReal ?? (d.inicioReal ? ahora : null)
@@ -295,22 +328,14 @@ export function metrosEntre(a: { lat: number; lng: number }, b: { lat: number; l
   return 2 * 6_371_000 * Math.asin(Math.sqrt(s))
 }
 
-/** Metros recorridos según el GPS (ignora puntos imprecisos y saltos imposibles). Las posiciones, ordenadas por hora. */
-export function metrosRecorridos(pos: { ts: number; lat: number; lng: number; precision?: number | null }[]): number {
-  let total = 0
-  let prev: (typeof pos)[number] | null = null
-  for (const p of pos) {
-    if (p.precision != null && p.precision > 100) continue
-    if (prev) {
-      const m = metrosEntre(prev, p)
-      const seg = Math.max(1, (p.ts - prev.ts) / 1000)
-      // Más de 150 km/h es un salto del GPS, no un viaje.
-      if (m / seg < 42) total += m
-      else continue
-    }
-    prev = p
-  }
-  return total
+/**
+ * Metros recorridos según el GPS. Las posiciones, ordenadas por hora. Es la misma cuenta que el seguimiento
+ * (kmLimpios): descarta puntos imprecisos y saltos imposibles, y sólo suma cuando se alejó del último punto
+ * contado más que el error del GPS. Así el ida y vuelta entre dos teléfonos de la misma cabina (el del chofer
+ * y el del acompañante, a unos metros) o el temblor estando quieto no se cuentan como kilómetros.
+ */
+export function metrosRecorridos(pos: { ts: number; lat: number; lng: number; precision?: number | null; velocidad?: number | null }[]): number {
+  return kmLimpios(pos.map((p) => ({ ts: p.ts, lat: p.lat, lng: p.lng, precision: p.precision ?? null, velocidad: p.velocidad ?? null }))).metros
 }
 
 // ───────────────────────────── En vivo: proyección y alertas ─────────────────────────────

@@ -9,7 +9,7 @@ import type { JornadaPlan } from '../../shared/optimizador/tipos'
 import { duracion, hhmm } from '../../shared/tiempo'
 import type { AsignacionJornada, PlanDia, ResultadoConfirmar, Validacion } from '../../shared/planes/tipos'
 import { cumpleRequisitos } from '../../shared/requisitos'
-import { nuevoCodigoJornada } from '../auth'
+import { nuevoCodigoJornada, revocarDispositivos } from '../auth'
 import type { Contexto } from '../contexto'
 import { jornadas, paradas, pedidos, planes, vehiculos } from '../db/schema'
 import { citacionCanceladaPorElTms, escribeEnOdoo, escribiendoEnOdoo, escribirPlanEnOdoo } from '../odoo/escribir'
@@ -181,6 +181,12 @@ export async function volverABorrador(ctx: Contexto, fecha: string, autor: Autor
     if (ahora?.estado !== 'confirmado' || arrancadas.length) throw new ErrorPlan(409, 'Ya arrancó alguna jornada: el plan no puede volver a borrador.')
     const nv = await subirVersion(tx, plan.id)
     for (const j of filas) await tx.update(jornadas).set({ estado: 'borrador' }).where(eq(jornadas.id, j.id))
+    // Los teléfonos que ya habían entrado dejan de valer (401: la app guarda lo que tenga en la cola y pide el código
+    // de nuevo, que se conserva; al reconfirmar entra y lo manda).
+    await revocarDispositivos(
+      tx,
+      filas.map((j) => j.id),
+    )
     await tx.update(planes).set({ estado: 'borrador', confirmado: null, confirmadoPor: null }).where(eq(planes.id, plan.id))
     await escribirAsignacion(ctx, tx, dto, asignacion, planesJ)
     await anotar(tx, autor, 'plan.borrador', plan.id, { version: nv })

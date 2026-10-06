@@ -8,6 +8,7 @@ import type { Executor } from '../db/client'
 import { gastos, jornadas, odooHojasRuta, odooHojasRutaLineas, paradas, pedidos, planes, transportistas, vehiculos } from '../db/schema'
 import { normalizarClave } from '../geo/geocodificador'
 import { instanteBA } from '../../shared/tiempo'
+import { MOTIVO_SIN_MARCAR } from '../../shared/chofer'
 import type { Area, FilaCosto } from '../../shared/costos'
 import { ESTADOS_TMS_QUE_CUENTAN } from './importar'
 import { filaCosto, type EntradaFila } from './modelo'
@@ -113,9 +114,17 @@ export async function filasDeCostos(db: Executor, f: FiltroCostos): Promise<Fila
   }
 
   // ── Jornadas del TMS: sus paradas y los remitos de cada una. Los remitos que Odoo anuló después de
-  // planificar no cuentan (tampoco van en la hoja de carga), ni la parada a la que no le queda ninguno.
+  // planificar no cuentan (tampoco van en la hoja de carga), ni la parada a la que no le queda ninguno. Lo que
+  // el chofer no entregó tampoco: como en las jornadas de Odoo, que no cuentan los renglones cancelados (que es
+  // lo que el TMS escribe al no entregar). Así el costo por bulto es por lo entregado, y la fila no cambia
+  // cuando ese remito se vuelve a planificar otro día (cambia de parada).
+  // Las paradas que se cerraron solas sin ninguna marca del chofer (no usó la app, o se quedó sin batería) son otra
+  // cosa: el camión salió con eso y no se sabe qué entregó (a Odoo no se le dijo "devuelto"). Se cuentan como
+  // planificadas, con un aviso, hasta que esos remitos se vuelvan a planificar (o Odoo diga que se entregaron).
   const idsTms = conArea.filter((x) => x.j.origen === 'tms').map((x) => x.j.id)
+  const sinMarcarDe = new Map<number, { paradas: number; remitos: number }>()
   if (idsTms.length) {
+    const sinMarcar = sql`${paradas.motivo} = ${MOTIVO_SIN_MARCAR}`
     const ps = await db
       .select({
         jornadaId: paradas.jornadaId,
@@ -125,12 +134,18 @@ export async function filasDeCostos(db: Executor, f: FiltroCostos): Promise<Fila
         bultos: sql<number>`coalesce(sum(${pedidos.bultos}), 0)::float8`,
         importe: sql<number | null>`sum(${pedidos.importe})::float8`,
         conImporte: sql<number>`count(${pedidos.importe}) filter (where ${pedidos.importe} > 0)::int`,
+        paradasSinMarcar: sql<number>`count(distinct ${paradas.id}) filter (where ${pedidos.estado} = 'no_entregado')::int`,
+        remitosSinMarcar: sql<number>`count(${pedidos.id}) filter (where ${pedidos.estado} = 'no_entregado')::int`,
       })
       .from(paradas)
-      .leftJoin(pedidos, and(eq(pedidos.paradaId, paradas.id), ne(pedidos.estado, 'anulado')))
+      .leftJoin(
+        pedidos,
+        and(eq(pedidos.paradaId, paradas.id), ne(pedidos.estado, 'anulado'), or(ne(pedidos.estado, 'no_entregado'), sql`coalesce(${sinMarcar}, false)`)),
+      )
       .where(inArray(paradas.jornadaId, idsTms))
       .groupBy(paradas.jornadaId)
     for (const p of ps) {
+      if (p.paradasSinMarcar > 0) sinMarcarDe.set(p.jornadaId, { paradas: p.paradasSinMarcar, remitos: p.remitosSinMarcar })
       volumen.set(p.jornadaId, {
         bultos: Number(p.bultos),
         bultosDemandados: Number(p.bultos),
@@ -161,9 +176,21 @@ export async function filasDeCostos(db: Executor, f: FiltroCostos): Promise<Fila
     gastosDe.set(g.jornadaId, x)
   }
 
+  const conAvisoSinMarcar = (fila: FilaCosto): FilaCosto => {
+    const s = sinMarcarDe.get(fila.id)
+    if (!s) return fila
+    const paradasTxt = s.paradas === 1 ? '1 parada se cerró sola' : `${s.paradas} paradas se cerraron solas`
+    fila.avisos.push({
+      nivel: 'estimado',
+      codigo: 'paradas_sin_marcar',
+      texto: `${paradasTxt} sin ninguna marca del chofer (${s.remitos} ${s.remitos === 1 ? 'remito' : 'remitos'}): no se sabe qué se entregó, se cuentan como planificados.`,
+    })
+    return fila
+  }
+
   return conArea
     .map(({ j, fecha, v, t }) =>
-      filaCosto({
+      conAvisoSinMarcar(filaCosto({
         id: j.id,
         fecha,
         origen: j.origen,
@@ -188,7 +215,7 @@ export async function filasDeCostos(db: Executor, f: FiltroCostos): Promise<Fila
         odoo: j.odoo,
         volumen: volumen.get(j.id) ?? volumenVacio(),
         gastos: gastosDe.get(j.id) ?? { peaje: 0, uber: 0, combustible: 0, otros: 0, cantidad: 0 },
-      }),
+      })),
     )
     .sort((a, b) => a.fecha.localeCompare(b.fecha) || a.inicioMin - b.inicioMin || a.vehiculo.localeCompare(b.vehiculo))
 }

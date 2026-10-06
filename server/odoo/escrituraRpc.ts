@@ -46,6 +46,12 @@ export class ErrorConCitacion extends Error {
   }
 }
 
+/**
+ * Odoo no lo va a aceptar nunca tal como está (el remito o la citación no existen, la citación está cancelada):
+ * reintentar no sirve. La cola de lo que marca el chofer lo da por fallido enseguida en vez de esperar días.
+ */
+export class ErrorOdooDefinitivo extends Error {}
+
 /** El id de la citación que quedó en Odoo según el error de una escritura (null si no se sabe de ninguna). */
 export function citacionDelError(err: unknown): number | null {
   return err instanceof ErrorConCitacion ? err.citacionId : null
@@ -393,7 +399,7 @@ export class EscritorOdoo {
 
   async marcarEntrega(remitoOdooId: number, estado: 'delivered' | 'returned' | 'no', cuando: Date, detalle: DetalleEntrega = {}): Promise<void> {
     const r = await this.uno(MODELOS.remito, remitoOdooId, ['name', 'delivery_state', 'tms_roadmap_line_id'])
-    if (!r) throw new Error(`El remito ${remitoOdooId} no existe en Odoo.`)
+    if (!r) throw new ErrorOdooDefinitivo(`El remito ${remitoOdooId} no existe en Odoo.`)
     if ((r.delivery_state || 'no') !== estado) {
       await this.escribir(MODELOS.remito, [remitoOdooId], { delivery_state: estado })
       await this.x(MODELOS.remito, 'message_post', [[remitoOdooId]], {
@@ -414,8 +420,8 @@ export class EscritorOdoo {
 
   async cerrarCitacion(c: CierreParaOdoo): Promise<void> {
     const cit = await this.uno(MODELOS.citacion, c.citacionId, ['name', 'state'])
-    if (!cit) throw new Error(`La citación ${c.citacionId} no existe en Odoo.`)
-    if (cit.state === 'canceled') throw new Error(`La citación ${cit.name} está cancelada en Odoo: no se cierra.`)
+    if (!cit) throw new ErrorOdooDefinitivo(`La citación ${c.citacionId} no existe en Odoo.`)
+    if (cit.state === 'canceled') throw new ErrorOdooDefinitivo(`La citación ${cit.name} está cancelada en Odoo: no se cierra.`)
     const valores: Record<string, unknown> = {
       hour_arrival: horaParaOdoo(c.horaFin),
       extra_hours: Math.round((Math.max(0, c.extraMin) / 60) * 10000) / 10000,

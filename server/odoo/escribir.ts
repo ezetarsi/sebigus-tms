@@ -7,6 +7,8 @@
  *  - registrarParadaEnOdoo: el delivery_state de los remitos de una parada (+ chatter).
  *  - cerrarJornadaEnOdoo: hora de llegada (liberación), horas extra y peajes; la citación pasa a
  *    "Despachado".
+ *  Estas dos no se llaman sueltas: lo que marca el chofer se anota en una cola (server/chofer/odoo.ts) que las
+ *  llama en orden, de a una, y reintenta cuando devuelven `reintentar`.
  *
  * Qué se escribe exactamente y por qué: docs/odoo.md.
  */
@@ -14,10 +16,15 @@ import { and, asc, eq, inArray, isNotNull, sql } from 'drizzle-orm'
 import { fechaBA, minutoBA } from '../../shared/tiempo'
 import type { Contexto } from '../contexto'
 import { destinos, eventos, gastos, jornadas, paradas, pedidos, planes, transportistas, vehiculos } from '../db/schema'
-import { citacionDelError } from './escrituraRpc'
+import { citacionDelError, ErrorOdooDefinitivo } from './escrituraRpc'
 import type { JornadaParaOdoo, RemitoParaOdoo } from './tipos'
 
-export type ResultadoOdoo = { escrito: boolean; motivo?: string; detalle?: unknown }
+/**
+ * `reintentar`: hay que volver a intentarlo más tarde (`caido`: porque Odoo falló —caído, timeout, clave vencida—; si
+ * no, porque falta algo que va a aparecer, como la citación). `definitivo`: Odoo lo rechazó y no lo va a aceptar
+ * nunca (el remito o la citación no existen, la citación está cancelada): no se reintenta.
+ */
+export type ResultadoOdoo = { escrito: boolean; motivo?: string; detalle?: unknown; reintentar?: boolean; caido?: boolean; definitivo?: boolean }
 
 /** Cómo quedó cada jornada al escribir un plan. */
 export type JornadaEscrita = {
@@ -274,7 +281,13 @@ async function escribirPlan(ctx: Contexto, planId: number): Promise<ResultadoOdo
   }
 }
 
-/** Cuando el chofer marca una parada: el delivery_state de sus remitos. */
+/**
+ * Cuando el chofer marca una parada: el delivery_state de sus remitos, según cómo está la parada AHORA (si se marcó
+ * dos veces, va lo último). Si Odoo falla con alguno, devuelve `reintentar` (al reintentar se vuelve a pasar por
+ * todos, pero marcarEntrega primero lee el remito y no escribe ni comenta lo que ya está así: no se duplica nada en
+ * Odoo, y si la parada cambió mientras tanto, va lo nuevo). Un remito que Odoo no tiene (lo borraron) es `definitivo`:
+ * no frena a los demás ni se reintenta.
+ */
 export async function registrarParadaEnOdoo(ctx: Contexto, paradaId: number): Promise<ResultadoOdoo> {
   const motivo = apagada(ctx)
   if (motivo) return { escrito: false, motivo }
@@ -285,6 +298,7 @@ export async function registrarParadaEnOdoo(ctx: Contexto, paradaId: number): Pr
   const cuando = p.salidaReal ?? p.llegadaReal ?? new Date()
   const escritos: { remito: string; estado: string }[] = []
   const errores: string[] = []
+  const rechazados: string[] = []
   for (const ped of lista) {
     if (!ped.odooId || ped.estado === 'anulado') continue
     // Lo que diga el remito manda (el chofer puede entregar uno y devolver otro en la misma parada).
@@ -303,13 +317,19 @@ export async function registrarParadaEnOdoo(ctx: Contexto, paradaId: number): Pr
       await ctx.odoo.marcarEntrega(ped.odooId, estado, cuando, { receptor: p.receptor, motivo: estado === 'returned' ? p.motivo : null, nota })
       escritos.push({ remito: ped.nombre, estado })
     } catch (err) {
-      errores.push(`${ped.nombre}: ${mensaje(err)}`)
+      ;(err instanceof ErrorOdooDefinitivo ? rechazados : errores).push(`${ped.nombre}: ${mensaje(err)}`)
     }
   }
   if (escritos.length) {
-    await db.insert(eventos).values({ jornadaId: p.jornadaId, tipo: 'odoo.entrega_escrita', entidad: 'parada', entidadId: String(paradaId), datos: { escritos, errores } })
+    await db.insert(eventos).values({ jornadaId: p.jornadaId, tipo: 'odoo.entrega_escrita', entidad: 'parada', entidadId: String(paradaId), datos: { escritos, errores, rechazados } })
   }
-  return { escrito: errores.length === 0 && escritos.length > 0, motivo: errores.length ? errores.join('; ') : escritos.length ? undefined : 'La parada no tiene remitos de Odoo.', detalle: { escritos, errores } }
+  const todos = [...errores, ...rechazados]
+  return {
+    escrito: todos.length === 0 && escritos.length > 0,
+    motivo: todos.length ? todos.join('; ') : escritos.length ? undefined : 'La parada no tiene remitos de Odoo.',
+    detalle: { escritos, errores, rechazados },
+    ...(errores.length ? { reintentar: true, caido: true } : rechazados.length ? { definitivo: true } : {}),
+  }
 }
 
 /** Días entre dos fechas YYYY-MM-DD. */
@@ -329,7 +349,8 @@ export async function cerrarJornadaEnOdoo(ctx: Contexto, jornadaId: number): Pro
   const [fila] = await db.select({ jornada: jornadas, fecha: planes.fecha }).from(jornadas).innerJoin(planes, eq(planes.id, jornadas.planId)).where(eq(jornadas.id, jornadaId))
   if (!fila) return { escrito: false, motivo: 'No existe esa jornada.' }
   const j = fila.jornada
-  if (!j.odooCitacionId) return { escrito: false, motivo: 'La jornada todavía no tiene citación en Odoo (se crea al confirmar el plan).' }
+  // Puede aparecer después (la escritura del plan se reintenta): se vuelve a probar.
+  if (!j.odooCitacionId) return { escrito: false, motivo: 'La jornada todavía no tiene citación en Odoo (se crea al confirmar el plan).', reintentar: true }
 
   // Hora de liberación: la real (el chofer tocó "terminé" o llegó al depósito) o, si no, la del plan.
   let horaFin: number | null = null
@@ -357,7 +378,9 @@ export async function cerrarJornadaEnOdoo(ctx: Contexto, jornadaId: number): Pro
     await ctx.odoo.cerrarCitacion(cierre)
   } catch (err) {
     ctx.log.error(`Odoo: no pude cerrar la citación ${j.odooCitacionId}`, mensaje(err))
-    return { escrito: false, motivo: mensaje(err) }
+    // La citación no existe o está cancelada en Odoo: no se va a poder cerrar nunca.
+    if (err instanceof ErrorOdooDefinitivo) return { escrito: false, motivo: mensaje(err), definitivo: true }
+    return { escrito: false, motivo: mensaje(err), reintentar: true, caido: true }
   }
   await db.insert(eventos).values({ jornadaId, tipo: 'odoo.citacion_cerrada', entidad: 'jornada', entidadId: String(jornadaId), datos: cierre })
   return { escrito: true, detalle: cierre }

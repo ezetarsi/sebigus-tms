@@ -75,6 +75,15 @@ export const dispositivos = pgTable(
     ultimo: ts('ultimo'),
     agente: text('agente'),
     nombre: text('nombre'),
+    /**
+     * Desde cuándo el token ya no vale (la jornada terminó, se canceló o volvió a borrador). Con la jornada
+     * terminada sólo sirve para ver cómo quedó y para mandar lo que se hizo antes del cierre de la jornada (la cola
+     * sin señal: ver sesionDeChofer en auth.ts). Un teléfono que logística desconecta se borra.
+     */
+    revocado: ts('revocado'),
+    /** Cuánto atrasa (+) o adelanta (−) el reloj del teléfono, en ms: lo dicen sus latidos (hora del servidor − la suya). */
+    desfaseMs: integer('desfase_ms'),
+    desfaseEn: ts('desfase_en'),
   },
   (t) => [index('dispositivos_jornada_idx').on(t.jornadaId)],
 )
@@ -480,6 +489,32 @@ export const operacionesChofer = pgTable(
     resultado: jsonb('resultado'),
   },
   (t) => [index('operaciones_chofer_jornada_idx').on(t.jornadaId, t.ts)],
+)
+
+/**
+ * Lo que hay que escribir en Odoo de lo que marcó el chofer (la entrega de una parada, el cierre de la jornada).
+ * Se anota en la misma transacción que la marca y se escribe en orden, de a una, con reintentos: si Odoo está caído
+ * no se pierde, y dos marcas seguidas de la misma parada no se pisan. Cada escritura manda el estado de ESE momento.
+ */
+export const escriturasOdoo = pgTable(
+  'escrituras_odoo',
+  {
+    id: serial('id').primaryKey(),
+    jornadaId: integer('jornada_id')
+      .notNull()
+      .references(() => jornadas.id, { onDelete: 'cascade' }),
+    /** 'parada' (delivery_state de sus remitos) | 'cierre' (hora de llegada, extra y peajes de la citación). */
+    tipo: text('tipo').$type<'parada' | 'cierre'>().notNull(),
+    paradaId: integer('parada_id'),
+    creado: creado(),
+    intentos: integer('intentos').notNull().default(0),
+    /** Cuándo se puede volver a intentar. */
+    proximo: ts('proximo').notNull().defaultNow(),
+    error: text('error'),
+    /** Escrita (o descartada: ver `error`). Null = pendiente. */
+    hecho: ts('hecho'),
+  },
+  (t) => [index('escrituras_odoo_pendientes_idx').on(t.hecho, t.id)],
 )
 
 /**

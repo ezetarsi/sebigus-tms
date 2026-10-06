@@ -5,6 +5,7 @@
 import { and, eq, inArray, ne } from 'drizzle-orm'
 import { z } from 'zod'
 import { deHoraOdoo } from '../../shared/tiempo'
+import { revocarDispositivos } from '../auth'
 import type { Contexto } from '../contexto'
 import type { Executor } from '../db/client'
 import { jornadas, paradas, transportistas, vehiculos } from '../db/schema'
@@ -181,7 +182,10 @@ export async function quitarJornada(ctx: Contexto, fecha: string, id: number, au
       ps.map((p) => p.id),
     )
     const cancela = actual.odooCitacionId != null
-    if (cancela) await tx.update(jornadas).set({ estado: 'cancelada', plan: null, geometria: null }).where(eq(jornadas.id, id))
+    if (cancela) {
+      await tx.update(jornadas).set({ estado: 'cancelada', plan: null, geometria: null }).where(eq(jornadas.id, id))
+      await revocarDispositivos(tx, [id])
+    }
     else await tx.delete(jornadas).where(eq(jornadas.id, id))
     await anotar(tx, autor, 'jornada.quitada', id, { vehiculoId: j.vehiculoId, plan: plan.id, ...(cancela ? { cancelada: true, citacion: actual.odooCitacionId } : {}) })
     const quedan = (await jornadasDelPlan(tx, plan.id)).filter((x) => x.origen === 'tms' && x.estado !== 'cancelada').length
