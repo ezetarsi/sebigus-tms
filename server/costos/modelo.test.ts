@@ -81,3 +81,10 @@ describe('% logístico', () => {
     expect(f.pctLogistico).toBeCloseTo(660_000 / 4_000_000, 9)
   })
 })
+
+describe('lo que Odoo no tiene', () => {
+  it('sin el importe del servicio, la extra trabajada no se puede estimar: queda sin dato, no $0 estimado', () => {
+    const f = filaCosto(entrada({ costoServicio: 0, costoHoraExtra: 0, costoRealServicio: null, costoRealExtra: null }))
+    expect(f).toMatchObject({ servicioFuente: 'sin_dato', extraPagaMin: 60, extra: 0, extraFuente: 'sin_dato' })
+  })
+})

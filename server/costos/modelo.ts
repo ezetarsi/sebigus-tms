@@ -138,8 +138,9 @@ export function filaCosto(e: EntradaFila): FilaCosto {
       // Las horas de extra pagadas son las que dice la plata (a veces se paga 1 h por 10 min).
       if (e.costoHoraExtra > 0 && extra > 0) extraPagaMin = Math.max(60, Math.round(extra / e.costoHoraExtra) * 60)
     } else if (extraPagaMin > 0) {
+      // La regla es un % del servicio: sin el servicio no hay con qué estimarla ("sin dato", no $0).
       extra = extraPesos(extraPagaMin)
-      extraFuente = 'estimado'
+      extraFuente = e.costoHoraExtra > 0 ? 'estimado' : 'sin_dato'
     } else {
       extra = 0
       extraFuente = 'real'
