@@ -11,6 +11,7 @@ import { duracion, entero, fechaCorta, hhmm, numero } from '@/lib/formato'
 import { Boton } from '@/ui/Boton'
 import { Dialogo } from '@/ui/Dialogo'
 import { MensajeError } from '@/ui/Estados'
+import { paradasAntesDeCadaVuelta } from './modelo'
 import { Qr } from './Qr'
 import { pedir } from './usePlan'
 
@@ -18,12 +19,17 @@ const ESTILO_IMPRESION = `
 #tms-impresion { display: none; }
 @media print {
   @page { size: A4; margin: 11mm 10mm; }
+  /* Siempre en claro: con el tema oscuro, Chrome pinta el lienzo (y el margen de cada A4) de negro. */
+  :root, :root[data-theme] { color-scheme: light !important; background: #ffffff !important; }
   html, body { background: #ffffff !important; height: auto !important; }
   body > *:not(#tms-impresion) { display: none !important; }
-  #tms-impresion { display: block !important; }
+  #tms-impresion { display: block !important; background: #ffffff; }
   .hoja { break-after: page; }
   .hoja:last-child { break-after: auto; }
   .hoja tr { break-inside: avoid; }
+  /* El pie no pasa solo a una hoja casi en blanco: se lleva el último renglón con él. */
+  .hoja footer { break-inside: avoid; break-before: avoid; page-break-before: avoid; }
+  .hoja > div:last-of-type tbody tr:last-child { break-after: avoid; page-break-after: avoid; }
 }
 `
 
@@ -103,6 +109,8 @@ function Hoja({ h }: { h: HojaJornada }) {
   const carga = h.tipo === 'carga'
   const totalBultos = h.vueltas.reduce((s, v) => s + v.bultos, 0)
   const paradas = h.vueltas.reduce((s, v) => s + v.paradas.length, 0)
+  // Los números siguen la cuenta de una vuelta a la otra, como en el mapa y en la app del chofer.
+  const antes = paradasAntesDeCadaVuelta(h.vueltas)
   return (
     <section className="hoja bg-white p-[9mm] font-sans text-[11px] leading-snug text-[#1d1a22]" style={{ colorScheme: 'light' }}>
       <header className="flex items-start gap-4 border-b-2 pb-3" style={{ borderColor: h.jornada.color }}>
@@ -134,7 +142,7 @@ function Hoja({ h }: { h: HojaJornada }) {
         )}
       </header>
 
-      {h.vueltas.map((v) => (
+      {h.vueltas.map((v, vi) => (
         <div key={v.numero} className="mt-4">
           <div className="mb-1.5 flex items-baseline gap-3">
             <h2 className="font-display text-sm font-bold">Vuelta {v.numero}</h2>
@@ -169,12 +177,12 @@ function Hoja({ h }: { h: HojaJornada }) {
                   {carga ? (
                     <>
                       <td className="px-1.5 py-1.5 font-mono text-sm font-bold">{i + 1}</td>
-                      <td className="px-1.5 py-1.5 text-[#5d5466]">#{p.orden}</td>
+                      <td className="px-1.5 py-1.5 text-[#5d5466]">#{antes[vi] + p.orden}</td>
                     </>
                   ) : (
                     <td className="px-1.5 py-1.5">
                       <span className="inline-flex size-5 items-center justify-center rounded-full text-[10px] font-bold text-white" style={{ background: h.jornada.color }}>
-                        {p.orden}
+                        {antes[vi] + p.orden}
                       </span>
                     </td>
                   )}

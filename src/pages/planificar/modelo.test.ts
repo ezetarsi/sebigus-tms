@@ -34,6 +34,7 @@ import {
   nuevaVuelta,
   numeroDeVuelta,
   ordenMasCorto,
+  paradasAntesDeCadaVuelta,
   planConIdsDeParada,
   planesDesactualizados,
   planesGuardados,
@@ -518,5 +519,15 @@ describe('el eje de la línea de tiempo', () => {
       expect(libre).toBeGreaterThanOrEqual(ANCHO_TEXTO_EXTRA)
       expect(hasta % 60).toBe(0)
     }
+  })
+})
+
+describe('la numeración de la hoja impresa', () => {
+  it('sigue la cuenta de una vuelta a la otra (como el mapa y la app del chofer)', () => {
+    const vueltas = [{ paradas: [1, 2, 3] }, { paradas: [4, 5, 6] }, { paradas: [7] }]
+    const antes = paradasAntesDeCadaVuelta(vueltas)
+    expect(antes).toEqual([0, 3, 6])
+    // La primera de la vuelta 2 es la 4, no la 1.
+    expect(antes[1] + 1).toBe(4)
   })
 })

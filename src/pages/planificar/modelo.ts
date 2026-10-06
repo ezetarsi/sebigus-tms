@@ -473,6 +473,20 @@ export function ejeTiempo(
   return [desde, hasta]
 }
 
+/**
+ * Cuántas paradas hay antes de cada vuelta: el número de una parada es ese desplazamiento más su orden
+ * en la vuelta. Así la hoja impresa sigue la cuenta como el mapa, la ruta y la app del chofer (la vuelta
+ * 2 arranca en 4, no en 1).
+ */
+export function paradasAntesDeCadaVuelta(vueltas: { paradas: readonly unknown[] }[]): number[] {
+  let antes = 0
+  return vueltas.map((v) => {
+    const n = antes
+    antes += v.paradas.length
+    return n
+  })
+}
+
 // ───────────────────────────── La extra del día ─────────────────────────────
 
 export type TonoExtra = 'rojo' | 'naranja' | 'verde'
