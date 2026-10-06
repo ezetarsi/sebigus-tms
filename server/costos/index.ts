@@ -19,7 +19,7 @@ import type { AppEnv, Contexto } from '../contexto'
 import { destinos, eventos, gastos, jornadas, odooHojasRuta, odooHojasRutaLineas, paradas, pedidos, planes, vehiculos } from '../db/schema'
 import { leerParametros } from '../parametros'
 import { ultimaLectura } from '../odoo/sincronizar'
-import { deHhmm, fechaBA, instanteBA } from '../../shared/tiempo'
+import { deHhmm, fechaBA, hhmm, instanteBA } from '../../shared/tiempo'
 import { AREAS, rangoTemporada, type Agrupacion, type Area, type FilaCosto, type Grupo, type ResumenCostos } from '../../shared/costos'
 import { filasDeCostos, type FiltroCostos } from './consultas'
 import { csv, libroXlsx, type Columna, type Hoja } from './excel'
@@ -247,11 +247,26 @@ export function registrarCostos(app: Hono<AppEnv>, ctx: Contexto): void {
       : []
     const gs = await db.select().from(gastos).where(eq(gastos.jornadaId, id)).orderBy(asc(gastos.creado))
     const deposito = await depositoPrincipal(db)
+    const { finReal, manuales } = j.j
+    // El fin viene de Odoo si es el de la citación: en las de Odoo, salvo que lo haya cargado el analista;
+    // en las del TMS, mientras sea el que puso la importación (no el del chofer).
+    const finDeOdoo =
+      finReal != null &&
+      !manuales.includes('fin') &&
+      (j.j.origen === 'odoo' || (j.j.odoo?.finImportado != null && Date.parse(j.j.odoo.finImportado) === finReal.getTime()))
     return c.json({
       fila: fila ?? null,
       odoo: j.j.odoo,
       notas: j.j.notas,
-      manuales: j.j.manuales,
+      manuales,
+      // Lo que está guardado (de Odoo o del analista), no lo calculado: es con lo que arranca "Lo que se
+      // pagó de verdad", así no se manda como cargado a mano algo que la pantalla sólo mostraba.
+      cargado: {
+        servicio: j.j.costoRealServicio,
+        extra: j.j.costoRealExtra,
+        fin: finReal ? hhmm(Math.round((finReal.getTime() - instanteBA(j.fecha, 0).getTime()) / 60_000)) : null,
+        finDeOdoo,
+      },
       finModo: j.j.finModo,
       hojas: hojas.map((hj) => ({ ...hj, lineas: lineas.filter((x) => x.l.hojaRutaId === hj.id).map((x) => ({ ...x.l, remito: x.remito, cliente: x.cliente, importe: x.importe })) })),
       paradas: ps.map(({ p, destino }) => ({ ...p, destino, remitos: remitos.filter((r) => r.paradaId === p.id) })),

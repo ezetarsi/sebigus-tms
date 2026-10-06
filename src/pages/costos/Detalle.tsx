@@ -23,6 +23,7 @@ import { AREAS, type DatosCitacionOdoo, type FilaCosto } from '@shared/costos'
 import { deHoraOdoo } from '@shared/tiempo'
 import { horas, ListaAvisos, MarcaFuente } from './comun'
 import { leerImporte } from './importe'
+import { cambiosPagado, formPagado, type Cargado, type FormPagado } from './pagado'
 import { EjeHoras, escalaDe, Tira } from './Tira'
 
 type Linea = {
@@ -55,6 +56,8 @@ export type DetalleJornada = {
   notas: string | null
   /** Lo que cargó el analista a mano: manda sobre lo que diga Odoo. */
   manuales: string[]
+  /** Lo que está guardado de lo que se pagó (de Odoo o del analista), no lo calculado. */
+  cargado: Cargado
   finModo: 'ultima_entrega' | 'deposito'
   hojas: { id: number; nombre: string; ayudantes: number; observaciones: string | null; lineas: Linea[] }[]
   paradas: Parada[]
@@ -134,7 +137,7 @@ function Contenido({ id, alCerrar, alCambiar }: { id: number; alCerrar: () => vo
         {datos.hojas.length > 0 && <Hojas hojas={datos.hojas} />}
         {datos.paradas.length > 0 && <Paradas paradas={datos.paradas} />}
         <Gastos id={id} gastos={datos.gastos} alCambiar={cambio} />
-        <LoPagado f={f} odoo={datos.odoo} notas={datos.notas} manuales={datos.manuales ?? []} alCambiar={cambio} />
+        <LoPagado f={f} odoo={datos.odoo} notas={datos.notas} manuales={datos.manuales ?? []} cargado={datos.cargado} alCambiar={cambio} />
       </div>
     </>
   )
@@ -531,22 +534,22 @@ function Gastos({ id, gastos, alCambiar }: { id: number; gastos: Gasto[]; alCamb
   )
 }
 
-function LoPagado({ f, odoo, notas, manuales, alCambiar }: { f: FilaCosto; odoo: DatosCitacionOdoo | null; notas: string | null; manuales: string[]; alCambiar: () => void }) {
+function LoPagado({ f, odoo, notas, manuales, cargado, alCambiar }: { f: FilaCosto; odoo: DatosCitacionOdoo | null; notas: string | null; manuales: string[]; cargado: Cargado; alCambiar: () => void }) {
   const { puedeEditar } = useSesion()
-  const real = (v: number, fuente: string) => (fuente === 'real' ? String(Math.round(v)) : '')
-  const [servicio, setServicio] = useState(real(f.servicio, f.servicioFuente))
-  const [extra, setExtra] = useState(real(f.extra, f.extraFuente))
-  const [fin, setFin] = useState(f.finFuente === 'real' && f.finMin != null ? hhmm(f.finMin) : '')
-  const [nota, setNota] = useState(notas ?? '')
+  // Arranca con lo guardado, no con lo calculado (una extra que da $0 va de pista, no como valor): al
+  // guardar se manda sólo lo que el analista tocó.
+  const inicial = formPagado(cargado, notas)
+  const [form, setForm] = useState(inicial)
+  const campo = (k: keyof FormPagado) => (e: { target: { value: string } }) => setForm((v) => ({ ...v, [k]: e.target.value }))
   const [guardando, setGuardando] = useState(false)
   if (!puedeEditar) return null
   // Lo que Odoo tiene se corrige en Odoo (se vuelve a leer sola). Lo que cargó el analista a mano es
   // suyo aunque Odoo lo cargue después: lo puede cambiar o vaciar (y vuelve a mandar Odoo).
-  const suyo = (campo: string) => manuales.includes(campo)
+  const suyo = (k: string) => manuales.includes(k)
   const enOdoo = {
     servicio: odoo?.importeServicio != null && !suyo('costoRealServicio'),
     extra: odoo?.importeExtra != null && !suyo('costoRealExtra'),
-    fin: !!odoo && !odoo.llegadaPorDefecto && odoo.horaLlegada != null && !suyo('fin'),
+    fin: cargado.finDeOdoo,
   }
   const pisaOdoo = [
     suyo('costoRealServicio') && odoo?.importeServicio != null && 'el servicio',
@@ -554,18 +557,12 @@ function LoPagado({ f, odoo, notas, manuales, alCambiar }: { f: FilaCosto; odoo:
   ].filter(Boolean)
   const guardar = async () => {
     // Un importe que no se entiende no se manda: llegaría vacío y borraría lo que ya estaba.
-    const servicioN = leerImporte(servicio)
-    const extraN = leerImporte(extra)
-    if (!enOdoo.servicio && servicioN === undefined) return toast.error('Revisá el servicio: escribilo como 680.000 (con números).')
-    if (!enOdoo.extra && extraN === undefined) return toast.error('Revisá las horas extra: escribilo como 67.614 (con números).')
+    const r = cambiosPagado(inicial, form, enOdoo)
+    if ('error' in r) return toast.error(r.error)
+    if (!Object.keys(r.cambios).length) return toast.info('No cambiaste nada.')
     setGuardando(true)
     try {
-      await patch(`/api/costos/jornadas/${f.id}`, {
-        ...(enOdoo.servicio ? {} : { costoRealServicio: servicioN }),
-        ...(enOdoo.extra ? {} : { costoRealExtra: extraN }),
-        ...(enOdoo.fin ? {} : { fin: fin.trim() || null }),
-        notas: nota || null,
-      })
+      await patch(`/api/costos/jornadas/${f.id}`, r.cambios)
       toast.success('Guardado')
       alCambiar()
     } catch (e) {
@@ -585,19 +582,19 @@ function LoPagado({ f, odoo, notas, manuales, alCambiar }: { f: FilaCosto; odoo:
       <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
         <label>
           <Etiqueta>Servicio</Etiqueta>
-          <Campo inputMode="decimal" placeholder={pesos(f.servicio)} value={servicio} disabled={enOdoo.servicio} title={enOdoo.servicio ? 'Viene de Odoo' : undefined} onChange={(e) => setServicio(e.target.value)} />
+          <Campo inputMode="decimal" placeholder={pesos(f.servicio)} value={form.servicio} disabled={enOdoo.servicio} title={enOdoo.servicio ? 'Viene de Odoo' : undefined} onChange={campo('servicio')} />
         </label>
         <label>
           <Etiqueta>Horas extra ($)</Etiqueta>
-          <Campo inputMode="decimal" placeholder={pesos(f.extra)} value={extra} disabled={enOdoo.extra} title={enOdoo.extra ? 'Viene de Odoo' : undefined} onChange={(e) => setExtra(e.target.value)} />
+          <Campo inputMode="decimal" placeholder={pesos(f.extra)} value={form.extra} disabled={enOdoo.extra} title={enOdoo.extra ? 'Viene de Odoo' : undefined} onChange={campo('extra')} />
         </label>
         <label>
           <Etiqueta>Hora de fin</Etiqueta>
-          <Campo placeholder="17:45" value={fin} disabled={enOdoo.fin} title={enOdoo.fin ? 'Viene de Odoo' : undefined} onChange={(e) => setFin(e.target.value)} />
+          <Campo placeholder="17:45" value={form.fin} disabled={enOdoo.fin} title={enOdoo.fin ? 'Viene de Odoo' : undefined} onChange={campo('fin')} />
         </label>
         <label className="col-span-2 sm:col-span-1">
           <Etiqueta>Nota</Etiqueta>
-          <Campo value={nota} onChange={(e) => setNota(e.target.value)} />
+          <Campo value={form.nota} onChange={campo('nota')} />
         </label>
       </div>
       <motion.div className="mt-3 flex justify-end" initial={false}>

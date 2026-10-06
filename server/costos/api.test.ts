@@ -165,6 +165,37 @@ describe('costos', () => {
     }
   })
 
+  it('guardar sólo el servicio o la nota en una jornada con la extra en $0 calculada no se queda con la extra', async () => {
+    // Una citación con la llegada de las 14:00 por defecto y sin servicio: la extra da $0, pero nadie la cargó.
+    const conCitacion = (o: Partial<ReturnType<typeof lecturaChica>['citaciones'][number]>) => {
+      const l = lecturaChica()
+      l.citaciones.push({ ...l.citaciones[0], id: 106, name: 'CT/106', date: '2026-08-20', transport_id: 2, hour_arrival: 14, extra_hours: null, amount_service: null, amount_extra_hours: null, amount_total: null, observations: 'Entregó todo', ...o })
+      return l
+    }
+    ultimaLectura.set(ctx.odoo, conCitacion({}))
+    try {
+      await importarHistoria(ctx)
+      const [j] = await base.db.select().from(jornadas).where(eq(jornadas.odooCitacionId, 106))
+      const det = await json(await pedir(`/api/costos/jornadas/${j.id}`))
+      expect(det.fila).toMatchObject({ extra: 0, extraFuente: 'real' })
+      // La pantalla arranca con lo guardado: la extra vacía (el $0 calculado va de pista) y manda sólo lo que se tocó.
+      expect(det.cargado).toEqual({ servicio: null, extra: null, fin: null, finDeOdoo: false })
+      expect((await pedir(`/api/costos/jornadas/${j.id}`, { metodo: 'PATCH', body: { costoRealServicio: 650_000 } })).status).toBe(200)
+      expect((await pedir(`/api/costos/jornadas/${j.id}`, { metodo: 'PATCH', body: { notas: 'Factura 0001-77' } })).status).toBe(200)
+      expect((await json(await pedir(`/api/costos/jornadas/${j.id}`))).manuales.sort()).toEqual(['costoRealServicio', 'notas'])
+      // Odoo carga después la llegada y la extra: Costos la toma (no queda un $0 "real" que nadie cargó).
+      ultimaLectura.set(ctx.odoo, conCitacion({ hour_arrival: 17, extra_hours: 2, amount_extra_hours: 135_228 }))
+      await importarHistoria(ctx)
+      const d = await json(await pedir(`/api/costos/jornadas/${j.id}`))
+      expect(d.fila).toMatchObject({ servicio: 650_000, extra: 135_228, extraFuente: 'real', extraMin: 120, finMin: 17 * 60 })
+      expect(d.cargado).toMatchObject({ extra: 135_228, fin: '17:00', finDeOdoo: true })
+      expect(d.manuales.sort()).toEqual(['costoRealServicio', 'notas'])
+    } finally {
+      ultimaLectura.set(ctx.odoo, lecturaChica())
+      await base.db.delete(jornadas).where(eq(jornadas.odooCitacionId, 106))
+    }
+  })
+
   it('exporta un Excel de verdad y un CSV para el Excel en castellano', async () => {
     const x = await pedir('/api/costos/exportar?desde=2026-09-01&hasta=2026-09-07')
     expect(x.headers.get('content-type')).toContain('spreadsheetml')
