@@ -306,7 +306,7 @@ function Plata({ f }: { f: FilaCosto }) {
       )}
       {f.importe != null && f.pctLogistico != null && (
         <div className="mt-3 text-xs text-suave">
-          Facturado en sus remitos: {pesos(f.importe)} ({f.remitosConImporte} de {f.remitos}) · costo logístico <b className="text-texto">{(f.pctLogistico * 100).toFixed(1)} %</b>
+          Facturado en sus remitos: {pesos(f.importe)} ({f.remitosConImporte} de {f.remitos}) · costo logístico <b className="text-texto">{(f.pctLogistico * 100).toLocaleString('es-AR', { minimumFractionDigits: 1, maximumFractionDigits: 1 })} %</b>
           {f.remitosConImporte < f.remitos && <span className="text-tenue"> (sobre {pesos(f.costoFacturado)}, la parte del costo de esos remitos)</span>}
         </div>
       )}
@@ -551,10 +551,16 @@ function LoPagado({ f, odoo, notas, manuales, cargado, alCambiar }: { f: FilaCos
     extra: odoo?.importeExtra != null && !suyo('costoRealExtra'),
     fin: cargado.finDeOdoo,
   }
-  const pisaOdoo = [
-    suyo('costoRealServicio') && odoo?.importeServicio != null && 'el servicio',
-    suyo('costoRealExtra') && odoo?.importeExtra != null && 'la extra',
-  ].filter(Boolean)
+  const pisaServicio = suyo('costoRealServicio') && odoo?.importeServicio != null
+  const pisaExtra = suyo('costoRealExtra') && odoo?.importeExtra != null
+  const pisaOdoo =
+    pisaServicio && pisaExtra
+      ? 'el servicio y la extra los cargaste a mano y mandan sobre lo que dice Odoo; vacialos para volver a lo de Odoo.'
+      : pisaServicio
+        ? 'el servicio lo cargaste a mano y manda sobre lo que dice Odoo; vacialo para volver a lo de Odoo.'
+        : pisaExtra
+          ? 'la extra la cargaste a mano y manda sobre lo que dice Odoo; vaciala para volver a lo de Odoo.'
+          : null
   const guardar = async () => {
     // Un importe que no se entiende no se manda: llegaría vacío y borraría lo que ya estaba.
     const r = cambiosPagado(inicial, form, enOdoo)
@@ -577,7 +583,7 @@ function LoPagado({ f, odoo, notas, manuales, cargado, alCambiar }: { f: FilaCos
         {odoo
           ? 'Completá lo que Odoo no tiene (con la factura del transportista). Lo que ya está en la citación se corrige en Odoo: se vuelve a leer sola.'
           : 'Con la factura del transportista: lo que cargues acá manda sobre lo estimado y lo planificado.'}
-        {pisaOdoo.length > 0 && <> Ojo: {pisaOdoo.join(' y ')} lo cargaste a mano y manda sobre lo que dice Odoo; vacialo para volver a lo de Odoo.</>}
+        {pisaOdoo && <> Ojo: {pisaOdoo}</>}
       </p>
       <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
         <label>
