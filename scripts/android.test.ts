@@ -26,4 +26,11 @@ describe('manifiesto de la app Android', () => {
     // setPersisted(true) sin este permiso tira una excepción y el vaciado nunca se agenda.
     expect(manifiesto).toMatch(/uses-permission\s+android:name="android\.permission\.RECEIVE_BOOT_COMPLETED"/)
   })
+
+  it('si el teléfono se reinicia o se actualiza la app en plena jornada, el recorrido se retoma (o se avisa)', () => {
+    const receptor = manifiesto.match(/<receiver\s[^>]*android:name="\.ArranqueReceptor"[^>]*>([\s\S]*?)<\/receiver>/)?.[1] ?? ''
+    expect(receptor).toContain('android.intent.action.BOOT_COMPLETED')
+    expect(receptor).toContain('android.intent.action.MY_PACKAGE_REPLACED')
+    expect(manifiesto).toMatch(/uses-permission\s+android:name="android\.permission\.RECEIVE_BOOT_COMPLETED"/)
+  })
 })

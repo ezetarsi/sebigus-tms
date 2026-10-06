@@ -37,6 +37,19 @@
             android:exported="false"
             android:permission="android.permission.BIND_JOB_SERVICE" />
 
+        <!--
+          Si el teléfono se reinicia o se actualiza la app en plena jornada, el GPS vuelve (hasta Android 10)
+          o se le avisa al chofer con una notificación que abre la app y lo retoma.
+        -->
+        <receiver
+            android:name=".ArranqueReceptor"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+            </intent-filter>
+        </receiver>
+
         <!-- La cámara del <input capture> de la web guarda la foto acá (lo usa el WebView de Capacitor). -->
         <provider
             android:name="androidx.core.content.FileProvider"
@@ -58,7 +71,7 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_LOCATION" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.VIBRATE" />
-    <!-- El vaciado agendado (VaciadoJob) sobrevive a un reinicio del teléfono. -->
+    <!-- El vaciado agendado (VaciadoJob) sobrevive a un reinicio del teléfono, y ArranqueReceptor retoma el recorrido. -->
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <!--
       Sin el permiso CAMERA a propósito: la foto del remito la saca la app de cámara del teléfono

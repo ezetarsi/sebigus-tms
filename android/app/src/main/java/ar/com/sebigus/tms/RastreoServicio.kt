@@ -89,6 +89,9 @@ class RastreoServicio : Service() {
     private val enviando = AtomicBoolean(false)
     private val terminando = AtomicBoolean(false)
 
+    /** Android no lo dejó ponerse en primer plano: se avisa y se apaga. */
+    private var sinPrimerPlano = false
+
     /** Llegó otra jornada mientras se vaciaba la anterior ("Entrar con otro código"): al terminar sigue con ésa. */
     @Volatile
     private var revivir = false
@@ -112,9 +115,17 @@ class RastreoServicio : Service() {
         crearCanal()
         aviso = ControlAviso(publicar = { texto -> notificaciones.notify(AVISO, aviso(texto)) }, sacar = { notificaciones.cancel(AVISO) })
         val tipo = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION else 0
-        ServiceCompat.startForeground(this, AVISO, aviso("Registrando tu recorrido"), tipo)
-        corriendo = true
         db = PosicionesDb(this)
+        try {
+            ServiceCompat.startForeground(this, AVISO, aviso("Registrando tu recorrido"), tipo)
+            // Volvió a registrar: el aviso de "tu recorrido está en pausa" (o de código vencido) ya no corre.
+            Avisos.quitar(this)
+        } catch (e: Exception) {
+            // Android 12+ no deja ponerlo en primer plano desde atrás (p. ej. si lo revive solo después de
+            // cerrar la app): se le avisa al chofer que abra la app, y lo guardado sale con el vaciado.
+            sinPrimerPlano = true
+        }
+        corriendo = true
         fused = LocationServices.getFusedLocationProviderClient(this)
         ejecutor = Executors.newSingleThreadScheduledExecutor()
         ejecutor.scheduleWithFixedDelay({ barrer() }, BARRIDO_SEG, BARRIDO_SEG, TimeUnit.SECONDS)
@@ -122,6 +133,14 @@ class RastreoServicio : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (sinPrimerPlano) {
+            if (ConfigRastreo.leer(this)?.activo == true) Avisos.retomar(this)
+            if (runCatching { db.contarTodo() }.getOrDefault(0) > 0) VaciadoJob.programar(this)
+            terminando.set(true)
+            aviso.cerrar()
+            stopSelf()
+            return START_NOT_STICKY
+        }
         if (intent?.action == ACCION_TERMINAR) {
             terminar(Fin.TERMINADA)
             return START_NOT_STICKY

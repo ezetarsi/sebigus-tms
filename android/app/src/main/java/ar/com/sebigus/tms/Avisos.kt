@@ -58,6 +58,12 @@ object Avisos {
             if (pendientes > 0) ": los $pendientes puntos guardados en el teléfono se mandan solos." else ".",
     )
 
+    fun retomar(ctx: Context) = alerta(
+        ctx,
+        "Rutas Sebigus · tu recorrido está en pausa",
+        "Logística dejó de ver por dónde vas (se reinició el teléfono, se actualizó la app o Android la cerró). Tocá acá para seguir registrando tu recorrido.",
+    )
+
     fun finDelDia(ctx: Context) = alerta(
         ctx,
         "Rutas Sebigus · dejamos de registrar tu recorrido",

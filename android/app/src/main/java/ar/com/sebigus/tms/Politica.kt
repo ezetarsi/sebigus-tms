@@ -65,6 +65,16 @@ object Politica {
     fun hayQueArrancar(activo: Boolean, corriendo: Boolean, puedeMedir: Boolean, vencio: Boolean): Boolean =
         activo && !corriendo && puedeMedir && !vencio
 
+    /** Al prender el teléfono o actualizar la app: había una jornada registrándose y su día no cerró. */
+    fun hayQueRetomar(activo: Boolean, hasta: Long, ahora: Long): Boolean = activo && !vencioElDia(hasta, ahora)
+
+    /**
+     * ¿Se puede volver a prender solo, sin que el chofer abra la app? Hasta Android 10 sí. Desde Android
+     * 11 un servicio de ubicación prendido desde atrás no recibe el GPS con el permiso "mientras se usa"
+     * (y desde 14 ni arranca): hay que avisarle que abra la app.
+     */
+    fun retomaSolo(sdk: Int, puedeMedir: Boolean): Boolean = puedeMedir && sdk < 30
+
     /** La respuesta del latido ({ ok, servidor, estado }) dice que la jornada ya no está en curso. */
     fun jornadaCerrada(respuestaLatido: String?): Boolean {
         val estado = respuestaLatido?.let { ESTADO.find(it)?.groupValues?.get(1) } ?: return false

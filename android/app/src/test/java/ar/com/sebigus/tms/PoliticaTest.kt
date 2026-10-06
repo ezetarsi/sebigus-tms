@@ -73,6 +73,20 @@ class PoliticaTest {
     }
 
     @Test
+    fun alReiniciarElTelefonoEnPlenaJornadaSeRetomaOSeAvisa() {
+        val finDelDia = ahora + 3_600_000
+        assertTrue(Politica.hayQueRetomar(activo = true, hasta = finDelDia, ahora = ahora))
+        // Sin jornada registrándose (tocó Terminé) o con el día ya cerrado: nada que retomar.
+        assertFalse(Politica.hayQueRetomar(activo = false, hasta = finDelDia, ahora = ahora))
+        assertFalse(Politica.hayQueRetomar(activo = true, hasta = finDelDia, ahora = finDelDia + 1))
+        // Hasta Android 10 vuelve solo; desde 11 el GPS no llega a un servicio prendido desde atrás: se avisa.
+        assertTrue(Politica.retomaSolo(sdk = 29, puedeMedir = true))
+        assertFalse(Politica.retomaSolo(sdk = 30, puedeMedir = true))
+        assertFalse(Politica.retomaSolo(sdk = 34, puedeMedir = true))
+        assertFalse(Politica.retomaSolo(sdk = 29, puedeMedir = false))
+    }
+
+    @Test
     fun sinFechaDeLaJornadaHayUnTopeIgual() {
         val hasta = Politica.hasta(null, ahora)
         assertEquals(ahora + Politica.TOPE_SIN_HASTA_MS, hasta)
