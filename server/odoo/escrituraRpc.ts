@@ -278,16 +278,26 @@ export class EscritorOdoo {
     const enOtraCitacion: RemitoEnOtraCitacion[] = []
     let aCrear = nuevos
     if (nuevos.length) {
-      const remitos = await this.buscar(MODELOS.remito, [['id', 'in', nuevos.map((n) => n.remitoOdooId)]], ['name', 'tms_citation_id'])
+      const remitos = await this.buscar(MODELOS.remito, [['id', 'in', nuevos.map((n) => n.remitoOdooId)]], ['name', 'tms_citation_id', 'delivery_state'])
       const porId = new Map(remitos.map((r) => [r.id, r]))
       aCrear = nuevos.filter((n) => {
         if (!porId.has(n.remitoOdooId)) avisos.push(`El remito ${n.remitoOdooId} no existe en Odoo: quedó afuera de la hoja de ruta.`)
         return porId.has(n.remitoOdooId)
       })
+      // Un remito que vuelve a salir después de no entregarse sigue apuntando a la citación de la vuelta anterior
+      // (su renglón queda cancelado, la citación suele estar despachada): eso no es "estar en otra citación".
+      const otras = aCrear
+        .map((n) => porId.get(n.remitoOdooId)!)
+        .filter((r) => r.delivery_state !== 'returned')
+        .map((r) => idDe(r.tms_citation_id))
+        .filter((x): x is number => x != null && x !== citacionId)
+      const vivas = otras.length
+        ? new Set((await this.buscar(MODELOS.citacion, [['id', 'in', [...new Set(otras)]], ['state', 'in', ['draft', 'pending']]], ['id'])).map((c) => c.id))
+        : new Set<number>()
       for (const n of aCrear) {
         const r = porId.get(n.remitoOdooId)!
         const otra = idDe(r.tms_citation_id)
-        if (otra && otra !== citacionId) {
+        if (otra && otra !== citacionId && r.delivery_state !== 'returned' && vivas.has(otra)) {
           const nombre = Array.isArray(r.tms_citation_id) ? String(r.tms_citation_id[1]) : String(otra)
           enOtraCitacion.push({ remitoOdooId: r.id, remito: String(r.name), citacionId: otra, citacion: nombre })
         }

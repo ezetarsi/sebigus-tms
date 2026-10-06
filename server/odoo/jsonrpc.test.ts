@@ -290,4 +290,14 @@ describe('escribir sin duplicar ni pisar', () => {
     await cliente().escribirJornada(jornada({ citacionId: 880 }))
     expect(odoo.registro('tms.citation', 880)).toMatchObject({ service_id: 13, area: 'gc', hour_citation: 7 })
   })
+
+  it('un remito que vuelve a salir después de no entregarse no avisa "está en otra citación"', async () => {
+    const c = cliente()
+    const ayer = await c.escribirJornada(jornada({ fecha: '2026-10-05', vueltas: [{ numero: 1, remitos: [{ remitoOdooId: 13266, partnerOdooId: 312, bultos: 1 }] }] }))
+    await c.marcarEntrega(13266, 'returned', new Date('2026-10-05T18:00:00Z'))
+    await c.cerrarCitacion({ citacionId: ayer.citacionId, horaFin: 900, extraMin: 0 })
+    const hoy = await c.escribirJornada(jornada({ fecha: '2026-10-06', vueltas: [{ numero: 1, remitos: [{ remitoOdooId: 13266, partnerOdooId: 312, bultos: 1 }] }] }))
+    expect(hoy.citacionId).not.toBe(ayer.citacionId)
+    expect(hoy.enOtraCitacion).toEqual([])
+  })
 })
