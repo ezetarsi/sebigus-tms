@@ -33,6 +33,18 @@ describe('partirDireccion', () => {
     ['NAHUEL HUAPI 5447 (ENCALADA 2), -, Capital Federal', { calle: 'NAHUEL HUAPI 5447', esCaba: true }],
     ['25 de Mayo 1234, 1702, Ciudadela', { nombreCalle: '25 DE MAYO', altura: 1234, partido: 'Tres de Febrero' }],
     ['Castañon 3681/85, C1437 Cdad. Autónoma de Buenos Aires', { calle: 'CASTANON 3681' }],
+    // "Parque San Martín" es una localidad de Merlo, no el partido General San Martín.
+    ['Mitre 500, 1722, PARQUE SAN MARTIN', { localidad: 'PARQUE SAN MARTIN', partido: 'Merlo' }],
+    ['Av. San Martín 2345, Parque San Martín, Merlo', { localidad: 'PARQUE SAN MARTIN', partido: 'Merlo' }],
+    ['Mitre 500, 1722, PARQUE SAN MARTIN MERLO', { localidad: 'PARQUE SAN MARTIN', partido: 'Merlo' }],
+    ['Mitre 500 PARQUE SAN MARTIN (Merlo)', { localidad: 'PARQUE SAN MARTIN', partido: 'Merlo' }],
+    ['Belgrano 3250, VILLA SAN ISIDRO', { localidad: 'VILLA SAN ISIDRO', partido: null }],
+    // Si nombra dos partidos, manda el de los paréntesis y si no el último (el más general).
+    ['Mitre 500, 1722, SAN MARTIN, MERLO', { partido: 'Merlo' }],
+    ['Mitre 500, MERLO (General San Martín)', { partido: 'General San Martín' }],
+    // Sigue igual: localidad y partido pegados, y el partido solo.
+    ['Belgrano 3250, 1650, San Martin', { partido: 'General San Martín' }],
+    ['Lirio 603, VILLA ADELINA SAN ISIDRO', { localidad: 'VILLA ADELINA', partido: 'San Isidro' }],
   ]
   for (const [texto, esperado] of casos) {
     it(texto, () => expect(partirDireccion(texto)).toMatchObject(esperado))

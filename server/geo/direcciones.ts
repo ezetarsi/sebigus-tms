@@ -188,6 +188,7 @@ const LOCALIDAD_A_PARTIDO: Record<string, string> = {
   GARIN: 'Escobar',
   'DEL VISO': 'Pilar',
   'PRESIDENTE DERQUI': 'Pilar',
+  'PARQUE SAN MARTIN': 'Merlo',
   'TRISTAN SUAREZ': 'Ezeiza',
   'CIUDAD EVITA': 'La Matanza',
   'VILLA MADERO': 'La Matanza',
@@ -298,7 +299,14 @@ export function sinRepetir(s: string): string {
   return t.join(' ')
 }
 
-type Lugar = { localidad?: string; partido?: string; provincia?: string; caba?: boolean; comuna?: number }
+/** `aparte`: el partido vino entre paréntesis ("PLATANOS (Berazategui)"): ése manda. */
+type Lugar = { localidad?: string; partido?: string; provincia?: string; caba?: boolean; comuna?: number; aparte?: boolean }
+
+/**
+ * Con qué empiezan las localidades cuyo nombre termina como un partido: "PARQUE SAN MARTIN" (Merlo)
+ * no es "PARQUE" en el partido de San Martín, es todo el nombre de la localidad.
+ */
+const PREFIJOS_LOCALIDAD = new Set(['PARQUE', 'VILLA', 'BARRIO', 'BO'])
 
 /** ¿Este texto es un lugar conocido (CABA, un barrio, un partido del AMBA, una provincia)? */
 function comoLugar(texto: string): Lugar | null {
@@ -324,6 +332,7 @@ function lugaresDe(texto: string, soloConocidos = false): Lugar[] {
     let hallado = false
     for (let k = Math.min(5, t.length); k >= 1; k--) {
       const l = comoLugar(t.slice(t.length - k).join(' '))
+      if (l?.partido && PREFIJOS_LOCALIDAD.has(t[t.length - k - 1] ?? '')) continue
       if (l) {
         out.unshift(l)
         t = t.slice(0, t.length - k)
@@ -444,7 +453,7 @@ export function partirDireccion(texto: string): DireccionPartida {
   }
   for (const p of parentesis) {
     const l = comoLugar(p)
-    if (l?.partido) lugares.push({ partido: l.partido })
+    if (l?.partido) lugares.push({ partido: l.partido, aparte: true })
     else if (l) lugares.push(l)
     else if (!RX_RUIDO.test(plano(p)) && !/\d/.test(p) && plano(p)) lugares.push({ localidad: plano(p) })
   }
@@ -452,7 +461,9 @@ export function partirDireccion(texto: string): DireccionPartida {
   // ── De todo lo que pareció un lugar, qué queda.
   const caba = lugares.some((l) => l.caba)
   const barrio = lugares.find((l) => l.comuna)
-  const partido = lugares.find((l) => l.partido)?.partido ?? null
+  // Si nombra más de un partido: el de los paréntesis y, si no, el último (lo más general va al final).
+  const partidos = lugares.filter((l) => l.partido)
+  const partido = (partidos.find((l) => l.aparte) ?? partidos.at(-1))?.partido ?? null
   const provinciaTexto = lugares.find((l) => l.provincia && l.provincia !== 'BA?')?.provincia ?? null
   const localidades = lugares.filter((l) => l.localidad && !l.caba && !l.partido).map((l) => l.localidad!)
   const localidad = localidades[0] ?? lugares.find((l) => l.localidad && !l.caba)?.localidad ?? null
