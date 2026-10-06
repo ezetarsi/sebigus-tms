@@ -46,8 +46,8 @@ import { EditarJornada } from './EditarJornada'
 import { Hojas } from './Hojas'
 import { LineaTiempo } from './LineaTiempo'
 import { MenuParada, type AccionesMenu, type EstadoMenu } from './MenuParada'
-import { alternarFija, filtrar, FILTROS_INICIALES, filtrosAlEntrar, iguales, indiceBusqueda, limpia, moverSobre, nuevaVuelta, ordenMasCorto, quitar, reemplazarVueltas, sumar, vaciar, vueltaDesde, type Filtros } from './modelo'
-import { ANCHO_PROPUESTA, PanelPropuesta } from './PanelPropuesta'
+import { alternarFija, filtrar, FILTROS_INICIALES, filtrosAlEntrar, iguales, indiceBusqueda, limpia, moverSobre, nuevaVuelta, ordenMasCorto, propuestaSinCambios, quitar, reemplazarVueltas, sumar, vaciar, vueltaDesde, type Filtros } from './modelo'
+import { ANCHO_PROPUESTA, PanelPropuesta, tituloPropuesta } from './PanelPropuesta'
 import { Pendientes } from './Pendientes'
 import { Segmentado, Tecla, useEvento, useRecordado } from './piezas'
 import { Ruta, type AccionesRuta } from './Ruta'
@@ -95,6 +95,7 @@ function PantallaPlan({ fecha }: { fecha: string }) {
   const zona = useZona().datos?.zona
   const { dia, propuesta } = plan
   const [sugiriendo, setSugiriendo] = useState(false)
+  const [infoPropuesta, setInfoPropuesta] = useState<{ p: Propuesta; titulo: string; sinCambios: boolean } | null>(null)
   // Mientras se piensa una propuesta o se la mira, la asignación no se toca (la propuesta es sobre lo que había).
   const editable = plan.editable && puedeEditar && !propuesta && !sugiriendo
   const [, navegar] = useLocation()
@@ -370,6 +371,7 @@ function PantallaPlan({ fecha }: { fecha: string }) {
   const sugerir = useEvento(async (modo: ModoSugerir, soloElegido: boolean) => {
     setSugiriendo(true)
     setSel((s) => (soloElegido ? s : null))
+    const solo = soloElegido && sel != null ? (jornadaSel?.vehiculo.nombre ?? null) : null
     try {
       // La propuesta es sobre lo que hay ahora: si cambia antes de aplicarla, no sirve.
       const base = asignacionActual()
@@ -379,7 +381,8 @@ function PantallaPlan({ fecha }: { fecha: string }) {
         destinoIds: pendientesFiltrados.filter((d) => d.lat != null).map((d) => d.id),
         asignacion: limpia(base),
       })
-      plan.proponer(p, base)
+      // El título dice para qué se pidió (sólo un camión) y si no cambia nada, no se ofrece aplicarla.
+      if (plan.proponer(p, base)) setInfoPropuesta({ p, titulo: tituloPropuesta(p.modo, solo), sinCambios: propuestaSinCambios(p, base) })
     } catch (e) {
       toast.error((e as Error).message)
     } finally {
@@ -631,7 +634,18 @@ function PantallaPlan({ fecha }: { fecha: string }) {
       </AnimatePresence>
 
       {/* Propuesta */}
-      {propuesta && <PanelPropuesta className="absolute z-20" propuesta={propuesta} alAplicar={aplicarPropuesta} alDescartar={plan.descartarPropuesta} style={{ top: 92, right: MARGEN }} />}
+      {propuesta && (
+        <PanelPropuesta
+          className="absolute z-20"
+          propuesta={propuesta}
+          titulo={infoPropuesta?.p === propuesta ? infoPropuesta.titulo : tituloPropuesta(propuesta.modo, null)}
+          sinCambios={infoPropuesta?.p === propuesta && infoPropuesta.sinCambios}
+          destinos={plan.destinosPorId}
+          alAplicar={aplicarPropuesta}
+          alDescartar={plan.descartarPropuesta}
+          style={{ top: 92, right: MARGEN }}
+        />
+      )}
 
       {/* Derecha */}
       {derecha && !propuesta && (

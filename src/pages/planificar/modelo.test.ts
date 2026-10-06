@@ -8,8 +8,10 @@ import type { JornadaOpt, JornadaPlan, ParadaOpt } from '@shared/optimizador/tip
 import type { DestinoFueraDelMapa, DestinoPlan, PedidoPlan, PlanDia } from '@shared/planes/tipos'
 import {
   adentro,
+  agruparSinAsignar,
   alternarFija,
   claveDibujo,
+  compararResumen,
   estadoTiempos,
   extraDelDia,
   queNoEntra,
@@ -25,12 +27,15 @@ import {
   limpia,
   matrizVigente,
   moverSobre,
+  mismaAsignacion,
+  motivoLegible,
   nuevaVuelta,
   numeroDeVuelta,
   ordenMasCorto,
   planConIdsDeParada,
   planesDesactualizados,
   planesGuardados,
+  propuestaSinCambios,
   quitar,
   reemplazarVueltas,
   reintentarTiempos,
@@ -441,5 +446,57 @@ describe('los números que entran en la barra', () => {
     expect([...queNoEntra(items, 400, prioridad)].sort()).toEqual(['horas', 'paradas'])
     expect(queNoEntra(items, 250, prioridad).has('costo')).toBe(false)
     expect(queNoEntra(items, 250, prioridad).has('extra')).toBe(false)
+  })
+})
+
+describe('la propuesta del sugerido', () => {
+  const resumen = { camiones: 4, paradas: 30, bultos: 600, metros: 180_000, pagoMin: 1920, extraMin: 0, extraPagaMin: 0, costo: 2_700_000, productividad: 0.7, sinAsignar: 5 }
+  const asig: Asig = [
+    { jornadaId: 2, vueltas: [[{ destinoId: 20, fija: false, ordenFijo: false }]] },
+    { jornadaId: 1, vueltas: [[{ destinoId: 10, fija: false, ordenFijo: false }]] },
+  ]
+
+  it('el antes y el después: "=" sólo si no cambia de verdad', () => {
+    const filas = compararResumen(resumen, { ...resumen, metros: 180_020, costo: 2_600_000 })
+    expect(filas.find((f) => f.clave === 'metros')).toMatchObject({ igual: true })
+    expect(filas.find((f) => f.clave === 'costo')).toMatchObject({ igual: false, mejor: true })
+    expect(filas.find((f) => f.clave === 'paradas')).toMatchObject({ igual: true })
+  })
+
+  it('sin cambios: la misma asignación (en otro orden o con camiones vacíos) o los mismos números', () => {
+    const otroOrden = [asig[1], asig[0], { jornadaId: 3, vueltas: [] }]
+    expect(mismaAsignacion(otroOrden, asig)).toBe(true)
+    expect(propuestaSinCambios({ asignacion: otroOrden, antes: resumen, despues: { ...resumen, costo: 1 } }, asig)).toBe(true)
+    // "Usar menos camiones" que deja los mismos 4 y los mismos números, aunque reordene.
+    const reordenada: Asig = [{ jornadaId: 1, vueltas: [[{ destinoId: 20 }]] }, { jornadaId: 2, vueltas: [[{ destinoId: 10 }]] }]
+    expect(propuestaSinCambios({ asignacion: reordenada, antes: resumen, despues: { ...resumen } }, asig)).toBe(true)
+    expect(propuestaSinCambios({ asignacion: reordenada, antes: resumen, despues: { ...resumen, costo: 2_500_000 } }, asig)).toBe(false)
+  })
+
+  it('el motivo de lo que queda afuera, con el nombre del requisito y agrupado', () => {
+    expect(motivoLegible('Ningún vehículo tiene lo que pide (no_semi)', ['no_semi'])).toBe('Ningún camión del día cumple lo que pide: No entra semi')
+    expect(motivoLegible('Ningún vehículo tiene lo que pide (no_semi, entra_caba)')).toBe('Ningún camión del día cumple lo que pide: No entra semi, Vehículo que entra a CABA')
+    expect(motivoLegible('No se llega a tiempo a su horario de recepción')).toBe('No se llega a tiempo a su horario de recepción')
+    // Los de bultos van juntos (sin el número) y el general dice lo mismo venga de donde venga.
+    expect(motivoLegible('Lleva 1049 bultos y no entra en ningún vehículo')).toBe(motivoLegible('Lleva 296 bultos y no entra en ningún vehículo'))
+    expect(motivoLegible('No entra en ninguna jornada sin pasarse de horas, capacidad u horario')).toBe('No entra en ningún camión sin pasarse de horas, capacidad u horario')
+    const destinos = new Map([
+      [1, { id: 1, nombre: 'CHEN CHU CHU', requiere: ['no_semi'] }],
+      [2, { id: 2, nombre: 'A', requiere: [] }],
+      [3, { id: 3, nombre: 'B', requiere: [] }],
+    ])
+    const grupos = agruparSinAsignar(
+      [
+        { destinoId: 2, motivo: 'No entra en ningún camión sin pasarse de horas, capacidad u horario' },
+        { destinoId: 3, motivo: 'No entra en ningún camión sin pasarse de horas, capacidad u horario' },
+        { destinoId: 1, motivo: 'Ningún vehículo tiene lo que pide (no_semi)' },
+      ],
+      destinos,
+    )
+    // Lo propio de cada destino primero; el "no entra" general, al final.
+    expect(grupos.map((g) => [g.motivo, g.destinos.map((d) => d.id)])).toEqual([
+      ['Ningún camión del día cumple lo que pide: No entra semi', [1]],
+      ['No entra en ningún camión sin pasarse de horas, capacidad u horario', [2, 3]],
+    ])
   })
 })

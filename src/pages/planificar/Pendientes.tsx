@@ -7,6 +7,7 @@ import { AlertTriangle, ArrowLeft, ChevronDown, Clock, Crosshair, ExternalLink, 
 import { memo, useEffect, useMemo, useState, type ReactNode } from 'react'
 import { EXPLICACION_FUERA, NOMBRE_TIPO_ENTREGA, type FueraDelMapa, type TipoEntrega } from '@shared/alcance'
 import type { DestinoFueraDelMapa, DestinoPlan } from '@shared/planes/tipos'
+import { nombreRequisito } from '@shared/requisitos'
 import { cn } from '@/lib/cn'
 import { entero, hhmm, numero } from '@/lib/formato'
 import { Campo } from '@/ui/Campo'
@@ -408,6 +409,11 @@ const Fila = memo(function Fila({
               {d.ventanas.map((v) => `${hhmm(v.desde)}–${hhmm(v.hasta)}`).join(' · ')}
             </Insignia>
           )}
+          {d.requiere.map((r) => (
+            <Insignia key={r} tono="amarillo" className="px-1.5 py-0 text-[10px]" title="Requisito del destino: sólo lo puede llevar un camión que lo cumpla">
+              {nombreRequisito(r)}
+            </Insignia>
+          ))}
           {d.geoRevisar && (
             <Insignia tono="naranja" className="px-1.5 py-0 text-[10px]">
               ubicación dudosa

@@ -7,7 +7,8 @@ import type { JornadaPlan, VueltaPlan } from '@shared/optimizador/tipos'
 import type { FueraDelMapa, TipoEntrega } from '@shared/alcance'
 import { asignacionDeParadas, claveVuelta } from '@shared/planes/armar'
 import { duracion } from '@shared/tiempo'
-import type { AsignacionJornada, DestinoFueraDelMapa, DestinoPlan, ItemAsignacion, MatrizPlan, ParadaDia, PedidoPlan, PlanDia } from '@shared/planes/tipos'
+import type { AsignacionJornada, DestinoFueraDelMapa, DestinoPlan, ItemAsignacion, MatrizPlan, ParadaDia, PedidoPlan, PlanDia, Propuesta, ResumenPlan } from '@shared/planes/tipos'
+import { nombreRequisito } from '@shared/requisitos'
 
 export type Asig = AsignacionJornada[]
 
@@ -463,6 +464,84 @@ export function queNoEntra(items: { clave: string; ancho: number }[], disponible
     else fuera.add(x.clave)
   }
   return fuera
+}
+
+// ───────────────────────────── La propuesta del sugerido ─────────────────────────────
+
+export type ClaveComparada = 'camiones' | 'paradas' | 'sinAsignar' | 'metros' | 'pagoMin' | 'extraMin' | 'costo' | 'porBulto'
+
+const COMPARAR: { clave: ClaveComparada; valor: (r: ResumenPlan) => number; mejorSiBaja: boolean; umbral: number }[] = [
+  { clave: 'camiones', valor: (r) => r.camiones, mejorSiBaja: true, umbral: 0.5 },
+  { clave: 'paradas', valor: (r) => r.paradas, mejorSiBaja: false, umbral: 0.5 },
+  { clave: 'sinAsignar', valor: (r) => r.sinAsignar, mejorSiBaja: true, umbral: 0.5 },
+  { clave: 'metros', valor: (r) => r.metros, mejorSiBaja: true, umbral: 50 },
+  { clave: 'pagoMin', valor: (r) => r.pagoMin, mejorSiBaja: true, umbral: 0.5 },
+  { clave: 'extraMin', valor: (r) => r.extraMin, mejorSiBaja: true, umbral: 0.5 },
+  { clave: 'costo', valor: (r) => r.costo, mejorSiBaja: true, umbral: 1 },
+  { clave: 'porBulto', valor: (r) => (r.bultos ? r.costo / r.bultos : 0), mejorSiBaja: true, umbral: 1 },
+]
+
+export type FilaComparada = { clave: ClaveComparada; antes: number; despues: number; igual: boolean; mejor: boolean }
+
+/** El antes y el después de una propuesta, número por número ("=" si no cambia de verdad). */
+export function compararResumen(antes: ResumenPlan, despues: ResumenPlan): FilaComparada[] {
+  return COMPARAR.map((c) => {
+    const a = c.valor(antes)
+    const d = c.valor(despues)
+    const dif = d - a
+    return { clave: c.clave, antes: a, despues: d, igual: Math.abs(dif) < c.umbral, mejor: c.mejorSiBaja ? dif < 0 : dif > 0 }
+  })
+}
+
+/** La misma asignación aunque venga en otro orden de camiones o con camiones vacíos de más. */
+export function mismaAsignacion(a: Asig, b: Asig): boolean {
+  const norma = (x: Asig) => limpia(x.filter((j) => j.vueltas.some((v) => v.length))).sort((p, q) => p.jornadaId - q.jornadaId)
+  return JSON.stringify(norma(a)) === JSON.stringify(norma(b))
+}
+
+/** La propuesta no cambia nada que valga la pena aplicar (la misma asignación, o los mismos números). */
+export function propuestaSinCambios(p: Pick<Propuesta, 'asignacion' | 'antes' | 'despues'>, base: Asig): boolean {
+  return mismaAsignacion(p.asignacion, base) || compararResumen(p.antes, p.despues).every((f) => f.igual)
+}
+
+const MOTIVO_REQUISITO = /^Ningún vehículo tiene lo que pide \((.*)\)$/
+const MOTIVO_BULTOS = /^Lleva [\d.,]+ bultos y no entra en ningún vehículo$/
+/** Lo que no entra en ningún camión por la cantidad de bultos (se agrupan juntos, con los bultos de cada uno). */
+export const POR_BULTOS = 'Lleva más bultos de los que entran en un camión'
+const GENERAL = 'No entra en ningún camión sin pasarse de horas, capacidad u horario'
+
+/**
+ * Por qué un destino quedó afuera, para el analista: los requisitos con su nombre ("No entra semi")
+ * en vez del código que arma el optimizador ("no_semi"), y un solo texto para cada motivo (el de los
+ * bultos no lleva el número, así se agrupan).
+ */
+export function motivoLegible(motivo: string, requiere: readonly string[] = []): string {
+  const m = MOTIVO_REQUISITO.exec(motivo)
+  if (m) {
+    const codigos = requiere.length ? requiere : m[1].split(',').map((x) => x.trim()).filter(Boolean)
+    return `Ningún camión del día cumple lo que pide: ${codigos.map(nombreRequisito).join(', ')}`
+  }
+  if (MOTIVO_BULTOS.test(motivo)) return POR_BULTOS
+  if (/^No entra en (ninguna jornada|ningún camión) sin pasarse de horas, capacidad u horario$/.test(motivo)) return GENERAL
+  return motivo
+}
+
+/**
+ * Lo que queda afuera agrupado por motivo: primero los motivos propios de cada destino (requisitos,
+ * bultos, horario) y al final el general de "no entra sin pasarse", que suele ser el de la mayoría.
+ */
+export function agruparSinAsignar<D extends { id: number; requiere?: readonly string[] }>(
+  sinAsignar: Propuesta['sinAsignar'],
+  destinos: Map<number, D>,
+): { motivo: string; destinos: D[] }[] {
+  const grupos = new Map<string, D[]>()
+  for (const s of sinAsignar) {
+    const d = destinos.get(s.destinoId)
+    if (!d) continue
+    const motivo = motivoLegible(s.motivo, d.requiere)
+    grupos.set(motivo, [...(grupos.get(motivo) ?? []), d])
+  }
+  return [...grupos.entries()].map(([motivo, ds]) => ({ motivo, destinos: ds })).sort((a, b) => Number(a.motivo === GENERAL) - Number(b.motivo === GENERAL) || b.destinos.length - a.destinos.length)
 }
 
 // ───────────────────────────── Filtros de pendientes ─────────────────────────────
