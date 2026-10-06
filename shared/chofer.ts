@@ -12,8 +12,16 @@ import { AJUSTES_SEGUIMIENTO, kmLimpios, TEXTO_ESTADO, type AjustesSeguimiento, 
 
 // ───────────────────────────── Catálogos ─────────────────────────────
 
-export type MotivoNoEntrega = 'cerrado' | 'rechazo' | 'direccion' | 'sin_tiempo' | 'otro'
+export type MotivoNoEntrega = 'cerrado' | 'rechazo' | 'direccion' | 'sin_tiempo' | 'otro' | 'sin_marcar'
 
+/**
+ * La parada quedó sin ninguna marca del chofer y se cerró sola al terminar el día (o con un "Terminé" de una jornada
+ * que nunca arrancó): no se sabe qué pasó. Sus remitos vuelven a Planificar, pero no es un "no pude" del chofer: a Odoo
+ * no se le dice "devuelto" y Costos los cuenta como planificados. El chofer no lo puede elegir (no está en MOTIVOS).
+ */
+export const MOTIVO_SIN_MARCAR = 'sin_marcar' satisfies MotivoNoEntrega
+
+/** Los motivos que elige el chofer en "No pude entregar". */
 export const MOTIVOS: { id: MotivoNoEntrega; texto: string; detalle: string }[] = [
   { id: 'cerrado', texto: 'Cerrado', detalle: 'No había nadie para recibir' },
   { id: 'rechazo', texto: 'No lo quisieron recibir', detalle: 'Rechazó la mercadería' },
@@ -22,7 +30,8 @@ export const MOTIVOS: { id: MotivoNoEntrega; texto: string; detalle: string }[] 
   { id: 'otro', texto: 'Otro motivo', detalle: 'Contalo en la nota' },
 ]
 
-export const textoMotivo = (m: string | null | undefined) => MOTIVOS.find((x) => x.id === m)?.texto ?? m ?? ''
+export const textoMotivo = (m: string | null | undefined) =>
+  m === MOTIVO_SIN_MARCAR ? 'Sin marcar (se cerró sola)' : (MOTIVOS.find((x) => x.id === m)?.texto ?? m ?? '')
 
 export type TipoGastoChofer = 'peaje' | 'estacionamiento' | 'combustible' | 'otro'
 
@@ -111,6 +120,11 @@ export type MiJornada = {
   real: JornadaReal | null
   /** Hora del servidor (ISO), para detectar un reloj del teléfono muy corrido. */
   servidor: string
+  /**
+   * Desde y hasta cuándo se puede marcar (ISO): desde 3 h antes de la citación hasta que cierra su día. Antes de
+   * `desde` (la ruta de mañana, vista la tarde anterior) "Iniciar" no va: el servidor lo rechaza.
+   */
+  marcas?: { desde: string; hasta: string }
 }
 
 // ───────────────────────────── Operaciones (lo que manda el chofer) ─────────────────────────────
@@ -231,6 +245,12 @@ export const MARGEN_ANTES_DE_LA_CITACION_MIN = 3 * 60
  * la jornada que quedó abierta se cierra sola y su código ya no sirve.
  */
 export const CIERRE_DEL_DIA_MIN = 24 * 60 + 4 * 60
+
+/**
+ * Un "Terminé" que llega más de esto después de la última marca real de la jornada y del fin del plan es un olvido
+ * (lo tocó a la noche, o al otro día): la jornada termina con la última marca real, no con la hora en que se tocó.
+ */
+export const MARGEN_TERMINE_MIN = 2 * 60
 
 /** Entre qué instantes valen las horas que manda el teléfono para una jornada (del día del plan). */
 export function ventanaDeLaJornada(fecha: string, inicioMin: number): { desde: Date; hasta: Date } {

@@ -4,7 +4,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { dispositivos, jornadas, planes, posiciones } from '../db/schema'
 import { fechaBA } from '../../shared/tiempo'
 import { crearEntorno, ingresar, nuevoId, sembrarJornada, type Entorno } from './prueba'
-import { horaDispositivo } from './servicio'
+import { corregirHorasDelLote, horaDispositivo } from './servicio'
 
 let e: Entorno
 let s: Awaited<ReturnType<typeof sembrarJornada>>
@@ -48,6 +48,29 @@ describe('el reloj del teléfono corrido', () => {
     expect(horaDispositivo(ahora - 60_000, ahora, 5 * 86_400_000).getTime()).toBe(ahora - 60_000)
     // Del futuro sin desfase medido: la hora del servidor.
     expect(horaDispositivo(ahora + 20 * 60_000, ahora).getTime()).toBe(ahora)
+  })
+
+  it('un punto suelto con la hora rota (un año adelante) no corre el lote: se descarta sólo ese', async () => {
+    const yo = await ingresar(e)
+    const ahora = Date.now()
+    const buenos = Array.from({ length: 10 }, (_, i) => ({ ts: ahora - (10 - i) * 10_000, lat: -34.6 + i * 0.001, lng: -58.4 }))
+    const roto = { ts: ahora + 365 * 86_400_000, lat: -34.59, lng: -58.4 }
+    const r = await yo.post<{ nuevas: number; atipicas: number }>('/api/chofer/posiciones', { posiciones: [...buenos.slice(0, 5), roto, ...buenos.slice(5)] })
+    expect(r.json).toMatchObject({ nuevas: 10, atipicas: 1 })
+    const pos = await e.db.select().from(posiciones).where(eq(posiciones.jornadaId, s.jornada.id)).orderBy(posiciones.ts)
+    expect(pos.map((p) => p.ts.getTime())).toEqual(buenos.map((p) => p.ts))
+  })
+
+  it('corregirHorasDelLote: un reloj adelantado corre todo; uno o dos puntos rotos no', () => {
+    const ahora = Date.UTC(2026, 9, 1, 15)
+    const lote = (adelanto: number) => Array.from({ length: 8 }, (_, i) => ({ ts: ahora + adelanto - (7 - i) * 5_000 }))
+    // Reloj 20 min adelantado: todo se corre 20 min.
+    expect(corregirHorasDelLote(lote(20 * 60_000), ahora).posiciones.map((p) => p.ts)).toEqual(lote(0).map((p) => p.ts))
+    // Dos puntos rotos (10 min y un día adelante) en un lote bueno: se descartan esos dos y el resto queda igual.
+    const conRotos = [...lote(0), { ts: ahora + 10 * 60_000 }, { ts: ahora + 86_400_000 }]
+    const r = corregirHorasDelLote(conRotos, ahora)
+    expect(r.atipicas).toBe(2)
+    expect(r.posiciones.map((p) => p.ts)).toEqual(lote(0).map((p) => p.ts))
   })
 
   it('adelantado: un lote del futuro se corre entero (no queda una sola posición)', async () => {

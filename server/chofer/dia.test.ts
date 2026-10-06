@@ -5,7 +5,7 @@
 import { eq } from 'drizzle-orm'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { crearUsuario } from '../auth'
-import { dispositivos, eventos, jornadas, paradas, pedidos, planes, posiciones } from '../db/schema'
+import { dispositivos, escriturasOdoo, eventos, jornadas, paradas, pedidos, planes, posiciones } from '../db/schema'
 import { cargarDia } from '../planes/dia'
 import { confirmarPlan, volverABorrador } from '../planes/confirmar'
 import type { JornadaReal, MiJornada } from '../../shared/chofer'
@@ -47,6 +47,50 @@ describe('las horas del teléfono contra el día del plan', () => {
     expect(ev.datos).toMatchObject({ fueraDelDia: true })
   })
 
+  // Las tres entregas a las 13:20 y el plan terminaba a las 14:00. Tocado a las 23:30, a la 1:00 o a las 3:50 (todavía
+  // "su día"): cierra a las 13:20, sin extra.
+  it.each([
+    ['23:30', a(1410)],
+    ['1:00', MANANA(60)],
+    ['3:50', MANANA(230)],
+  ])('un "Terminé" tocado a las %s, mucho después de lo último que hizo, tampoco paga extra', async (_, tocado) => {
+    const yo = await ingresar(e)
+    await yo.post('/api/chofer/iniciar', { id: nuevoId(), ts: a(420) })
+    for (const p of s.paradas) await yo.post(`/api/chofer/paradas/${p.id}/entregada`, { id: nuevoId(), ts: a(800) })
+    const r = await yo.post<Resp>('/api/chofer/terminar', { id: nuevoId(), ts: tocado })
+    expect(r.status).toBe(200)
+    expect((await jornada()).finReal?.getTime()).toBe(a(800))
+    expect(r.json.real).toMatchObject({ pagoMin: 380, extraMin: 0, extraPagaMin: 0, costoExtra: 0 })
+    const [ev] = await e.db.select().from(eventos).where(eq(eventos.tipo, 'chofer.terminar'))
+    expect(ev.datos).toMatchObject({ tardio: true })
+  })
+
+  it('un "Terminé" poco después del fin del plan vale su hora (volvió tarde al depósito)', async () => {
+    const yo = await ingresar(e)
+    await yo.post('/api/chofer/iniciar', { id: nuevoId(), ts: a(420) })
+    for (const p of s.paradas) await yo.post(`/api/chofer/paradas/${p.id}/entregada`, { id: nuevoId(), ts: a(800) })
+    // 15:30: dentro de las 2 h después del fin del plan (14:00).
+    const r = await yo.post<Resp>('/api/chofer/terminar', { id: nuevoId(), ts: a(930) })
+    expect((await jornada()).finReal?.getTime()).toBe(a(930))
+    expect(r.json.real).toMatchObject({ pagoMin: 510, extraMin: 30 })
+  })
+
+  it('un "Terminé" de otro día en una jornada que nunca arrancó no cierra la citación ni devuelve remitos en Odoo', async () => {
+    // Odoo escribe: si se anotara algo, quedaría en escrituras_odoo.
+    e.ctx.config = { ...e.ctx.config, odoo: { ...e.ctx.config.odoo, escritura: true } }
+    e.ctx.odoo = { modo: 'jsonrpc', escribe: true, leer: async () => { throw new Error('no') }, escribirJornada: async () => { throw new Error('no') }, marcarEntrega: async () => {}, cerrarCitacion: async () => {} }
+    await e.db.update(jornadas).set({ odooCitacionId: 777 }).where(eq(jornadas.id, s.jornada.id))
+    const yo = await ingresar(e)
+    const r = await yo.post<Resp>('/api/chofer/terminar', { id: nuevoId(), ts: MANANA(300) })
+    expect(r.status).toBe(200)
+    expect(await jornada()).toMatchObject({ estado: 'terminada', inicioReal: null, finReal: null })
+    expect(await e.db.select().from(escriturasOdoo)).toEqual([])
+    const ps = await e.db.select().from(paradas).where(eq(paradas.jornadaId, s.jornada.id))
+    expect(ps.every((p) => p.estado === 'no_entregada' && p.motivo === 'sin_marcar')).toBe(true)
+    // Planificar los vuelve a ofrecer.
+    expect((await cargarDia(e.db, '2026-10-02')).dto.pedidos).toHaveLength(4)
+  })
+
   it('lo que no es "Terminé" con la hora de otro día no se registra', async () => {
     const yo = await ingresar(e)
     await yo.post('/api/chofer/iniciar', { id: nuevoId(), ts: a(420) })
@@ -60,7 +104,10 @@ describe('las horas del teléfono contra el día del plan', () => {
     // Son las 18:00 del día anterior: el plan de mañana ya está confirmado y el chofer recibió el código.
     e.ctx.ahora = () => new Date(a(-360))
     const yo = await ingresar(e)
-    expect((await yo.get<MiJornada>('/api/chofer/jornada')).json.estado).toBe('confirmada')
+    const mia = (await yo.get<MiJornada>('/api/chofer/jornada')).json
+    expect(mia.estado).toBe('confirmada')
+    // La app sabe desde cuándo puede ofrecer "Iniciar" (3 h antes de la citación de las 7:00).
+    expect(mia.marcas).toEqual({ desde: new Date(a(240)).toISOString(), hasta: new Date(MANANA(240)).toISOString() })
     const r = await yo.post<Resp>('/api/chofer/iniciar', { id: nuevoId(), ts: a(-360) })
     expect(r.status).toBe(409)
     expect(r.json.error).toMatch(/todavía no/)
@@ -111,6 +158,30 @@ describe('cierre automático de las jornadas de días pasados', () => {
     const tarde = await yo.post<Resp>(`/api/chofer/paradas/${s.paradas[1].id}/entregada`, { id: nuevoId(), ts: a(600), receptor: 'Ana' })
     expect(tarde.status).toBe(200)
     expect((await jornada()).real).toMatchObject({ entregadas: 2, noEntregadas: 1 })
+  })
+
+  it('si llegó a una parada después de su última entrega, el fin es esa llegada', async () => {
+    const yo = await ingresar(e)
+    await yo.post('/api/chofer/iniciar', { id: nuevoId(), ts: a(420) })
+    await yo.post(`/api/chofer/paradas/${s.paradas[0].id}/entregada`, { id: nuevoId(), ts: a(600) })
+    await yo.post(`/api/chofer/paradas/${s.paradas[1].id}/llegue`, { id: nuevoId(), ts: a(720) })
+    // Se quedó sin batería en B.
+    await cerrarJornadasVencidas(e.ctx, new Date(MANANA(300)))
+    expect((await jornada()).finReal?.getTime()).toBe(a(720))
+  })
+
+  it('un plan de un día pasado que el analista confirma después no se cierra solo (lo que salió con hoja en papel)', async () => {
+    // Confirmado al día siguiente a las 10:00, cuando su día ya había cerrado.
+    await e.db.update(planes).set({ confirmado: new Date(MANANA(600)) }).where(eq(planes.id, s.plan.id))
+    expect(await cerrarJornadasVencidas(e.ctx, new Date(MANANA(605)))).toEqual([])
+    expect((await jornada()).estado).toBe('confirmada')
+    expect(Object.values(await estadosPedidos())).toEqual(['planificado', 'planificado', 'planificado', 'planificado'])
+    const [plan] = await e.db.select().from(planes)
+    expect(plan.estado).toBe('confirmado')
+    expect((await cargarDia(e.db, '2026-10-02')).dto.pedidos).toHaveLength(0)
+    // Confirmado en su día (a las 6:00): sí se cierra.
+    await e.db.update(planes).set({ confirmado: new Date(a(360)) }).where(eq(planes.id, s.plan.id))
+    expect(await cerrarJornadasVencidas(e.ctx, new Date(MANANA(605)))).toEqual([s.jornada.id])
   })
 
   it('una jornada confirmada que nunca arrancó (el chofer no usó la app) también se cierra y suelta sus remitos', async () => {
@@ -193,5 +264,45 @@ describe('tokens de los teléfonos', () => {
     const r = await otra.post<Resp>('/api/chofer/iniciar', iniciar)
     expect(r.status).toBe(200)
     expect((await jornada()).inicioReal?.getTime()).toBe(a(425))
+  })
+
+  /** Logística vuelve a borrador a las 8:00 y reconfirma a las 8:10, sin saber que el teléfono está sin señal. */
+  async function borradorALas8() {
+    const u = await crearUsuario(e.db, { usuario: 'ana', nombre: 'Ana', rol: 'analista', contrasena: 'clave-de-prueba' })
+    const autor = { usuario: { id: u.id, usuario: u.usuario, nombre: u.nombre, rol: u.rol, tema: u.tema } }
+    await volverABorrador(e.ctx, FECHA, autor)
+    await e.db.update(dispositivos).set({ revocado: new Date(a(480)) }).where(eq(dispositivos.jornadaId, s.jornada.id))
+    const [plan] = await e.db.select().from(planes)
+    await confirmarPlan(e.ctx, FECHA, plan.version, autor)
+    await e.db.update(planes).set({ confirmado: new Date(a(490)) }).where(eq(planes.id, s.plan.id))
+  }
+
+  it('un teléfono desconectado al volver a borrador manda su cola aunque la jornada se haya cerrado sola antes', async () => {
+    const yo = await ingresar(e)
+    await borradorALas8()
+    // Sin señal todo el día; la jornada se cierra sola a la madrugada.
+    expect(await cerrarJornadasVencidas(e.ctx, new Date(MANANA(300)))).toEqual([s.jornada.id])
+    e.ctx.ahora = () => new Date(MANANA(480))
+    // A la mañana siguiente vuelve la señal: el código ya no sirve, pero lo que hizo (después del borrador) entra.
+    expect((await yo.post<Resp>('/api/chofer/iniciar', { id: nuevoId(), ts: a(425) })).status).toBe(200)
+    expect((await yo.post<Resp>(`/api/chofer/paradas/${s.paradas[0].id}/entregada`, { id: nuevoId(), ts: a(600), receptor: 'Ana' })).status).toBe(200)
+    const j = await jornada()
+    expect(j.inicioReal?.getTime()).toBe(a(425))
+    expect(j.finReal?.getTime()).toBe(a(600))
+    expect(j.real).toMatchObject({ entregadas: 1 })
+    expect(await estadosPedidos()).toMatchObject({ 'R-001': 'entregado', 'R-002': 'entregado' })
+  })
+
+  it('un teléfono desconectado al volver a borrador manda su cola aunque otro teléfono haya tocado "Terminé"', async () => {
+    const yo = await ingresar(e)
+    await borradorALas8()
+    const otro = await ingresar(e)
+    await otro.post('/api/chofer/iniciar', { id: nuevoId(), ts: a(500) })
+    await otro.post('/api/chofer/terminar', { id: nuevoId(), ts: a(700) })
+    // Lo de antes del "Terminé" entra; lo de después no.
+    expect((await yo.post<Resp>(`/api/chofer/paradas/${s.paradas[0].id}/entregada`, { id: nuevoId(), ts: a(600) })).status).toBe(200)
+    const tarde = await yo.post<Resp>(`/api/chofer/paradas/${s.paradas[1].id}/entregada`, { id: nuevoId(), ts: a(760) })
+    expect(tarde.status).toBe(409)
+    expect(tarde.json.error).toMatch(/ya terminó/)
   })
 })

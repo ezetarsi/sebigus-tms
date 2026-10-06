@@ -77,7 +77,8 @@ export const dispositivos = pgTable(
     nombre: text('nombre'),
     /**
      * Desde cuándo el token ya no vale (la jornada terminó, se canceló o volvió a borrador). Con la jornada
-     * terminada sólo sirve para ver cómo quedó y para mandar lo que se hizo ANTES de esta hora (la cola sin señal).
+     * terminada sólo sirve para ver cómo quedó y para mandar lo que se hizo antes del cierre de la jornada (la cola
+     * sin señal: ver sesionDeChofer en auth.ts). Un teléfono que logística desconecta se borra.
      */
     revocado: ts('revocado'),
     /** Cuánto atrasa (+) o adelanta (−) el reloj del teléfono, en ms: lo dicen sus latidos (hora del servidor − la suya). */
