@@ -253,6 +253,44 @@ export const TITULOS = new Set(
     'SUBTTE SUBTENIENTE GDOR DIP DIPUTADO SEN SENADOR CONCEJAL ARQ ARQUITECTO LIC LICENCIADO CDOR CONTADOR'
   ).split(' '),
 )
+/** Abreviaturas de los nombres de calle → la palabra entera (Odoo y Georef abrevian distinto: "DR"/"DOCTOR", "STA"/"SANTA"). */
+export const ABREVIATURAS: Record<string, string> = {}
+for (const [entera, abrev] of [
+  ['INTENDENTE', 'INT INTEDENTE'],
+  ['GENERAL', 'GRAL GRL'],
+  ['TENIENTE', 'TTE'],
+  ['SUBTENIENTE', 'SUBTTE'],
+  ['DOCTOR', 'DR'],
+  ['DOCTORA', 'DRA'],
+  ['PROFESOR', 'PROF'],
+  ['INGENIERO', 'ING'],
+  ['CORONEL', 'CNEL'],
+  ['PRESIDENTE', 'PTE PRES'],
+  ['GOBERNADOR', 'GOB GDOR'],
+  ['ALMIRANTE', 'ALTE'],
+  ['BRIGADIER', 'BRIG'],
+  ['COMODORO', 'COMOD'],
+  ['CAPITAN', 'CAP CPTAN'],
+  ['SARGENTO', 'SGTO'],
+  ['MONSENOR', 'MONS'],
+  ['PRESBITERO', 'PBRO'],
+  ['HERMANO', 'HNO'],
+  ['MAESTRO', 'MTRO'],
+  ['COMANDANTE', 'CMTE CMDTE CDTE'],
+  ['MAYOR', 'MY'],
+  ['DIPUTADO', 'DIP'],
+  ['SENADOR', 'SEN'],
+  ['ARQUITECTO', 'ARQ'],
+  ['LICENCIADO', 'LIC'],
+  ['CONTADOR', 'CDOR'],
+  ['SANTA', 'STA'],
+  ['SANTO', 'STO'],
+  ['NUESTRA', 'NTRA'],
+  ['SENORA', 'SRA'],
+] as const) {
+  for (const a of abrev.split(' ')) ABREVIATURAS[a] = entera
+}
+
 /** Lo que viene después de la altura y no es una dirección. */
 const RX_RUIDO =
   /\b(PISO|P|PB|PA|DTO|DPTO|DEPTO|DEPARTAMENTO|DEP|UF|U F|UNIDAD FUNCIONAL|UNIDAD|LOCAL|LOC|OF|OFICINA|TIMBRE|TORRE|BLOCK|MODULO|MOD|NAVE|GALPON|DEPOSITO|DEP|PORTON|PUERTA|LOTE|MZ|MZA|MANZANA|CASA|BARRIO PRIVADO|CC|COUNTRY|PARCELA|ENTRADA|INTERNO|INT)\b/

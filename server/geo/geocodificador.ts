@@ -8,16 +8,17 @@
  *     buscada en Georef. El CP manda sobre "Provincia de Buenos Aires"; la localidad manda sobre el
  *     CP ("JUAN MANUEL DE ROSAS 5158, 1174, SAN JUSTO" es La Matanza, no CABA).
  *  2. La calle, de la forma más fiel a la más suelta: sin "Av."/"Calle C.", sin títulos ("Int.",
- *     "Tte. Gral."), sin iniciales, y por último sólo el apellido (eso es una apuesta: queda dudosa).
- *     Otra calle que sólo comparte una palabra ("1ro de Mayo" por "25 de Mayo") no se acepta nunca.
- *  3. Dudas: sin altura (sólo la calle), adivinando la zona, sólo con el apellido, fuera del AMBA.
- *     Lo adivinado nunca sale como seguro: las dudosas las revisa una persona en Destinos.
+ *     "Tte. Gral."), sin iniciales, y por último sólo el apellido. Lo que devuelve Georef tiene que
+ *     ser esa calle (mismaCalle): "GRL PIRAN" por "Gral. José María Pirán" sí; otra calle que sólo
+ *     comparte una palabra ("1ro de Mayo" por "25 de Mayo", "Martín Fierro" por "San Martín") nunca.
+ *  3. Dudas: sin altura (sólo la calle), adivinando la zona, fuera del AMBA. Lo adivinado nunca sale
+ *     como seguro: las dudosas las revisa una persona en Destinos.
  */
 import { eq } from 'drizzle-orm'
 import type { Db } from '../db/client'
 import { geocache } from '../db/schema'
 import type { Logger } from '../log'
-import { partirDireccion as partir, plano, PROVINCIAS, TITULOS, variantesCalle, type DireccionPartida } from './direcciones'
+import { ABREVIATURAS, partirDireccion as partir, plano, PROVINCIAS, TITULOS, variantesCalle, type DireccionPartida } from './direcciones'
 import type { CandidatoGeo, DireccionGeo, Geocodificador, LatLng, PrecisionGeo, ResultadoGeo } from './tipos'
 import { metrosEntre } from './motores'
 
@@ -129,15 +130,16 @@ const IGNORAR = new Set(['AV', 'CALLE', 'PJE', 'DIAG', 'BV', 'DE', 'DEL', 'LA', 
 const TIPOS_VIA = new Set(['AV', 'CALLE', 'PJE', 'DIAG', 'BV'])
 
 /**
- * Las palabras de un nombre de calle para compararlo: sin el tipo de vía ni los artículos. `propias`
- * además sin el código que Georef antepone a algunas ("947 1RO DE MAYO", "CALLE 54 MITRE"); un
- * número seguido de "DE" no es código, es el nombre ("25 DE MAYO").
+ * Las palabras de un nombre de calle para compararlo: sin lo que va entre paréntesis ("OSCAR BONAVENA
+ * (EX ELIA)"), el tipo de vía ni los artículos, y con las abreviaturas enteras ("STA" → "SANTA").
+ * `propias` además sin el código que Georef antepone a algunas ("947 1RO DE MAYO", "CALLE 54
+ * MITRE"); un número seguido de "DE" no es código, es el nombre ("25 DE MAYO").
  */
 function palabrasDeCalle(nombre: string): { todas: string[]; propias: string[] } {
-  let t = plano(nombre).split(' ').filter(Boolean)
+  let t = plano(nombre.replace(/\([^)]*\)/g, ' ')).split(' ').filter(Boolean)
   while (t.length > 1 && TIPOS_VIA.has(t[0])) t = t.slice(1)
   const codigo = t.length > 1 && /^\d+$/.test(t[0]) && t[1] !== 'DE' && t[1] !== 'DEL'
-  const utiles = (xs: string[]) => xs.filter((x) => !IGNORAR.has(x))
+  const utiles = (xs: string[]) => xs.filter((x) => !IGNORAR.has(x)).map((x) => ABREVIATURAS[x] ?? x)
   return { todas: utiles(t), propias: utiles(codigo ? t.slice(1) : t) }
 }
 
@@ -151,22 +153,37 @@ function coincide(x: string, y: string): boolean {
 const todasEn = (as: string[], bs: string[]) => as.every((a) => bs.some((b) => coincide(a, b)))
 const numeros = (xs: string[]) => xs.filter((x) => /\d/.test(x))
 
-/**
- * ¿La calle que encontró Georef es la que dice la dirección, o es otra que comparte una palabra?
- * Es la misma si el nombre de Georef está contenido en el pedido (Georef lo tiene más corto: "PIRAN"
- * por "JOSE PIRAN", "TTE GRAL JUAN D PERON" por "TTE GRAL JUAN DOMINGO PERON") o el pedido está
- * contenido en el de Georef ("CROVARA" en "AV CNEL CROVARA"). Los números tienen que estar en los
- * dos: "25 DE MAYO" no es "1RO DE MAYO" ni "AV DE MAYO"; "SAN MARTIN" no es "MARTIN FIERRO" ni
- * "PRESIDENTE PERON" es "EVA PERON".
- */
-export function mismaCalle(buscada: string, encontrada: string): boolean {
-  const o = palabrasDeCalle(buscada).todas
-  const g = palabrasDeCalle(encontrada)
-  if (!o.length) return true
+/** "BRIG JUAN M DE ROSAS RUTA NAC 3": la ruta que Georef le agrega al nombre es aparte (también sin ella). */
+function sinRuta(xs: string[]): string[] | null {
+  const i = xs.indexOf('RUTA')
+  if (i <= 0) return null
+  const resto = xs.slice(i + 1)
+  return resto.length <= 2 && resto.some((x) => /^\d+$/.test(x)) ? xs.slice(0, i) : null
+}
+
+function mismaCalleCon(o: string[], g: { todas: string[]; propias: string[] }): boolean {
   if (!g.propias.length) return false
   if (!todasEn(numeros(o), g.todas) || !todasEn(numeros(g.propias), o)) return false
   const sinTitulos = g.propias.filter((x) => !TITULOS.has(x))
   return (sinTitulos.length > 0 && todasEn(sinTitulos, o)) || todasEn(o, g.todas)
+}
+
+/**
+ * ¿La calle que encontró Georef es la que dice la dirección, o es otra que comparte una palabra?
+ * Es la misma si el nombre de Georef está contenido en el pedido (Georef lo tiene más corto: "GRL
+ * PIRAN" por "GRAL JOSE MARIA PIRAN", "H YRIGOYEN" por "HIPOLITO IRIGOYEN") o el pedido está
+ * contenido en el de Georef, títulos incluidos ("DOCTOR PEDRO BALINA" en "DR PEDRO LUIS BALINA").
+ * Los números tienen que estar en los dos: "25 DE MAYO" no es "1RO DE MAYO" ni "AV DE MAYO"; "SAN
+ * MARTIN" no es "MARTIN FIERRO" ni "PRESIDENTE PERON" es "EVA PERON".
+ */
+export function mismaCalle(buscada: string, encontrada: string): boolean {
+  const o = palabrasDeCalle(buscada).todas
+  if (!o.length) return true
+  const g = palabrasDeCalle(encontrada)
+  if (mismaCalleCon(o, g)) return true
+  const todas = sinRuta(g.todas)
+  const propias = sinRuta(g.propias)
+  return !!todas && !!propias && mismaCalleCon(o, { todas, propias })
 }
 
 /**
@@ -328,7 +345,7 @@ export class GeocodificadorEncadenado implements Geocodificador {
     if (!p.nombreCalle) return null
     const zonas = await this.zonas(p)
     const variantes = variantesCalle(p.nombreCalle)
-    type Hallazgo = { g: GeorefDireccion; zona: Zona; suelta: boolean; varias: boolean; puntaje: number; alternativas: LatLng[] }
+    type Hallazgo = { g: GeorefDireccion; zona: Zona; varias: boolean; puntaje: number; alternativas: LatLng[] }
     const conAltura: Hallazgo[] = []
 
     // Con altura (o entre calles): por zona, de la variante más fiel a la más suelta. Sin altura no se
@@ -353,7 +370,7 @@ export class GeocodificadorEncadenado implements Geocodificador {
         // (Georef a veces repite el mismo punto o los dos lados de la calle: eso está a metros.)
         const parejos = ordenados.filter((o) => o.puntaje >= mejor.puntaje - 0.01)
         const varias = parejos.some((o) => metrosEntre(punto(o.g), punto(mejor.g)) > 300)
-        conAltura.push({ g: mejor.g, zona, suelta: v.suelta, varias, puntaje: mejor.puntaje, alternativas: parejos.map((o) => punto(o.g)) })
+        conAltura.push({ g: mejor.g, zona, varias, puntaje: mejor.puntaje, alternativas: parejos.map((o) => punto(o.g)) })
         break
       }
       // Con la zona dicha por la dirección alcanza el primero; si se adivinó, se prueban todas.
@@ -373,8 +390,6 @@ export class GeocodificadorEncadenado implements Geocodificador {
       }
       if (h.varias) return { ...r, dudosa: true, motivo: 'Georef la encuentra en más de un lugar: confirmá cuál es.', alternativas: h.alternativas }
       if (h.zona.adivinada && h.zona.provincia === '06') return { ...r, dudosa: true, motivo: 'La dirección no dice el partido.' }
-      // Sólo con el apellido es una apuesta: queda para confirmar (Nominatim o una persona).
-      if (h.suelta) return { ...r, dudosa: true, motivo: `Georef no tiene «${p.nombreCalle}»: la encontró sólo como «${h.g.calle_nombre ?? h.g.nomenclatura}». Confirmá que es esa calle.` }
       if (p.entre) return { ...r, dudosa: false, motivo: `Ubicada en la esquina (${h.g.nomenclatura}).` }
       return r
     }

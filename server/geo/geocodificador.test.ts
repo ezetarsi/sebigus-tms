@@ -77,7 +77,15 @@ describe('mismaCalle (lo que devolvió Georef de verdad)', () => {
     ['INT FRANCISCO RABANAL', 'AV INT RABANAL', true],
     ['TTE GRAL JUAN DOMINGO PERON', 'TTE GRAL JUAN D PERON', true],
     ['CARLOS M RAMIREZ', 'CARLOS MARIA RAMIREZ', true],
-    ['JUAN PIRAN', 'PIRAN', true],
+    // Las de la foto de Producción, como las devuelve Georef.
+    ['GRAL JOSE MARIA PIRAN', 'GRL PIRAN', true],
+    ['HIPOLITO IRIGOYEN', 'H YRIGOYEN', true],
+    ['DOCTOR PEDRO BALINA', 'DR PEDRO LUIS BALINA', true],
+    ['STA CATALINA', 'SANTA CATALINA', true],
+    ['OSCAR NATALIO BONAVENA', 'OSCAR BONAVENA (EX ELIA)', true],
+    ['JUAN MANUEL DE ROSAS', 'BRIG JUAN M DE ROSAS RUTA NAC 3', true],
+    ['RUTA 3', 'BRIG JUAN M DE ROSAS RUTA NAC 3', true],
+    ['RUTA 4', 'BRIG JUAN M DE ROSAS RUTA NAC 3', false],
     ['MITRE', 'CALLE 54 MITRE', true],
     ['CALLE 54', 'CALLE 54 MITRE', true],
     ['CALLE 11', 'CALLE 11', true],
@@ -93,14 +101,15 @@ describe('mismaCalle (lo que devolvió Georef de verdad)', () => {
 
 type Dir = { calle: string; altura: number | null; lat: number; lng: number; dep: string; prov: string; provNombre?: string }
 const calles: Dir[] = [
-  // Como la tiene Georef de verdad (con el título entero).
-  { calle: 'AV INTENDENTE FRANCISCO RABANAL', altura: 2886, lat: -34.6628, lng: -58.4359, dep: 'Comuna 8', prov: '02' },
+  // Como la tiene Georef de verdad: con altura sale "AV INT RABANAL"; los tramos sin altura, con el nombre entero.
+  { calle: 'AV INT RABANAL', altura: 2886, lat: -34.6628, lng: -58.4359, dep: 'Comuna 8', prov: '02' },
+  { calle: 'AV INTENDENTE FRANCISCO RABANAL', altura: 1500, lat: -34.655, lng: -58.42, dep: 'Comuna 4', prov: '02' },
   // Tres de Febrero: 25 de Mayo llega hasta el 900; con 1500 sólo está "1ro de Mayo", a 9 km.
   { calle: '256 25 DE MAYO', altura: 900, lat: -34.636, lng: -58.541, dep: 'Tres de Febrero', prov: '06' },
   { calle: '947 1RO DE MAYO', altura: 1500, lat: -34.565, lng: -58.61, dep: 'Tres de Febrero', prov: '06' },
   { calle: 'EVA PERON', altura: 1200, lat: -34.58, lng: -58.55, dep: 'General San Martín', prov: '06' },
-  // Georef la tiene sólo con el apellido.
-  { calle: 'PIRAN', altura: 4500, lat: -34.575, lng: -58.49, dep: 'Comuna 12', prov: '02' },
+  // Georef la tiene más corta que Odoo ("GRAL JOSE MARIA PIRAN").
+  { calle: 'GRL PIRAN', altura: 46, lat: -34.69, lng: -58.51, dep: 'La Matanza', prov: '06' },
   // Zárate y Campana son AMBA (y el mapa vial de OSRM los tiene).
   { calle: 'JOSE MARTI', altura: 1645, lat: -34.0975, lng: -59.0275, dep: 'Zárate', prov: '06' },
   { calle: 'COLON', altura: 1958, lat: -29.14, lng: -59.26, dep: 'Goya', prov: '18' },
@@ -209,9 +218,9 @@ describe('GeocodificadorEncadenado', () => {
     expect(r).toBeNull()
   })
 
-  it('con sólo el apellido la encuentra, pero queda para confirmar', async () => {
-    const r = await geo.geocodificar({ texto: 'Juan Piran 4500, CABA' })
-    expect(r).toMatchObject({ fuente: 'georef', dudosa: true, motivo: expect.stringMatching(/PIRAN/) })
+  it('con sólo el apellido la encuentra si es la misma calle escrita más corta', async () => {
+    const r = await geo.geocodificar({ texto: 'GRAL JOSE MARIA PIRAN 46, 1770, TAPIALES' })
+    expect(r).toMatchObject({ fuente: 'georef', precision: 'exacta', dudosa: false, departamento: 'La Matanza' })
   })
 
   it('sin altura no la da por exacta: sólo la calle, para revisar', async () => {
