@@ -68,6 +68,11 @@ export type DatosCitacionOdoo = {
   /** La hora de llegada es la que Odoo pone por defecto (14:00) y no hay extra: no se cargó la real. */
   llegadaPorDefecto: boolean
   avisos: AvisoDato[]
+  /**
+   * Jornadas del TMS: el fin real (ISO) que puso la importación con la hora de llegada de la citación.
+   * Mientras el fin siga siendo ése, lo sigue corrigiendo Odoo; si lo cambia el chofer o el analista, no.
+   */
+  finImportado?: string | null
   /** Se completa en segundo plano (geocodificación + matriz). */
   regreso?: RegresoEstimado
 }

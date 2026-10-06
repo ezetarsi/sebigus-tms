@@ -298,6 +298,37 @@ describe('lo que se pagó: Odoo manda, salvo lo que cargó el analista', () => {
     expect(f).toMatchObject({ origen: 'tms', finMin: 16 * 60 + 30, finFuente: 'real', extra: 120_000, extraFuente: 'real', extraPagaMin: 120 })
   })
 
+  it('si Odoo corrige la llegada, el fin de la jornada del TMS se corrige; el del chofer o el del analista, no', async () => {
+    const [j] = await base.db.select().from(jornadas).where(eq(jornadas.odooCitacionId, 101))
+    const fila = async () => (await filasDeCostos(base.db, { desde: '2026-09-01', hasta: '2026-09-01', jornadaId: j.id }))[0]
+    const fin = async () => (await base.db.select().from(jornadas).where(eq(jornadas.id, j.id)))[0].finReal?.toISOString()
+    // Odoo la corrige: llegó 17:30 (no 16:30) y se pagaron 3 h de extra.
+    await importarHistoriaOdoo(base.db, conCitacion101({ hour_arrival: 17.5, extra_hours: 2.5, amount_service: 600_000, amount_extra_hours: 180_000 }), P)
+    expect(await fila()).toMatchObject({ finMin: 17 * 60 + 30, finFuente: 'real', extraMin: 150, extraPagaMin: 180 })
+    // Si vuelve a la de por defecto (la borraron), deja de haber fin de Odoo.
+    await importarHistoriaOdoo(base.db, conCitacion101({ hour_arrival: 14, extra_hours: null, amount_extra_hours: null }), P)
+    expect(await fin()).toBeUndefined()
+    await importarHistoriaOdoo(base.db, conCitacion101({ hour_arrival: 17.5, extra_hours: 2.5, amount_extra_hours: 180_000 }), P)
+    expect(await fin()).toBe('2026-09-01T20:30:00.000Z')
+
+    // El chofer cerró a las 18:00: Odoo ya no lo mueve.
+    await base.db.update(jornadas).set({ finReal: new Date('2026-09-01T21:00:00Z') }).where(eq(jornadas.id, j.id))
+    await importarHistoriaOdoo(base.db, conCitacion101({ hour_arrival: 17.75, extra_hours: 2.75 }), P)
+    expect(await fin()).toBe('2026-09-01T21:00:00.000Z')
+
+    // El analista lo cargó a mano (19:00): tampoco.
+    await base.db.update(jornadas).set({ finReal: new Date('2026-09-01T22:00:00Z'), manuales: ['fin'] }).where(eq(jornadas.id, j.id))
+    await importarHistoriaOdoo(base.db, conCitacion101({ hour_arrival: 17.75, extra_hours: 2.75 }), P)
+    expect(await fin()).toBe('2026-09-01T22:00:00.000Z')
+
+    // Si lo vacía, vuelve a mandar Odoo.
+    await base.db.update(jornadas).set({ finReal: null, manuales: [] }).where(eq(jornadas.id, j.id))
+    await importarHistoriaOdoo(base.db, conCitacion101({ hour_arrival: 17.75, extra_hours: 2.75 }), P)
+    expect(await fin()).toBe('2026-09-01T20:45:00.000Z')
+    await importarHistoriaOdoo(base.db, conCitacion101({ amount_service: 600_000, amount_extra_hours: 120_000 }), P)
+    expect(await fila()).toMatchObject({ finMin: 16 * 60 + 30, extraPagaMin: 120 })
+  })
+
   it('lo que el analista cargó a mano no lo pisa la importación, aunque entre mientras corre', async () => {
     const [j] = await base.db.select().from(jornadas).where(eq(jornadas.odooCitacionId, 101))
     await base.db.update(jornadas).set({ costoRealServicio: null, manuales: [] }).where(eq(jornadas.id, j.id))

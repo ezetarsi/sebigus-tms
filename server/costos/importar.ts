@@ -266,6 +266,11 @@ export async function importarHistoriaOdoo(db: Db, l: LecturaOdoo, p: Parametros
         // Ya la planificó el TMS: lo que se pagó sale de la citación (y se actualiza si Odoo lo
         // corrige), salvo lo que cargó el analista a mano. Se decide sobre la fila actual, en SQL: un
         // PATCH que entra mientras corre la importación no se pierde.
+        // El fin: el del chofer o el que cargó el analista mandan. Si no hay, el de la citación (la hora
+        // en que se liberó), que se sigue corrigiendo con Odoo mientras sea el que puso la importación
+        // (queda anotado en odoo.finImportado; si el chofer o el analista lo cambian, deja de serlo).
+        const finSigueOdoo = sql`(not ${jornadas.manuales} ? 'fin' and (${jornadas.finReal} is null or ${jornadas.finReal} = (${jornadas.odoo} ->> 'finImportado')::timestamptz))`
+        const finDeOdoo = sql`${llegada?.toISOString() ?? null}::timestamptz`
         await tx
           .update(jornadas)
           .set({
@@ -274,9 +279,8 @@ export async function importarHistoriaOdoo(db: Db, l: LecturaOdoo, p: Parametros
             costoRealExtra: segunOdoo(jornadas.costoRealExtra, 'costoRealExtra', sql`${c.amount_extra_hours}::float8`),
             // Los peajes que cargó el chofer quedan si Odoo no tiene los suyos.
             peajes: segunOdoo(jornadas.peajes, 'peajes', sql`coalesce(${c.tolls_amount}::float8, ${jornadas.peajes})`),
-            // Sin el fin real (del chofer o cargado a mano), el de la citación: la hora en que se liberó.
-            finReal: sql`coalesce(${jornadas.finReal}, ${llegada?.toISOString() ?? null}::timestamptz)`,
-            odoo: datos,
+            finReal: sql`case when ${finSigueOdoo} then ${finDeOdoo} else ${jornadas.finReal} end`,
+            odoo: sql`${JSON.stringify(datos)}::jsonb || jsonb_build_object('finImportado', case when ${finSigueOdoo} then ${finDeOdoo} end)`,
           })
           .where(eq(jornadas.id, delTms))
         jornadaId = delTms
