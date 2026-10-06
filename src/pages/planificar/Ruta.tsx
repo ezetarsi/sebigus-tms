@@ -26,7 +26,7 @@ import { duracion, entero, hhmm, km, numero, pct, pesos } from '@/lib/formato'
 import { Boton } from '@/ui/Boton'
 import { Panel } from '@/ui/Panel'
 import { Pista } from '@/ui/Pista'
-import { numeroDeVuelta, vueltaDelPlan } from './modelo'
+import { extraDelDia, numeroDeVuelta, vueltaDelPlan } from './modelo'
 import { BarraCarga } from './piezas'
 
 export type AccionesRuta = {
@@ -78,6 +78,8 @@ export function Ruta({
   const usada = !!plan?.paradas
   const extra = plan?.extraMin ?? 0
   const pasado = extra > jornada.extraMaxMin + 0.5
+  // Roja si se paga; dentro de la tolerancia, naranja y "no se paga".
+  const extraRuta = usada && extra > 0.5 ? extraDelDia(extra, plan!.extraPagaMin) : null
   let contador = 0
 
   const alSoltar = ({ active, over }: DragEndEvent) => {
@@ -130,7 +132,7 @@ export function Ruta({
         <div className="mt-3 grid grid-cols-3 gap-x-3 gap-y-2 text-[11px]">
           <Dato etiqueta="Citación" valor={hhmm(jornada.inicioMin)} />
           <Dato etiqueta={jornada.finModo === 'ultima_entrega' ? 'Se libera' : 'Vuelve'} valor={usada ? hhmm(plan!.fin) : '—'} tono={pasado ? 'rojo' : extra > 0.5 ? 'naranja' : undefined} />
-          <Dato etiqueta="Extra" valor={usada && extra > 0.5 ? `+${duracion(extra)}` : '—'} tono={extra > 0.5 ? 'rojo' : undefined} detalle={usada && plan!.extraPagaMin ? `se pagan ${duracion(plan!.extraPagaMin)}` : undefined} />
+          <Dato etiqueta="Extra" valor={extraRuta?.valor ?? '—'} tono={extraRuta?.tono} detalle={extraRuta?.tono === 'naranja' ? 'no se paga' : extraRuta?.detalle} titulo={extraRuta?.detalle} />
           <Dato etiqueta="Costo" valor={usada ? pesos(plan!.costo.total) : '—'} />
           <Dato etiqueta="Productivo" valor={usada ? pct(plan!.productividad) : '—'} />
           <Dato etiqueta="Recorrido" valor={usada ? km(plan!.metros) : '—'} />
@@ -225,11 +227,11 @@ export function Ruta({
   )
 }
 
-function Dato({ etiqueta, valor, tono, detalle }: { etiqueta: string; valor: string; tono?: 'rojo' | 'naranja'; detalle?: string }) {
+function Dato({ etiqueta, valor, tono, detalle, titulo }: { etiqueta: string; valor: string; tono?: 'rojo' | 'naranja' | 'verde'; detalle?: string; titulo?: string }) {
   return (
-    <div className="min-w-0">
+    <div className="min-w-0" title={titulo}>
       <div className="text-[10px] font-medium tracking-wide text-tenue uppercase">{etiqueta}</div>
-      <div className={cn('font-display numeros truncate text-[13px] font-semibold', tono === 'rojo' && 'text-rojo', tono === 'naranja' && 'text-naranja')}>{valor}</div>
+      <div className={cn('font-display numeros truncate text-[13px] font-semibold', tono === 'rojo' && 'text-rojo', tono === 'naranja' && 'text-naranja', tono === 'verde' && 'text-verde')}>{valor}</div>
       {detalle && <div className="truncate text-[10px] text-tenue">{detalle}</div>}
     </div>
   )

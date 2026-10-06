@@ -6,7 +6,9 @@
 import type { JornadaPlan, VueltaPlan } from '@shared/optimizador/tipos'
 import type { FueraDelMapa, TipoEntrega } from '@shared/alcance'
 import { asignacionDeParadas, claveVuelta } from '@shared/planes/armar'
-import type { AsignacionJornada, DestinoFueraDelMapa, DestinoPlan, ItemAsignacion, MatrizPlan, ParadaDia, PedidoPlan, PlanDia } from '@shared/planes/tipos'
+import { duracion } from '@shared/tiempo'
+import type { AsignacionJornada, DestinoFueraDelMapa, DestinoPlan, ItemAsignacion, MatrizPlan, ParadaDia, PedidoPlan, PlanDia, Propuesta, ResumenPlan } from '@shared/planes/tipos'
+import { nombreRequisito } from '@shared/requisitos'
 
 export type Asig = AsignacionJornada[]
 
@@ -435,6 +437,163 @@ export function tramos(plan: JornadaPlan): Tramo[] {
   return salida
 }
 
+/** Lo que ocupa (px) el texto de la extra ("+12 h 30 min") a la derecha de su fila. */
+export const ANCHO_TEXTO_EXTRA = 78
+
+/**
+ * El eje de la línea de tiempo [desde, hasta] en minutos, en horas enteras: de 6 a 19 como mínimo, más
+ * lo que haga falta. Si una fila termina con extra, deja lugar a la derecha para su texto (que empieza en
+ * `finExtra`), así no queda encima de la barra roja. `anchoPista` son los px de la pista (0 = sin medir).
+ */
+export function ejeTiempo(
+  filas: { inicioMin: number; pagasMin: number; hasta: number | null; finExtra: number | null }[],
+  referencia: { inicioMin: number; finMin: number | null }[],
+  anchoPista: number,
+): [number, number] {
+  let a = 6 * 60
+  let b = 19 * 60
+  let finExtra = 0
+  for (const f of filas) {
+    a = Math.min(a, f.inicioMin - 30)
+    b = Math.max(b, f.inicioMin + f.pagasMin + 30)
+    if (f.hasta != null) b = Math.max(b, f.hasta + 20)
+    if (f.finExtra != null) finExtra = Math.max(finExtra, f.finExtra)
+  }
+  for (const r of referencia) {
+    a = Math.min(a, r.inicioMin - 30)
+    if (r.finMin != null) b = Math.max(b, r.finMin + 20)
+  }
+  const desde = Math.floor(a / 60) * 60
+  let hasta = Math.ceil(b / 60) * 60
+  if (finExtra) {
+    // (hasta − finExtra) / (hasta − desde) ≥ texto / pista  →  hasta ≥ (finExtra − p·desde) / (1 − p)
+    const p = anchoPista > ANCHO_TEXTO_EXTRA * 2 ? ANCHO_TEXTO_EXTRA / anchoPista : 0.12
+    hasta = Math.max(hasta, Math.ceil((finExtra - p * desde) / (1 - p) / 60) * 60)
+  }
+  return [desde, hasta]
+}
+
+/**
+ * Cuántas paradas hay antes de cada vuelta: el número de una parada es ese desplazamiento más su orden
+ * en la vuelta. Así la hoja impresa sigue la cuenta como el mapa, la ruta y la app del chofer (la vuelta
+ * 2 arranca en 4, no en 1).
+ */
+export function paradasAntesDeCadaVuelta(vueltas: { paradas: readonly unknown[] }[]): number[] {
+  let antes = 0
+  return vueltas.map((v) => {
+    const n = antes
+    antes += v.paradas.length
+    return n
+  })
+}
+
+// ───────────────────────────── La extra del día ─────────────────────────────
+
+export type TonoExtra = 'rojo' | 'naranja' | 'verde'
+
+/**
+ * Cómo se muestra la extra (de un camión o del día): roja sólo si se paga; la que queda dentro de la
+ * tolerancia (no se paga) va en naranja y lo dice; sin extra, verde.
+ */
+export function extraDelDia(extraMin: number, extraPagaMin: number): { valor: string; tono: TonoExtra; detalle: string } {
+  if (extraPagaMin > 0.5) return { valor: `+${duracion(extraMin)}`, tono: 'rojo', detalle: `se pagan ${duracion(extraPagaMin)}` }
+  if (extraMin > 0.5) return { valor: `+${duracion(extraMin)}`, tono: 'naranja', detalle: 'no se paga (tolerancia)' }
+  return { valor: '0', tono: 'verde', detalle: 'sin horas extra' }
+}
+
+/**
+ * Qué números de la barra no entran en `disponible` px: se van primero los de menos prioridad (el
+ * orden de `prioridad`, de más a menos importante), nunca se achican ni se pisan.
+ */
+export function queNoEntra(items: { clave: string; ancho: number }[], disponible: number, prioridad: readonly string[]): Set<string> {
+  const rango = (c: string) => (prioridad.includes(c) ? prioridad.indexOf(c) : prioridad.length)
+  const fuera = new Set<string>()
+  let libre = disponible
+  for (const x of [...items].sort((a, b) => rango(a.clave) - rango(b.clave))) {
+    if (x.ancho <= libre + 0.5) libre -= x.ancho
+    else fuera.add(x.clave)
+  }
+  return fuera
+}
+
+// ───────────────────────────── La propuesta del sugerido ─────────────────────────────
+
+export type ClaveComparada = 'camiones' | 'paradas' | 'sinAsignar' | 'metros' | 'pagoMin' | 'extraMin' | 'costo' | 'porBulto'
+
+const COMPARAR: { clave: ClaveComparada; valor: (r: ResumenPlan) => number; mejorSiBaja: boolean; umbral: number }[] = [
+  { clave: 'camiones', valor: (r) => r.camiones, mejorSiBaja: true, umbral: 0.5 },
+  { clave: 'paradas', valor: (r) => r.paradas, mejorSiBaja: false, umbral: 0.5 },
+  { clave: 'sinAsignar', valor: (r) => r.sinAsignar, mejorSiBaja: true, umbral: 0.5 },
+  { clave: 'metros', valor: (r) => r.metros, mejorSiBaja: true, umbral: 50 },
+  { clave: 'pagoMin', valor: (r) => r.pagoMin, mejorSiBaja: true, umbral: 0.5 },
+  { clave: 'extraMin', valor: (r) => r.extraMin, mejorSiBaja: true, umbral: 0.5 },
+  { clave: 'costo', valor: (r) => r.costo, mejorSiBaja: true, umbral: 1 },
+  { clave: 'porBulto', valor: (r) => (r.bultos ? r.costo / r.bultos : 0), mejorSiBaja: true, umbral: 1 },
+]
+
+export type FilaComparada = { clave: ClaveComparada; antes: number; despues: number; igual: boolean; mejor: boolean }
+
+/** El antes y el después de una propuesta, número por número ("=" si no cambia de verdad). */
+export function compararResumen(antes: ResumenPlan, despues: ResumenPlan): FilaComparada[] {
+  return COMPARAR.map((c) => {
+    const a = c.valor(antes)
+    const d = c.valor(despues)
+    const dif = d - a
+    return { clave: c.clave, antes: a, despues: d, igual: Math.abs(dif) < c.umbral, mejor: c.mejorSiBaja ? dif < 0 : dif > 0 }
+  })
+}
+
+/** La misma asignación aunque venga en otro orden de camiones o con camiones vacíos de más. */
+export function mismaAsignacion(a: Asig, b: Asig): boolean {
+  const norma = (x: Asig) => limpia(x.filter((j) => j.vueltas.some((v) => v.length))).sort((p, q) => p.jornadaId - q.jornadaId)
+  return JSON.stringify(norma(a)) === JSON.stringify(norma(b))
+}
+
+/** La propuesta no cambia nada que valga la pena aplicar (la misma asignación, o los mismos números). */
+export function propuestaSinCambios(p: Pick<Propuesta, 'asignacion' | 'antes' | 'despues'>, base: Asig): boolean {
+  return mismaAsignacion(p.asignacion, base) || compararResumen(p.antes, p.despues).every((f) => f.igual)
+}
+
+const MOTIVO_REQUISITO = /^Ningún vehículo tiene lo que pide \((.*)\)$/
+const MOTIVO_BULTOS = /^Lleva [\d.,]+ bultos y no entra en ningún vehículo$/
+/** Lo que no entra en ningún camión por la cantidad de bultos (se agrupan juntos, con los bultos de cada uno). */
+export const POR_BULTOS = 'Lleva más bultos de los que entran en un camión'
+const GENERAL = 'No entra en ningún camión sin pasarse de horas, capacidad u horario'
+
+/**
+ * Por qué un destino quedó afuera, para el analista: los requisitos con su nombre ("No entra semi")
+ * en vez del código que arma el optimizador ("no_semi"), y un solo texto para cada motivo (el de los
+ * bultos no lleva el número, así se agrupan).
+ */
+export function motivoLegible(motivo: string, requiere: readonly string[] = []): string {
+  const m = MOTIVO_REQUISITO.exec(motivo)
+  if (m) {
+    const codigos = requiere.length ? requiere : m[1].split(',').map((x) => x.trim()).filter(Boolean)
+    return `Ningún camión del día cumple lo que pide: ${codigos.map(nombreRequisito).join(', ')}`
+  }
+  if (MOTIVO_BULTOS.test(motivo)) return POR_BULTOS
+  if (/^No entra en (ninguna jornada|ningún camión) sin pasarse de horas, capacidad u horario$/.test(motivo)) return GENERAL
+  return motivo
+}
+
+/**
+ * Lo que queda afuera agrupado por motivo: primero los motivos propios de cada destino (requisitos,
+ * bultos, horario) y al final el general de "no entra sin pasarse", que suele ser el de la mayoría.
+ */
+export function agruparSinAsignar<D extends { id: number; requiere?: readonly string[] }>(
+  sinAsignar: Propuesta['sinAsignar'],
+  destinos: Map<number, D>,
+): { motivo: string; destinos: D[] }[] {
+  const grupos = new Map<string, D[]>()
+  for (const s of sinAsignar) {
+    const d = destinos.get(s.destinoId)
+    if (!d) continue
+    const motivo = motivoLegible(s.motivo, d.requiere)
+    grupos.set(motivo, [...(grupos.get(motivo) ?? []), d])
+  }
+  return [...grupos.entries()].map(([motivo, ds]) => ({ motivo, destinos: ds })).sort((a, b) => Number(a.motivo === GENERAL) - Number(b.motivo === GENERAL) || b.destinos.length - a.destinos.length)
+}
+
 // ───────────────────────────── Filtros de pendientes ─────────────────────────────
 
 /** Por tipo de entrega (quién lo lleva según Odoo). */
@@ -538,8 +697,33 @@ export function filtrarFuera(lista: DestinoFueraDelMapa[], f: Pick<Filtros, 'tex
   })
 }
 
+/**
+ * Los filtros que quedaron guardados en el navegador, al volver a entrar: la lista que se mira
+ * (retiros o fuera de zona) no se recuerda, se arranca siempre por lo que va al mapa.
+ */
+export function filtrosAlEntrar(f: Filtros): Filtros {
+  return f.vista === 'mapa' ? f : { ...f, vista: 'mapa' }
+}
+
+/**
+ * La lista que se mira de verdad: retiros o fuera de zona sólo si hay alguno con la fecha de carga
+ * elegida (la búsqueda no cuenta: buscar algo que no está no te saca de la lista); si no, lo del mapa.
+ */
+export function vistaVigente(f: Pick<Filtros, 'vista' | 'recientes'>, fuera: DestinoFueraDelMapa[], fecha: string): Filtros['vista'] {
+  if (f.vista === 'mapa') return 'mapa'
+  return filtrarFuera(fuera, { texto: '', recientes: f.recientes }, fecha, f.vista).length ? f.vista : 'mapa'
+}
+
 /** Días corridos desde la carga más vieja hasta la fecha del plan. */
 export function diasEsperando(d: Pick<DestinoPlan, 'cargaMasVieja'>, fecha: string): number | null {
   if (!d.cargaMasVieja) return null
   return Math.max(0, Math.round((Date.parse(`${fecha}T12:00:00Z`) - Date.parse(`${diaBA(d.cargaMasVieja)}T12:00:00Z`)) / 86_400_000))
+}
+
+/** ¿Es una fecha aaaa-mm-dd que existe? ("2026-13-45" no: la pantalla cae al día por defecto). */
+export function fechaValida(s: string | undefined): s is string {
+  if (!s || !/^\d{4}-\d{2}-\d{2}$/.test(s)) return false
+  const [y, m, d] = s.split('-').map(Number)
+  const f = new Date(Date.UTC(y, m - 1, d, 12))
+  return y >= 2000 && y <= 2100 && f.getUTCFullYear() === y && f.getUTCMonth() === m - 1 && f.getUTCDate() === d
 }

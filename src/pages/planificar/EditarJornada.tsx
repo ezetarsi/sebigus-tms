@@ -126,19 +126,23 @@ export function EditarJornada({
             />
             <p className="mt-1 text-[11px] text-tenue">En la última entrega: el regreso no se paga (se suma el Uber del operario).</p>
           </div>
-          <div className="grid grid-cols-2 gap-3">
-            <label className="block">
-              <Etiqueta>Horas pagas</Etiqueta>
-              <Campo inputMode="decimal" value={f.pagasHoras} onChange={set('pagasHoras')} disabled={!editable} />
-            </label>
-            <label className="block">
-              <Etiqueta ayuda="(sugerido)">Extra máxima, min</Etiqueta>
-              <Campo inputMode="decimal" value={f.extraMaxMin} onChange={set('extraMaxMin')} disabled={!editable} />
-            </label>
+          <div>
+            {/* Los campos van alineados abajo aunque una etiqueta ocupe dos renglones. */}
+            <div className="grid grid-cols-2 items-end gap-3">
+              <label className="block">
+                <Etiqueta>Horas pagas</Etiqueta>
+                <Campo inputMode="decimal" value={f.pagasHoras} onChange={set('pagasHoras')} disabled={!editable} />
+              </label>
+              <label className="block">
+                <Etiqueta ayuda="(min)">Extra máxima</Etiqueta>
+                <Campo inputMode="decimal" value={f.extraMaxMin} onChange={set('extraMaxMin')} disabled={!editable} />
+              </label>
+            </div>
+            <p className="mt-1 text-[11px] text-tenue">La extra máxima es para el sugerido: no arma rutas que se pasen más que eso.</p>
           </div>
         </Grupo>
         <Grupo titulo="La carga">
-          <div className="grid grid-cols-2 gap-3">
+          <div className="grid grid-cols-2 items-end gap-3">
             <label className="block">
               <Etiqueta>Bultos por vuelta</Etiqueta>
               <Campo inputMode="decimal" placeholder="sin límite" value={f.capacidadBultos} onChange={set('capacidadBultos')} disabled={!editable} />
@@ -158,7 +162,7 @@ export function EditarJornada({
             <Etiqueta ayuda={servicio ? `(${pesos(servicio)})` : undefined}>Servicio por el día</Etiqueta>
             <Campo inputMode="decimal" value={f.costoServicio} onChange={set('costoServicio')} disabled={!editable} />
           </label>
-          <div className="grid grid-cols-2 gap-3">
+          <div className="grid grid-cols-2 items-end gap-3">
             <label className="block">
               <Etiqueta ayuda={`(${pctExtra} %)`}>Hora extra</Etiqueta>
               <Campo inputMode="decimal" value={f.costoHoraExtra} onChange={set('costoHoraExtra')} disabled={!editable} />
@@ -170,7 +174,7 @@ export function EditarJornada({
           </div>
         </Grupo>
         <Grupo titulo="Chofer">
-          <div className="grid grid-cols-2 gap-3">
+          <div className="grid grid-cols-2 items-end gap-3">
             <label className="block">
               <Etiqueta>Nombre</Etiqueta>
               <Campo value={f.choferNombre} onChange={set('choferNombre')} />

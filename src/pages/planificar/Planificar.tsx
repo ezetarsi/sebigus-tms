@@ -46,15 +46,13 @@ import { EditarJornada } from './EditarJornada'
 import { Hojas } from './Hojas'
 import { LineaTiempo } from './LineaTiempo'
 import { MenuParada, type AccionesMenu, type EstadoMenu } from './MenuParada'
-import { alternarFija, filtrar, FILTROS_INICIALES, iguales, indiceBusqueda, limpia, moverSobre, nuevaVuelta, ordenMasCorto, quitar, reemplazarVueltas, sumar, vaciar, vueltaDesde, type Filtros } from './modelo'
-import { PanelPropuesta } from './PanelPropuesta'
+import { alternarFija, fechaValida, filtrar, FILTROS_INICIALES, filtrosAlEntrar, iguales, indiceBusqueda, limpia, moverSobre, nuevaVuelta, ordenMasCorto, propuestaSinCambios, quitar, reemplazarVueltas, sumar, vaciar, vueltaDesde, type Filtros } from './modelo'
+import { ANCHO_PROPUESTA, PanelPropuesta, tituloPropuesta } from './PanelPropuesta'
 import { Pendientes } from './Pendientes'
 import { Segmentado, Tecla, useEvento, useRecordado } from './piezas'
 import { Ruta, type AccionesRuta } from './Ruta'
 import { TarjetaMapa } from './TarjetaMapa'
 import { pedir, usePlan, type EstadoMatriz } from './usePlan'
-
-const RX_FECHA = /^\d{4}-\d{2}-\d{2}$/
 
 /** Medición de rendimiento: en desarrollo, o en producción con localStorage tms:medir = 1. */
 function medir(): boolean {
@@ -85,7 +83,8 @@ function proximoHabil(fecha: string, paso: 1 | -1): string {
 
 export function Planificar() {
   const params = useParams<{ fecha?: string }>()
-  const fecha = params.fecha && RX_FECHA.test(params.fecha) ? params.fecha : fechaPorDefecto()
+  // Una fecha que no existe ("2026-13-45") o cualquier otra cosa en la URL: el día por defecto.
+  const fecha = fechaValida(params.fecha) ? params.fecha : fechaPorDefecto()
   return <PantallaPlan key={fecha} fecha={fecha} />
 }
 
@@ -95,12 +94,14 @@ function PantallaPlan({ fecha }: { fecha: string }) {
   const zona = useZona().datos?.zona
   const { dia, propuesta } = plan
   const [sugiriendo, setSugiriendo] = useState(false)
+  const [infoPropuesta, setInfoPropuesta] = useState<{ p: Propuesta; titulo: string; sinCambios: boolean } | null>(null)
   // Mientras se piensa una propuesta o se la mira, la asignación no se toca (la propuesta es sobre lo que había).
   const editable = plan.editable && puedeEditar && !propuesta && !sugiriendo
   const [, navegar] = useLocation()
 
   const [tab, setTab] = useRecordado<'pendientes' | 'camiones'>('tms:planificar:tab', 'pendientes')
-  const [filtros, setFiltrosCrudo] = useRecordado<Filtros>('tms:planificar:filtros', FILTROS_INICIALES)
+  // Se recuerdan los filtros, no la lista que se miraba (retiros / fuera de zona): se arranca por la del mapa.
+  const [filtros, setFiltrosCrudo] = useRecordado<Filtros>('tms:planificar:filtros', FILTROS_INICIALES, filtrosAlEntrar)
   const setFiltros = useCallback((fn: (p: Filtros) => Filtros) => setFiltrosCrudo((p) => fn(p)), [setFiltrosCrudo])
   const [sel, setSel] = useState<number | null>(null)
   const [vueltaActiva, setVueltaActiva] = useState<Record<number, number>>({})
@@ -136,6 +137,24 @@ function PantallaPlan({ fecha }: { fecha: string }) {
     },
     [plan.asignacion, vueltaActiva],
   )
+
+  // La tarjeta del mapa sigue lo que está bajo el mouse. Si eso desaparece sin un "mouseleave" (se cierra
+  // la ruta con Esc o se elige otro camión con el mouse sobre una fila; se descarta o aplica la
+  // propuesta), la tarjeta no puede quedar pegada.
+  const hoverDeRuta = useRef(false)
+  const setHoverRuta = useCallback((id: number | null) => {
+    hoverDeRuta.current = id != null
+    setHover(id)
+  }, [])
+  useEffect(() => {
+    if (!hoverDeRuta.current) return
+    hoverDeRuta.current = false
+    setHover(null)
+  }, [sel])
+  useEffect(() => {
+    hoverDeRuta.current = false
+    setHover(null)
+  }, [propuesta])
 
   // Si el camión elegido desaparece (lo sacaron), se suelta.
   useEffect(() => {
@@ -342,9 +361,9 @@ function PantallaPlan({ fecha }: { fecha: string }) {
             alMenu: (destinoId, x, y) => setMenu({ destinoId, x, y }),
             alFijar: (id) => cambiar((a) => alternarFija(a, id, 'fija')),
             alEnfocar: enfocar,
-            setHover,
+            setHover: setHoverRuta,
           },
-    [sel, cambiar, optimizarOrden, quitarCamion, enfocar],
+    [sel, cambiar, optimizarOrden, quitarCamion, enfocar, setHoverRuta],
   )
 
   const nuevaVueltaSel = useEvento(() => {
@@ -369,6 +388,7 @@ function PantallaPlan({ fecha }: { fecha: string }) {
   const sugerir = useEvento(async (modo: ModoSugerir, soloElegido: boolean) => {
     setSugiriendo(true)
     setSel((s) => (soloElegido ? s : null))
+    const solo = soloElegido && sel != null ? (jornadaSel?.vehiculo.nombre ?? null) : null
     try {
       // La propuesta es sobre lo que hay ahora: si cambia antes de aplicarla, no sirve.
       const base = asignacionActual()
@@ -378,7 +398,8 @@ function PantallaPlan({ fecha }: { fecha: string }) {
         destinoIds: pendientesFiltrados.filter((d) => d.lat != null).map((d) => d.id),
         asignacion: limpia(base),
       })
-      plan.proponer(p, base)
+      // El título dice para qué se pidió (sólo un camión) y si no cambia nada, no se ofrece aplicarla.
+      if (plan.proponer(p, base)) setInfoPropuesta({ p, titulo: tituloPropuesta(p.modo, solo), sinCambios: propuestaSinCambios(p, base) })
     } catch (e) {
       toast.error((e as Error).message)
     } finally {
@@ -453,14 +474,17 @@ function PantallaPlan({ fecha }: { fecha: string }) {
 
   // ── Render
   const derecha = jornadaSel && accionesRuta
+  // Lo que tapa el panel de la derecha (la ruta o la propuesta): los +/− del mapa y la tarjeta quedan a su izquierda.
+  const ocupadoDerecha = propuesta ? ANCHO_PROPUESTA + MARGEN * 2 : derecha ? IZQ + MARGEN * 2 : MARGEN
   const estiloMapa = {
     '--abajo': `${altoTiempo + MARGEN * 2}px`,
-    '--derecha': `${derecha ? IZQ + MARGEN * 2 : MARGEN}px`,
+    '--derecha': `${ocupadoDerecha}px`,
   } as CSSProperties
   const hoverDestino = hover != null ? plan.destinosPorId.get(hover) : undefined
   const hoverUbic = hover != null ? plan.ubic.get(hover) : undefined
   const pista =
-    hover == null || !puedeEditar || !plan.editable
+    // Con una propuesta abierta (o pensándose) no se edita: sin pista de "Clic: sacarlo de este camión".
+    hover == null || !editable
       ? null
       : sel != null && jornadaSel
         ? hoverUbic?.jornadaId === sel
@@ -470,9 +494,11 @@ function PantallaPlan({ fecha }: { fecha: string }) {
           ? 'Clic: ver su camión · clic derecho: más opciones'
           : 'Clic: elegir a qué camión va'
 
+  // Los +/− y la atribución del mapa van arriba de la línea de tiempo (y a la izquierda de la ruta). Con
+  // `!`: el CSS de MapLibre entra sin capa y, si no, le gana a las utilidades de Tailwind.
   return (
     <div
-      className="relative h-full w-full overflow-hidden [&_.maplibregl-ctrl-bottom-right]:right-[var(--derecha)] [&_.maplibregl-ctrl-bottom-right]:bottom-[var(--abajo)] [&_.maplibregl-ctrl-bottom-right]:transition-all"
+      className="relative h-full w-full overflow-hidden [&_.maplibregl-ctrl-bottom-right]:right-[var(--derecha)]! [&_.maplibregl-ctrl-bottom-right]:bottom-[var(--abajo)]! [&_.maplibregl-ctrl-bottom-right]:transition-all"
       style={estiloMapa}
     >
       <Mapa
@@ -494,7 +520,7 @@ function PantallaPlan({ fecha }: { fecha: string }) {
                 planes={plan.planes}
                 remitos={hover != null ? (remitosPorDestino.get(hover) ?? []) : []}
                 pista={pista}
-                margen={{ left: IZQ + MARGEN * 2, right: derecha ? IZQ + MARGEN * 2 : MARGEN, top: sel != null ? 178 : 140, bottom: altoTiempo + MARGEN * 2 }}
+                margen={{ left: IZQ + MARGEN * 2, right: ocupadoDerecha, top: sel != null ? 178 : 140, bottom: altoTiempo + MARGEN * 2 }}
               />
             )}
           </>
@@ -596,7 +622,7 @@ function PantallaPlan({ fecha }: { fecha: string }) {
         />
       )}
 
-      {/* Aviso del modo */}
+      {/* Aviso del modo: entre los paneles (el de la propuesta ocupa la derecha); si no entra, en dos renglones. */}
       <AnimatePresence>
         {(ubicando != null || propuesta) && (
           <motion.div
@@ -605,18 +631,21 @@ function PantallaPlan({ fecha }: { fecha: string }) {
             animate={{ opacity: 1, y: 0 }}
             exit={{ opacity: 0, y: -6 }}
             className="pointer-events-none absolute z-10 flex justify-center"
-            style={{ top: 92, left: IZQ + MARGEN * 2, right: derecha ? IZQ + MARGEN * 2 : MARGEN }}
+            style={{ top: 92, left: IZQ + MARGEN * 2, right: propuesta ? ANCHO_PROPUESTA + MARGEN * 2 : derecha ? IZQ + MARGEN * 2 : MARGEN }}
           >
-            <div className="vidrio pointer-events-auto flex items-center gap-2 rounded-full px-3.5 py-1.5 text-xs shadow-flota">
+            <div className="vidrio pointer-events-auto flex max-w-full items-center gap-2 rounded-[18px] px-3.5 py-1.5 text-xs leading-snug shadow-flota">
               {ubicando != null ? (
                 <>
-                  <Crosshair className="size-3.5 text-naranja" />
-                  Tocá el mapa donde queda <b>{plan.destinosPorId.get(ubicando)?.nombre}</b>
-                  <Tecla>Esc</Tecla>
+                  <Crosshair className="size-3.5 shrink-0 text-naranja" />
+                  <span className="min-w-0">
+                    Tocá el mapa donde queda <b>{plan.destinosPorId.get(ubicando)?.nombre}</b>
+                  </span>
+                  <Tecla className="shrink-0">Esc</Tecla>
                 </>
               ) : (
                 <>
-                  <span className="size-2 animate-pulse rounded-full bg-celeste" /> Vista previa de la propuesta: nada se guarda hasta que la apliques
+                  <span className="size-2 shrink-0 animate-pulse rounded-full bg-celeste" />
+                  <span className="min-w-0">Vista previa de la propuesta: nada se guarda hasta que la apliques</span>
                 </>
               )}
             </div>
@@ -625,7 +654,18 @@ function PantallaPlan({ fecha }: { fecha: string }) {
       </AnimatePresence>
 
       {/* Propuesta */}
-      {propuesta && <PanelPropuesta className="absolute z-20" propuesta={propuesta} alAplicar={aplicarPropuesta} alDescartar={plan.descartarPropuesta} style={{ top: 92, right: MARGEN }} />}
+      {propuesta && (
+        <PanelPropuesta
+          className="absolute z-20"
+          propuesta={propuesta}
+          titulo={infoPropuesta?.p === propuesta ? infoPropuesta.titulo : tituloPropuesta(propuesta.modo, null)}
+          sinCambios={infoPropuesta?.p === propuesta && infoPropuesta.sinCambios}
+          destinos={plan.destinosPorId}
+          alAplicar={aplicarPropuesta}
+          alDescartar={plan.descartarPropuesta}
+          style={{ top: 92, right: MARGEN }}
+        />
+      )}
 
       {/* Derecha */}
       {derecha && !propuesta && (
