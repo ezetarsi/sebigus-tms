@@ -139,6 +139,24 @@ function PantallaPlan({ fecha }: { fecha: string }) {
     [plan.asignacion, vueltaActiva],
   )
 
+  // La tarjeta del mapa sigue lo que está bajo el mouse. Si eso desaparece sin un "mouseleave" (se cierra
+  // la ruta con Esc o se elige otro camión con el mouse sobre una fila; se descarta o aplica la
+  // propuesta), la tarjeta no puede quedar pegada.
+  const hoverDeRuta = useRef(false)
+  const setHoverRuta = useCallback((id: number | null) => {
+    hoverDeRuta.current = id != null
+    setHover(id)
+  }, [])
+  useEffect(() => {
+    if (!hoverDeRuta.current) return
+    hoverDeRuta.current = false
+    setHover(null)
+  }, [sel])
+  useEffect(() => {
+    hoverDeRuta.current = false
+    setHover(null)
+  }, [propuesta])
+
   // Si el camión elegido desaparece (lo sacaron), se suelta.
   useEffect(() => {
     if (sel != null && dia && !dia.jornadas.some((j) => j.id === sel)) setSel(null)
@@ -344,9 +362,9 @@ function PantallaPlan({ fecha }: { fecha: string }) {
             alMenu: (destinoId, x, y) => setMenu({ destinoId, x, y }),
             alFijar: (id) => cambiar((a) => alternarFija(a, id, 'fija')),
             alEnfocar: enfocar,
-            setHover,
+            setHover: setHoverRuta,
           },
-    [sel, cambiar, optimizarOrden, quitarCamion, enfocar],
+    [sel, cambiar, optimizarOrden, quitarCamion, enfocar, setHoverRuta],
   )
 
   const nuevaVueltaSel = useEvento(() => {
@@ -457,14 +475,17 @@ function PantallaPlan({ fecha }: { fecha: string }) {
 
   // ── Render
   const derecha = jornadaSel && accionesRuta
+  // Lo que tapa el panel de la derecha (la ruta o la propuesta): los +/− del mapa y la tarjeta quedan a su izquierda.
+  const ocupadoDerecha = propuesta ? ANCHO_PROPUESTA + MARGEN * 2 : derecha ? IZQ + MARGEN * 2 : MARGEN
   const estiloMapa = {
     '--abajo': `${altoTiempo + MARGEN * 2}px`,
-    '--derecha': `${derecha ? IZQ + MARGEN * 2 : MARGEN}px`,
+    '--derecha': `${ocupadoDerecha}px`,
   } as CSSProperties
   const hoverDestino = hover != null ? plan.destinosPorId.get(hover) : undefined
   const hoverUbic = hover != null ? plan.ubic.get(hover) : undefined
   const pista =
-    hover == null || !puedeEditar || !plan.editable
+    // Con una propuesta abierta (o pensándose) no se edita: sin pista de "Clic: sacarlo de este camión".
+    hover == null || !editable
       ? null
       : sel != null && jornadaSel
         ? hoverUbic?.jornadaId === sel
@@ -500,7 +521,7 @@ function PantallaPlan({ fecha }: { fecha: string }) {
                 planes={plan.planes}
                 remitos={hover != null ? (remitosPorDestino.get(hover) ?? []) : []}
                 pista={pista}
-                margen={{ left: IZQ + MARGEN * 2, right: derecha ? IZQ + MARGEN * 2 : MARGEN, top: sel != null ? 178 : 140, bottom: altoTiempo + MARGEN * 2 }}
+                margen={{ left: IZQ + MARGEN * 2, right: ocupadoDerecha, top: sel != null ? 178 : 140, bottom: altoTiempo + MARGEN * 2 }}
               />
             )}
           </>
