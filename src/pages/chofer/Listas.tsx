@@ -45,7 +45,7 @@ export function HojaParadas({ j, abierta, alCerrar, alElegir }: { j: MiJornada; 
                 const cerrada = ['entregada', 'parcial', 'no_entregada'].includes(p.estado)
                 return (
                   <li key={p.id}>
-                    <button onClick={() => alElegir(p)} className={cn('flex w-full items-start gap-3 rounded-2xl border-2 border-borde bg-superficie p-3 text-left active:scale-[0.99]', cerrada && 'opacity-75')}>
+                    <button onClick={() => alElegir(p)} className={cn('flex w-full items-start gap-3 rounded-2xl border-2 border-borde p-3 text-left active:scale-[0.99]', cerrada ? 'bg-transparent' : 'bg-superficie')}>
                       {/* El color dice el estado (como en el mapa), nunca el color de la jornada. */}
                       <span className={cn('flex size-10 shrink-0 items-center justify-center rounded-full font-display text-lg font-bold', CLASE_ESTADO[estadoVisible(p, actualId)])}>
                         {n}

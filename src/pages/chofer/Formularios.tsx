@@ -370,7 +370,7 @@ export function HojaGastos({ gastos, abierta, alCerrar, hacer }: { gastos: Gasto
               <button
                 key={t.id}
                 onClick={() => setTipo(t.id)}
-                className={cn('h-14 rounded-2xl border-2 text-lg font-bold active:scale-[0.98]', tipo === t.id ? 'border-magenta bg-magenta/10 text-magenta' : 'border-borde bg-superficie')}
+                className={cn('h-14 rounded-2xl border-2 text-lg font-bold active:scale-[0.98]', tipo === t.id ? 'border-magenta bg-magenta text-white' : 'border-borde bg-superficie')}
               >
                 {t.texto}
               </button>

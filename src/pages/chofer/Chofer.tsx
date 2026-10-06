@@ -11,6 +11,7 @@ import { CheckCircle2, Clock, CloudOff, Flag, Loader2, Menu, Package, Play, Refr
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { AnimatePresence, motion } from 'motion/react'
 import { cn } from '@/lib/cn'
+import './chofer.css'
 import { entero } from '@/lib/formato'
 import { duracion, hhmm } from '@shared/tiempo'
 import { estaCerrada, metrosEntre, type MiJornada, type OpChofer, type ParadaChofer } from '@shared/chofer'
@@ -48,6 +49,13 @@ function useTemaChofer(): [boolean, () => void] {
     document.querySelector('meta[name="theme-color"]')?.setAttribute('content', oscuro ? '#14161d' : '#f6f2ec')
     window.dispatchEvent(new CustomEvent('tms:tema', { detail: t }))
   }, [oscuro])
+  // Los acentos más oscuros del tema claro (chofer.css) valen sólo mientras está abierta la app del chofer.
+  useEffect(() => {
+    document.documentElement.dataset.app = 'chofer'
+    return () => {
+      delete document.documentElement.dataset.app
+    }
+  }, [])
   const alternar = useCallback(() => {
     setOscuro((o) => {
       try {
