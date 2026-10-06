@@ -8,7 +8,10 @@
  *  - Lo que el servidor rechaza queda guardado y a la vista (con el motivo) hasta que el chofer lo
  *    ve: puede reintentarlo o darlo por visto.
  *  - Si logística volvió la jornada a borrador (o la sacó), lo hecho espera en el teléfono y se
- *    manda cuando la vuelvan a confirmar, en vez de tirarse con el 409.
+ *    manda cuando la vuelvan a confirmar, en vez de tirarse con el 409. La espera es de esa jornada:
+ *    lo de las otras (la que el chofer abrió después) sigue saliendo. Un camión sacado del plan no se
+ *    espera para siempre: si el chofer ya no está en esa jornada, o pasaron unas horas, lo que quedó
+ *    se muestra como no recibido (con "Reintentar", por si logística lo vuelve a poner).
  *  - Si la foto no pasa (no parece una foto, muy grande), la entrega se manda igual sin la foto y
  *    se avisa.
  *  - Cada acción guarda el token con el que se hizo: si el chofer sale de la jornada sin señal, lo
@@ -20,7 +23,15 @@ import { OPS_CON_FOTO, rutaDeOp, type MiJornada, type OpChofer, type PosicionCho
 import { colaActualizar, colaAgregar, colaListar, colaQuitar, type ItemCola } from './almacen'
 import { baseApi, nuevoId } from './conexion'
 
-export type PausaCola = { jornadaId: number; estado: 'borrador' | 'cancelada' }
+/** Una jornada que logística está cambiando: lo suyo espera guardado (lo de las otras jornadas sigue saliendo). */
+export type PausaCola = {
+  jornadaId: number
+  estado: 'borrador' | 'cancelada'
+  /** Desde cuándo espera (a un camión sacado del plan no se lo espera para siempre). */
+  desde: number
+  /** Cuándo se vuelve a probar. */
+  hasta: number
+}
 
 export type EstadoCola = {
   /** Lo que falta mandar, en orden. */
@@ -34,8 +45,12 @@ export type EstadoCola = {
   sinConexion: boolean
   /** El token que el servidor dio por vencido: hay que volver a poner el código de esa jornada. */
   tokenVencido: string | null
-  /** Logística está cambiando la jornada (volvió a borrador o la sacó): lo hecho espera guardado. */
-  pausa: PausaCola | null
+  /**
+   * Las jornadas que logística está cambiando (volvió a borrador o la sacó): lo de cada una espera
+   * guardado. Se borra apenas un envío de esa jornada termina en otra cosa (salió, no hay señal, se
+   * rechazó) o la pantalla ve que ya la confirmaron.
+   */
+  pausas: PausaCola[]
   proximoIntento: number | null
 }
 
@@ -43,11 +58,16 @@ type Oyente = () => void
 
 const ESPERAS = [3_000, 6_000, 12_000, 25_000, 45_000, 60_000]
 /** Con la jornada en borrador se vuelve a probar cada medio minuto (logística suele tardar unos minutos). */
-const ESPERA_PAUSA = 30_000
+export const ESPERA_PAUSA = 30_000
+/**
+ * Un camión sacado del plan puede volver (logística lo agrega de nuevo y vuelve la misma jornada): se
+ * espera un rato mientras el chofer sigue en esa jornada. Después, lo que quedó se muestra como no recibido.
+ */
+export const ESPERA_MAX_SACADA = 2 * 60 * 60_000
 /** Puntos del GPS por lote (el servidor acepta hasta 2000). */
 const PUNTOS_POR_LOTE = 400
 
-const INICIAL: EstadoCola = { items: [], rechazadas: [], enviando: false, ultimoOk: null, sinConexion: false, tokenVencido: null, pausa: null, proximoIntento: null }
+const INICIAL: EstadoCola = { items: [], rechazadas: [], enviando: false, ultimoOk: null, sinConexion: false, tokenVencido: null, pausas: [], proximoIntento: null }
 
 /** Cómo se manda un pedido (se cambia en las pruebas). */
 export type Mandar = <T>(ruta: string, opciones: Parameters<typeof api>[1]) => Promise<T>
@@ -82,8 +102,16 @@ export class Cola {
   }
 
   private cambiar(parcial: Partial<EstadoCola>) {
-    this.estado = { ...this.estado, ...parcial }
+    const e = { ...this.estado, ...parcial }
+    // La espera de una jornada que ya no tiene nada en la cola (salió, se rechazó, se dio por visto) no dice nada.
+    if (e.pausas.some((p) => !e.items.some((i) => i.jornadaId === p.jornadaId))) e.pausas = e.pausas.filter((p) => e.items.some((i) => i.jornadaId === p.jornadaId))
+    this.estado = e
     for (const fn of this.oyentes) fn()
+  }
+
+  /** Las esperas sin la de esa jornada (el último envío de ella terminó en otra cosa). */
+  private sinPausa(jornadaId: number): PausaCola[] {
+    return this.estado.pausas.filter((p) => p.jornadaId !== jornadaId)
   }
 
   private enSerie<T>(fn: () => T | Promise<T>): Promise<T> {
@@ -135,23 +163,39 @@ export class Cola {
   /**
    * Posiciones del GPS de la web: se juntan en el último lote pendiente (no en uno por punto),
    * salvo que ese lote sea el que se está mandando en este momento.
+   *
+   * `de`: la jornada y el token con que se midieron. No se toman de la sesión abierta porque los
+   * últimos puntos llegan cuando la pantalla se cierra (al Salir la cola ya no tiene jornada) y se
+   * mandan igual, con el token de esa jornada.
    */
-  async agregarPosiciones(ps: PosicionChofer[]): Promise<void> {
+  async agregarPosiciones(ps: PosicionChofer[], de: { jornadaId: number; token: string }): Promise<void> {
     if (!ps.length) return
     await this.iniciar()
     await this.enSerie(async () => {
-      if (this.jornadaId == null) return
       const ultimo = this.estado.items.at(-1)
-      if (ultimo && ultimo.op.tipo === 'posiciones' && ultimo.jornadaId === this.jornadaId && ultimo.seq !== this.enVuelo && ultimo.op.posiciones.length < PUNTOS_POR_LOTE) {
+      if (
+        ultimo &&
+        ultimo.op.tipo === 'posiciones' &&
+        ultimo.jornadaId === de.jornadaId &&
+        ultimo.token === de.token &&
+        ultimo.seq !== this.enVuelo &&
+        ultimo.op.posiciones.length < PUNTOS_POR_LOTE
+      ) {
         const nuevo: ItemCola = { ...ultimo, op: { ...ultimo.op, posiciones: [...ultimo.op.posiciones, ...ps] } }
         await colaActualizar(nuevo)
         this.cambiar({ items: this.estado.items.map((x) => (x.seq === nuevo.seq ? nuevo : x)) })
       } else {
         const op: OpChofer = { tipo: 'posiciones', id: nuevoId(), ts: Date.now(), posiciones: ps }
-        const item = await colaAgregar({ jornadaId: this.jornadaId, token: this.token, op, foto: null, creado: Date.now(), intentos: 0 })
+        const item = await colaAgregar({ jornadaId: de.jornadaId, token: de.token, op, foto: null, creado: Date.now(), intentos: 0 })
         this.cambiar({ items: [...this.estado.items, item] })
       }
     })
+    this.ahora()
+  }
+
+  /** La pantalla vio que logística ya confirmó esa jornada: lo que esperaba sale ya, sin esperar el próximo intento. */
+  reanudar(jornadaId: number) {
+    if (this.estado.pausas.some((p) => p.jornadaId === jornadaId)) this.cambiar({ pausas: this.sinPausa(jornadaId) })
     this.ahora()
   }
 
@@ -198,13 +242,18 @@ export class Cola {
     this.cambiar({ enviando: true })
     try {
       for (;;) {
-        // Se toma dentro del turno: si se le estaban sumando puntos, se espera a que termine.
+        // Se toma dentro del turno: si se le estaban sumando puntos, se espera a que termine. Lo de una
+        // jornada en espera no frena lo de las otras (el orden importa dentro de cada jornada, no entre ellas).
         const it = await this.enSerie(() => {
-          const x = this.estado.items[0] ?? null
+          const ahora = Date.now()
+          const x = this.estado.items.find((i) => !this.estado.pausas.some((p) => p.jornadaId === i.jornadaId && p.hasta > ahora)) ?? null
           this.enVuelo = x?.seq ?? null
           return x
         })
-        if (!it) return
+        if (!it) {
+          this.despuesDeLaEspera()
+          return
+        }
         const token = this.tokenDe(it)
         if (!token) {
           // Sin sesión abierta todavía: espera a que el chofer entre. Con otra jornada abierta ya no se puede mandar.
@@ -229,7 +278,7 @@ export class Cola {
           }
           this.fallos = 0
           this.enVuelo = null
-          this.cambiar({ items: this.estado.items.filter((x) => x.seq !== it.seq), ultimoOk: Date.now(), sinConexion: false, pausa: null })
+          this.cambiar({ items: this.estado.items.filter((x) => x.seq !== it.seq), ultimoOk: Date.now(), sinConexion: false, pausas: this.sinPausa(it.jornadaId) })
         })
         if (it.op.tipo !== 'posiciones' && it.jornadaId === this.jornadaId) this.alConfirmar?.(it.op)
       }
@@ -249,27 +298,25 @@ export class Cola {
         await this.rechazar(it, 'El código de esa jornada venció antes de que se pudiera mandar')
         return true
       }
-      this.cambiar({ tokenVencido: token })
+      this.cambiar({ tokenVencido: token, pausas: this.sinPausa(it.jornadaId) })
       return false
     }
     if (status === 409 || status === 404) {
       // ¿La jornada volvió a borrador o la sacaron? Entonces se espera: no es un rechazo.
       const estado = await this.estadoJornada(token)
-      if (estado === 'borrador' || estado === 'cancelada') {
-        await this.esperar(it, msg, ESPERA_PAUSA, { pausa: { jornadaId: it.jornadaId, estado }, sinConexion: false })
-        return false
-      }
+      if (estado === 'borrador' || estado === 'cancelada') return this.pausar(it, estado, msg)
       if (estado == null) {
         await this.esperar(it, msg, this.proximaEspera(), { sinConexion: true })
         return false
       }
+      // La jornada está activa (o ya terminó): es un rechazo de verdad (abajo), y la espera ya no corre.
     }
     if (it.foto && (status === 400 || status === 413)) {
       // La foto no pasó: la entrega (o el gasto) se manda igual, sin la foto, y se avisa.
       await this.enSerie(async () => {
         const sinFoto: ItemCola = { ...it, foto: null, sinFoto: msg }
         await colaActualizar(sinFoto)
-        this.cambiar({ items: this.estado.items.map((x) => (x.seq === it.seq ? sinFoto : x)) })
+        this.cambiar({ items: this.estado.items.map((x) => (x.seq === it.seq ? sinFoto : x)), pausas: this.sinPausa(it.jornadaId) })
       })
       return true
     }
@@ -286,12 +333,48 @@ export class Cola {
     return ESPERAS[Math.min(this.fallos++, ESPERAS.length - 1)]
   }
 
+  /**
+   * La jornada de ese envío está en borrador o la sacaron del plan: lo suyo espera y se sigue con lo de
+   * las otras jornadas (true). A un camión sacado del plan se lo espera sólo mientras el chofer siga en
+   * esa jornada y por unas horas; si no, lo que quedó se muestra como no recibido.
+   */
+  private async pausar(it: ItemCola, estado: PausaCola['estado'], error: string): Promise<boolean> {
+    const ahora = Date.now()
+    const abierta = this.jornadaId != null && it.jornadaId === this.jornadaId
+    const previa = this.estado.pausas.find((p) => p.jornadaId === it.jornadaId && p.estado === estado)
+    const desde = previa?.desde ?? ahora
+    if (estado === 'cancelada' && (!abierta || ahora - desde > ESPERA_MAX_SACADA)) {
+      await this.rechazar(it, abierta ? 'Logística sacó este camión del plan y no lo volvió a poner' : 'Logística sacó ese camión del plan antes de que se pudiera mandar')
+      return true
+    }
+    await this.enSerie(async () => {
+      const act: ItemCola = { ...it, intentos: it.intentos + 1, error }
+      await colaActualizar(act).catch(() => {})
+      this.enVuelo = null
+      const pausa: PausaCola = { jornadaId: it.jornadaId, estado, desde, hasta: ahora + ESPERA_PAUSA }
+      this.cambiar({ items: this.estado.items.map((x) => (x.seq === it.seq ? act : x)), pausas: [...this.sinPausa(it.jornadaId), pausa], sinConexion: false })
+    })
+    return true
+  }
+
+  /** No quedó nada para mandar ya, salvo lo que espera a que logística confirme su jornada: se vuelve a probar al terminar la espera. */
+  private despuesDeLaEspera() {
+    const ahora = Date.now()
+    const vence = this.estado.pausas.map((p) => p.hasta).filter((h) => h > ahora)
+    if (!vence.length) return
+    const proxima = Math.min(...vence)
+    if (this.timer) clearTimeout(this.timer)
+    this.timer = setTimeout(() => this.ahora(), proxima - ahora)
+    this.cambiar({ proximoIntento: proxima })
+  }
+
   private async esperar(it: ItemCola, error: string, espera: number, extra: Partial<EstadoCola>) {
     await this.enSerie(async () => {
       const act: ItemCola = { ...it, intentos: it.intentos + 1, error }
       await colaActualizar(act).catch(() => {})
       this.enVuelo = null
-      this.cambiar({ items: this.estado.items.map((x) => (x.seq === it.seq ? act : x)), proximoIntento: Date.now() + espera, ...extra })
+      // No hay señal o el servidor anda mal: no se sabe si la jornada sigue en espera, así que no se dice.
+      this.cambiar({ items: this.estado.items.map((x) => (x.seq === it.seq ? act : x)), proximoIntento: Date.now() + espera, pausas: this.sinPausa(it.jornadaId), ...extra })
     })
     if (this.timer) clearTimeout(this.timer)
     this.timer = setTimeout(() => this.ahora(), espera)
@@ -302,7 +385,7 @@ export class Cola {
       const r: ItemCola = { ...it, rechazo: { tipo: 'rechazada', error, ts: Date.now() } }
       await colaActualizar(r).catch(() => {})
       if (this.enVuelo === it.seq) this.enVuelo = null
-      this.cambiar({ items: this.estado.items.filter((x) => x.seq !== it.seq), rechazadas: [...this.estado.rechazadas, r] })
+      this.cambiar({ items: this.estado.items.filter((x) => x.seq !== it.seq), rechazadas: [...this.estado.rechazadas, r], pausas: this.sinPausa(it.jornadaId) })
     })
   }
 
@@ -339,3 +422,10 @@ export function useCola(): EstadoCola {
 
 /** Lo rechazado de verdad (no los avisos de "se guardó sin la foto"). */
 export const rechazadasDeVerdad = (c: EstadoCola) => c.rechazadas.filter((x) => x.rechazo?.tipo === 'rechazada')
+
+/** La espera de esa jornada (la de la sesión abierta, para la pantalla), si logística la está cambiando. */
+export const pausaDe = (c: EstadoCola, jornadaId: number | null | undefined): PausaCola | null =>
+  jornadaId == null ? null : (c.pausas.find((p) => p.jornadaId === jornadaId) ?? null)
+
+/** ¿Ese pendiente espera a que logística confirme su jornada? */
+export const esperaConfirmacion = (c: EstadoCola, it: ItemCola) => c.pausas.some((p) => p.jornadaId === it.jornadaId)

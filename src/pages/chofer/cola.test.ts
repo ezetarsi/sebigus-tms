@@ -53,6 +53,8 @@ function servidorFalso() {
 const ok: Respuesta = [200, { ok: true }]
 const pos = (ts: number): PosicionChofer => ({ ts, lat: -34.6, lng: -58.4 })
 const llegue = (id: string, paradaId = 7): OpChofer => ({ tipo: 'llegue', id, ts: 1_791_000_000_000, paradaId })
+/** La jornada y el token con que el GPS de la web midió los puntos. */
+const de5 = { jornadaId: 5, token: 'tok' }
 /** Los puntos que el servidor aceptó. */
 const puntos = (ls: Llamada[]) => ls.filter((l) => l.url.endsWith('/posiciones') && l.status === 200).flatMap((l) => (l.cuerpo as { posiciones: PosicionChofer[] }).posiciones.map((p) => p.ts))
 const tic = async (n: number) => {
@@ -87,11 +89,11 @@ describe('cola del chofer: los lotes del GPS', () => {
     // Sin señal: un lote de 3 puntos queda guardado esperando.
     s.automatico(() => 'red')
     cola.configurar('tok', 5)
-    await cola.agregarPosiciones([pos(1), pos(2), pos(3)])
+    await cola.agregarPosiciones([pos(1), pos(2), pos(3)], de5)
     await hasta(() => !cola.actual.enviando && cola.actual.sinConexion)
     // Vuelve la señal. Llegan 2 puntos más y, en el medio de guardarlos, salta el reintento.
     s.automatico(() => ok)
-    const sumar = cola.agregarPosiciones([pos(4), pos(5)])
+    const sumar = cola.agregarPosiciones([pos(4), pos(5)], de5)
     await tic(n)
     cola.ahora()
     await sumar
@@ -105,7 +107,7 @@ describe('cola del chofer: los lotes del GPS', () => {
     cola.configurar('tok', 5)
     await cola.agregar(llegue('op-llegue-1'))
     await hasta(() => s.pendientes.length === 1) // la llegada está saliendo y no contesta
-    for (let i = 0; i < 6; i++) await cola.agregarPosiciones([pos(10 + i)])
+    for (let i = 0; i < 6; i++) await cola.agregarPosiciones([pos(10 + i)], de5)
     expect(cola.actual.items.map((x) => x.op.tipo)).toEqual(['llegue', 'posiciones'])
     const lote = cola.actual.items[1].op
     expect(lote.tipo === 'posiciones' && lote.posiciones.map((p) => p.ts)).toEqual([10, 11, 12, 13, 14, 15])
@@ -114,9 +116,9 @@ describe('cola del chofer: los lotes del GPS', () => {
   it('al lote que se está mandando no se le suman puntos (no se borran con él al confirmarse)', async () => {
     const s = servidorFalso()
     cola.configurar('tok', 5)
-    await cola.agregarPosiciones([pos(1)])
+    await cola.agregarPosiciones([pos(1)], de5)
     await hasta(() => s.pendientes.length === 1)
-    await cola.agregarPosiciones([pos(2)])
+    await cola.agregarPosiciones([pos(2)], de5)
     s.automatico(() => ok)
     await hasta(() => !cola.actual.items.length && !cola.actual.enviando)
     expect(puntos(s.llamadas)).toEqual([1, 2])
@@ -172,14 +174,14 @@ describe('cola del chofer: lo que el servidor no acepta', () => {
     await vi.advanceTimersByTimeAsync(0)
     expect(cola.actual.rechazadas).toEqual([])
     expect(cola.actual.items.map((x) => x.op.tipo)).toEqual(['iniciar', 'entregada'])
-    expect(cola.actual.pausa).toEqual({ jornadaId: 5, estado: 'borrador' })
+    expect(cola.actual.pausas).toEqual([{ jornadaId: 5, estado: 'borrador', desde: expect.any(Number), hasta: expect.any(Number) }])
     // Logística reconfirma: al próximo intento sale todo, en orden.
     estado = 'confirmada'
     await vi.advanceTimersByTimeAsync(31_000)
     const ops = s.llamadas.filter((l) => !l.url.endsWith('/api/chofer/jornada'))
     expect(ops.slice(-2).map((l) => l.url)).toEqual(['/api/chofer/iniciar', '/api/chofer/paradas/7/entregada'])
     expect(cola.actual.items).toEqual([])
-    expect(cola.actual.pausa).toBeNull()
+    expect(cola.actual.pausas).toEqual([])
   })
 
   it('si la foto no pasa (400), la entrega se guarda igual sin la foto y queda el aviso', async () => {
@@ -223,5 +225,168 @@ describe('cola del chofer: la sesión', () => {
     await hasta(() => !cola.actual.enviando && !cola.actual.items.length)
     expect(s.llamadas.at(-1)?.token).toBe('tok-a')
     expect(cola.actual.rechazadas).toEqual([])
+  })
+})
+
+describe('cola del chofer: la espera de una jornada que logística está cambiando', () => {
+  /** El servidor según el token: en qué estado está la jornada de cada uno. */
+  function servidorPorJornada(estados: Record<string, string>) {
+    const s = servidorFalso()
+    s.automatico((l) => {
+      const estado = estados[l.token ?? '']
+      if (l.url.endsWith('/api/chofer/jornada')) return [200, { estado }]
+      return estado === 'borrador' || estado === 'cancelada' ? [409, { error: 'Esta jornada ya no está activa. Hablá con logística.' }] : ok
+    })
+    return s
+  }
+  const gasto = (id: string): OpChofer => ({ tipo: 'gasto', id, ts: 1, gasto: 'peaje', importe: 1850.5 })
+  const enviadas = (ls: Llamada[]) => ls.filter((l) => l.status === 200 && !l.url.endsWith('/api/chofer/jornada')).map((l) => [l.token, l.url])
+
+  it.each(['borrador', 'cancelada'])('lo de una jornada anterior (%s) no frena lo de la jornada que el chofer abrió después', async (estadoA) => {
+    // Sin señal en la jornada A quedan Iniciar y un gasto.
+    const s = servidorFalso()
+    s.automatico(() => 'red')
+    cola.configurar('tok-a', 1)
+    await cola.agregar({ tipo: 'iniciar', id: 'op-iniciar-a', ts: 1 })
+    await cola.agregar(gasto('op-gasto-a'))
+    await hasta(() => !cola.actual.enviando && cola.actual.sinConexion)
+    // Logística vuelve A a borrador (o saca el camión) y le da el código de B. El chofer sale y entra a B.
+    const b = servidorPorJornada({ 'tok-a': estadoA, 'tok-b': 'confirmada' })
+    cola.configurar(null, null)
+    cola.configurar('tok-b', 2)
+    await cola.agregar({ tipo: 'iniciar', id: 'op-iniciar-b', ts: 2 })
+    await cola.agregar(llegue('op-llegue-b'))
+    await hasta(() => !cola.actual.enviando && cola.actual.items.every((x) => x.jornadaId === 1))
+    // Lo de B salió, con el token de B, aunque lo de A estaba antes en la cola.
+    expect(enviadas(b.llamadas)).toEqual([
+      ['tok-b', '/api/chofer/iniciar'],
+      ['tok-b', '/api/chofer/paradas/7/llegue'],
+    ])
+    // Para la pantalla de B no hay espera (ni el chip ni la hoja de B dicen "Logística sacó este camión").
+    expect(mod.pausaDe(cola.actual, 2)).toBeNull()
+    if (estadoA === 'borrador') {
+      // A puede volver a confirmarse: lo suyo espera guardado, sin frenar nada.
+      expect(cola.actual.items.map((x) => x.op.id)).toEqual(['op-iniciar-a', 'op-gasto-a'])
+      expect(mod.pausaDe(cola.actual, 1)?.estado).toBe('borrador')
+      expect(mod.rechazadasDeVerdad(cola.actual)).toEqual([])
+    } else {
+      // Sacaron ese camión y el chofer ya está en otra jornada: no se espera para siempre, se muestra como no recibido.
+      expect(cola.actual.items).toEqual([])
+      expect(mod.rechazadasDeVerdad(cola.actual).map((x) => [x.op.id, x.rechazo?.error])).toEqual([
+        ['op-iniciar-a', expect.stringContaining('sacó ese camión del plan')],
+        ['op-gasto-a', expect.stringContaining('sacó ese camión del plan')],
+      ])
+    }
+  })
+
+  it('cuando reconfirman la jornada anterior, lo suyo sale con su token', async () => {
+    vi.useFakeTimers()
+    const estados: Record<string, string> = { 'tok-a': 'borrador', 'tok-b': 'confirmada' }
+    const s = servidorPorJornada(estados)
+    cola.configurar('tok-a', 1)
+    await cola.agregar(gasto('op-gasto-a'))
+    cola.configurar('tok-b', 2)
+    await cola.agregar(llegue('op-llegue-b'))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(cola.actual.items.map((x) => x.op.id)).toEqual(['op-gasto-a'])
+    estados['tok-a'] = 'confirmada'
+    await vi.advanceTimersByTimeAsync(mod.ESPERA_PAUSA + 1_000)
+    expect(cola.actual.items).toEqual([])
+    expect(enviadas(s.llamadas)).toEqual([
+      ['tok-b', '/api/chofer/paradas/7/llegue'],
+      ['tok-a', '/api/chofer/gastos'],
+    ])
+    expect(cola.actual.pausas).toEqual([])
+  })
+
+  it('la espera se borra si el próximo intento falla sin señal (no queda un "En espera" viejo)', async () => {
+    vi.useFakeTimers()
+    const s = servidorPorJornada({ tok: 'borrador' })
+    cola.configurar('tok', 5)
+    await cola.agregar({ tipo: 'iniciar', id: 'op-iniciar-2', ts: 1 })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(mod.pausaDe(cola.actual, 5)?.estado).toBe('borrador')
+    // La reconfirman, pero justo se corta la señal.
+    s.automatico(() => 'red')
+    await vi.advanceTimersByTimeAsync(mod.ESPERA_PAUSA + 1_000)
+    expect(cola.actual.sinConexion).toBe(true)
+    expect(cola.actual.pausas).toEqual([])
+    expect(cola.actual.items).toHaveLength(1)
+  })
+
+  it('la espera se borra si lo que esperaba vuelve rechazado (la parada pasó a otro camión)', async () => {
+    vi.useFakeTimers()
+    let reconfirmada = false
+    const s = servidorFalso()
+    s.automatico((l) => {
+      if (l.url.endsWith('/api/chofer/jornada')) return [200, { estado: reconfirmada ? 'confirmada' : 'borrador' }]
+      return reconfirmada ? [404, { error: 'Esa parada no es de tu jornada.' }] : [409, { error: 'Esta jornada ya no está activa. Hablá con logística.' }]
+    })
+    cola.configurar('tok', 5)
+    await cola.agregar(llegue('op-llegue-6'))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(mod.pausaDe(cola.actual, 5)).not.toBeNull()
+    reconfirmada = true
+    await vi.advanceTimersByTimeAsync(mod.ESPERA_PAUSA + 1_000)
+    expect(cola.actual.pausas).toEqual([])
+    expect(mod.rechazadasDeVerdad(cola.actual).map((x) => x.rechazo?.error)).toEqual(['Esa parada no es de tu jornada.'])
+  })
+
+  it('la pantalla ve que la reconfirmaron: deja de decir "en espera" y lo que esperaba sale ya', async () => {
+    vi.useFakeTimers()
+    const estados: Record<string, string> = { tok: 'borrador' }
+    const s = servidorPorJornada(estados)
+    cola.configurar('tok', 5)
+    await cola.agregar({ tipo: 'iniciar', id: 'op-iniciar-3', ts: 1 })
+    await vi.advanceTimersByTimeAsync(0)
+    estados.tok = 'confirmada'
+    cola.reanudar(5)
+    expect(cola.actual.pausas).toEqual([])
+    await vi.advanceTimersByTimeAsync(0)
+    expect(cola.actual.items).toEqual([])
+    expect(s.llamadas.at(-1)?.url).toBe('/api/chofer/iniciar')
+  })
+
+  it('con el chofer todavía en la jornada sacada del plan se espera (el camión puede volver), pero no para siempre', async () => {
+    vi.useFakeTimers()
+    servidorPorJornada({ tok: 'cancelada' })
+    cola.configurar('tok', 5)
+    await cola.agregar(gasto('op-gasto-5'))
+    await vi.advanceTimersByTimeAsync(0)
+    expect(mod.pausaDe(cola.actual, 5)?.estado).toBe('cancelada')
+    await vi.advanceTimersByTimeAsync(mod.ESPERA_MAX_SACADA / 2)
+    expect(cola.actual.items).toHaveLength(1)
+    await vi.advanceTimersByTimeAsync(mod.ESPERA_MAX_SACADA / 2 + mod.ESPERA_PAUSA + 1_000)
+    expect(cola.actual.items).toEqual([])
+    expect(cola.actual.pausas).toEqual([])
+    expect(mod.rechazadasDeVerdad(cola.actual).map((x) => x.rechazo?.error)).toEqual([expect.stringContaining('sacó este camión del plan')])
+  })
+})
+
+describe('cola del chofer: los últimos puntos del GPS de la web', () => {
+  it('al Salir, los puntos que quedaban en el buffer se guardan y salen con el token de esa jornada', async () => {
+    const s = servidorFalso()
+    s.automatico(() => ok)
+    cola.configurar('tok-a', 5)
+    // "Salir": la cola se queda sin jornada antes de que la pantalla se cierre y el GPS suelte lo que tenía.
+    cola.configurar(null, null)
+    await cola.agregarPosiciones([pos(1), pos(2)], { jornadaId: 5, token: 'tok-a' })
+    await hasta(() => !cola.actual.enviando && !cola.actual.items.length)
+    expect(puntos(s.llamadas)).toEqual([1, 2])
+    expect(s.llamadas.at(-1)?.token).toBe('tok-a')
+  })
+
+  it('no se juntan en un lote puntos de otro token (cada lote sale con el suyo)', async () => {
+    const s = servidorFalso()
+    s.automatico(() => 'red')
+    cola.configurar(null, null)
+    await cola.agregarPosiciones([pos(1)], { jornadaId: 5, token: 'tok-a' })
+    await cola.agregarPosiciones([pos(2)], { jornadaId: 6, token: 'tok-b' })
+    await cola.agregarPosiciones([pos(3)], { jornadaId: 6, token: 'tok-b' })
+    await hasta(() => !cola.actual.enviando)
+    expect(cola.actual.items.map((x) => [x.token, x.op.tipo === 'posiciones' && x.op.posiciones.length])).toEqual([
+      ['tok-a', 1],
+      ['tok-b', 2],
+    ])
   })
 })

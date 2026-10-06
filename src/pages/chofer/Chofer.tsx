@@ -15,7 +15,7 @@ import { entero, pesos } from '@/lib/formato'
 import { duracion, fechaBA, hhmm } from '@shared/tiempo'
 import { estaCerrada, metrosEntre, type MiJornada, type OpChofer, type ParadaChofer } from '@shared/chofer'
 import { guardar, leer } from './almacen'
-import { cola, rechazadasDeVerdad, useCola, type EstadoCola } from './cola'
+import { cola, pausaDe, rechazadasDeVerdad, useCola, type EstadoCola } from './cola'
 import { esSinConexion, esSinSesion, guardarSesion, leerSesion, nuevoId, pedir, type Sesion } from './conexion'
 import { aplicarOp, enEspera, fusionar, numeroDe, paradaActual, progreso, rastreoActivo, todasLasParadas, vuelveACargar } from './estado'
 import { HojaEntrega, HojaGastos, HojaNoPude } from './Formularios'
@@ -102,9 +102,9 @@ export function Chofer() {
 }
 
 /** La pantalla del código, con lo que quedó de antes y se sigue mandando solo. */
-function CodigoConCola(props: Omit<React.ComponentProps<typeof PantallaCodigo>, 'sinEnviar'>) {
+function CodigoConCola(props: Omit<React.ComponentProps<typeof PantallaCodigo>, 'sinEnviar' | 'noRecibidas'>) {
   const c = useCola()
-  return <PantallaCodigo {...props} sinEnviar={c.items.length} />
+  return <PantallaCodigo {...props} sinEnviar={c.items.length} noRecibidas={rechazadasDeVerdad(c).length} />
 }
 
 // ───────────────────────────── La jornada ─────────────────────────────
@@ -165,14 +165,14 @@ function PantallaJornada({ sesion, oscuro, alternarTema, alVencer, alSalir }: { 
   }, [clave, recargar])
 
   // La cola chocó con la jornada en borrador (o cancelada): se trae la ruta ya, para mostrarlo sin esperar al minuto.
-  const pausada = c.pausa?.jornadaId === sesion.jornadaId ? c.pausa.estado : null
+  const pausada = pausaDe(c, sesion.jornadaId)?.estado ?? null
   useEffect(() => {
     if (pausada) void recargar()
   }, [pausada, recargar])
-  // Y apenas logística la vuelve a confirmar, lo que esperaba sale sin esperar el próximo reintento.
+  // Y apenas logística la vuelve a confirmar, lo que esperaba sale sin esperar el próximo reintento (y deja de decir "en espera").
   const esperando = base ? enEspera(base) : false
   useEffect(() => {
-    if (base && !esperando && cola.actual.pausa?.jornadaId === sesion.jornadaId) cola.ahora()
+    if (base && !esperando && pausaDe(cola.actual, sesion.jornadaId)) cola.reanudar(sesion.jornadaId)
   }, [base, esperando, sesion.jornadaId])
   useEffect(() => {
     const t = setInterval(() => document.visibilityState === 'visible' && void recargar(), esperando ? 15_000 : 60_000)
@@ -288,7 +288,7 @@ function PantallaJornada({ sesion, oscuro, alternarTema, alVencer, alSalir }: { 
               {j.transportista ?? ''}
             </div>
           </div>
-          <ChipEnvio c={c} token={sesion.token} alTocar={() => setHoja('pendientes')} />
+          <ChipEnvio c={c} token={sesion.token} jornadaId={sesion.jornadaId} alTocar={() => setHoja('pendientes')} />
           <button onClick={() => setHoja('menu')} className="flex size-11 items-center justify-center rounded-full bg-superficie-2 active:scale-95" aria-label="Menú">
             <Menu className="size-6" />
           </button>

@@ -135,13 +135,16 @@ export function useGps(activo: boolean | null, sesion: { token: string; jornadaI
 
   // ── Navegador: watchPosition + envío directo
   useEffect(() => {
-    if (esNativo() || !activo || !token || !('geolocation' in navigator)) return
+    if (esNativo() || !activo || !token || jornadaId == null || !('geolocation' in navigator)) return
+    // Lo que no sale directo va a la cola con esta jornada y este token: los últimos puntos llegan al cerrar
+    // la pantalla (al Salir la cola ya no tiene jornada) y se tienen que mandar igual.
+    const de = { jornadaId, token }
     const enviar = async () => {
       if (enviando.current || !buffer.current.length) return
       if (Date.now() - ultimoEnvio.current < ENVIO_MIN_MS) return
       const lote = buffer.current.splice(0)
       if (!navigator.onLine) {
-        void cola.agregarPosiciones(lote)
+        void cola.agregarPosiciones(lote, de)
         return
       }
       enviando.current = true
@@ -150,7 +153,7 @@ export function useGps(activo: boolean | null, sesion: { token: string; jornadaI
         await pedir('/api/chofer/posiciones', { cuerpo: { posiciones: lote }, token, ms: 8_000 })
       } catch {
         // Sin señal o el servidor no respondió: a la cola del teléfono (se manda sola después).
-        void cola.agregarPosiciones(lote)
+        void cola.agregarPosiciones(lote, de)
       } finally {
         enviando.current = false
       }
@@ -192,9 +195,9 @@ export function useGps(activo: boolean | null, sesion: { token: string; jornadaI
       clearInterval(t)
       if (reintento) clearTimeout(reintento)
       const resto = buffer.current.splice(0)
-      if (resto.length) void cola.agregarPosiciones(resto)
+      if (resto.length) void cola.agregarPosiciones(resto, de)
     }
-  }, [activo, token, intento])
+  }, [activo, token, jornadaId, intento])
 
   // ── Navegador: latido cada 60 s (y al ir o volver de segundo plano)
   useEffect(() => {
