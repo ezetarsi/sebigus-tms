@@ -166,7 +166,7 @@ function PantallaPlan({ fecha }: { fecha: string }) {
   })
 
   // ── Acciones sobre la asignación (estables: las listas memorizadas no se redibujan en cada clic)
-  const { cambiar, deshacer, mutar, refrescar, asignacionActual, cargarMatriz } = plan
+  const { cambiar, deshacer, mutar, refrescar, asignacionActual } = plan
 
   const sumarA = useEvento((jornadaId: number, destinoIds: number[], vuelta?: number) => {
     const vi = vuelta ?? vueltaDe(jornadaId)
@@ -230,8 +230,8 @@ function PantallaPlan({ fecha }: { fecha: string }) {
       await patch(`/api/destinos/${ubicando}`, { lat, lng })
       toast.success(`${d?.nombre ?? 'El destino'} quedó ubicado`)
       setUbicando(null)
+      // Con el punto nuevo, la matriz y el dibujo se vuelven a pedir solos.
       await refrescar()
-      void cargarMatriz()
     } catch (e) {
       toast.error((e as Error).message)
     }
@@ -405,7 +405,6 @@ function PantallaPlan({ fecha }: { fecha: string }) {
       await post('/api/sistema/sincronizar')
       toast.success('Odoo leído')
       await refrescar()
-      void cargarMatriz()
     } catch (e) {
       toast.error((e as Error).message)
     }

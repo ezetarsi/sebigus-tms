@@ -9,13 +9,17 @@ import type { DestinoFueraDelMapa, DestinoPlan, PedidoPlan } from '@shared/plane
 import {
   adentro,
   alternarFija,
+  claveDibujo,
   desdeDiasHabiles,
   filtrar,
   filtrarFuera,
+  firmaPuntos,
   FILTROS_INICIALES,
   indiceBusqueda,
   iguales,
+  leerClaveVuelta,
   limpia,
+  matrizVigente,
   moverSobre,
   nuevaVuelta,
   numeroDeVuelta,
@@ -274,6 +278,47 @@ describe('arrastrar sobre otra parada en el mapa', () => {
   })
 })
 
+
+describe('lo que vale para ciertos puntos (matriz y dibujo por calle)', () => {
+  type Punto = { id: number; lat: number | null; lng: number | null }
+  const dia: { deposito: { lat: number; lng: number }; destinos: Punto[] } = {
+    deposito: { lat: -34.67, lng: -58.42 },
+    destinos: [
+      { id: 10, lat: -34.645, lng: -58.41 },
+      { id: 11, lat: -34.65, lng: -58.4 },
+      { id: 12, lat: null, lng: null },
+    ],
+  }
+  const moverPin = (id: number, lat: number) => ({ ...dia, destinos: dia.destinos.map((d) => (d.id === id ? { ...d, lat, lng: -58.4 } : d)) })
+
+  it('la matriz no sirve más si se mueve un pin o el depósito, o si aparece un destino con punto', () => {
+    const pedida = firmaPuntos(dia)
+    const m = { nodos: [10, 11] }
+    expect(matrizVigente(m, pedida, firmaPuntos(dia))).toBe(true)
+    // Un pin corregido (aunque el aviso que llegó no haya sido 'destino-editado').
+    expect(matrizVigente(m, pedida, firmaPuntos(moverPin(11, -34.7)))).toBe(false)
+    // El depósito movido.
+    expect(matrizVigente(m, pedida, firmaPuntos({ ...dia, deposito: { lat: -34.7, lng: -58.45 } }))).toBe(false)
+    // Un destino que se ubicó.
+    expect(matrizVigente(m, pedida, firmaPuntos(moverPin(12, -34.6)))).toBe(false)
+    // Un destino que ya no está (se entregó) no obliga a pedirla de nuevo.
+    expect(matrizVigente(m, pedida, firmaPuntos({ ...dia, destinos: dia.destinos.slice(0, 1) }))).toBe(true)
+    expect(matrizVigente(null, pedida, firmaPuntos(dia))).toBe(false)
+  })
+
+  it('el dibujo por calle de una vuelta se identifica también por sus puntos', () => {
+    const porId = (d: typeof dia) => new Map(d.destinos.map((x) => [x.id, x]))
+    const antes = claveDibujo(dia, porId(dia), [10, 11], false)
+    expect(claveDibujo(dia, porId(dia), [10, 11], false)).toBe(antes)
+    const movido = moverPin(11, -34.7)
+    expect(claveDibujo(movido, porId(movido), [10, 11], false)).not.toBe(antes)
+    const otroDeposito = { ...dia, deposito: { lat: -34.7, lng: -58.45 } }
+    expect(claveDibujo(otroDeposito, porId(dia), [10, 11], false)).not.toBe(antes)
+    expect(claveDibujo(dia, porId(dia), [10, 11], true)).not.toBe(antes)
+    expect(leerClaveVuelta('v:10,11')).toEqual({ destinoIds: [10, 11], vuelve: true })
+    expect(leerClaveVuelta('f:7')).toEqual({ destinoIds: [7], vuelve: false })
+  })
+})
 
 describe('plan guardado', () => {
   const parada = (id: number, jornadaId: number, destinoId: number, orden: number) => ({ id, jornadaId, destinoId, vuelta: 1, orden, fija: false, ordenFijo: false, etaLlegada: null, etaSalida: null, estado: 'pendiente' })

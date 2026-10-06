@@ -5,7 +5,8 @@
  */
 import type { JornadaPlan, VueltaPlan } from '@shared/optimizador/tipos'
 import type { FueraDelMapa, TipoEntrega } from '@shared/alcance'
-import type { AsignacionJornada, DestinoFueraDelMapa, DestinoPlan, ItemAsignacion, ParadaDia, PedidoPlan } from '@shared/planes/tipos'
+import { claveVuelta } from '@shared/planes/armar'
+import type { AsignacionJornada, DestinoFueraDelMapa, DestinoPlan, ItemAsignacion, MatrizPlan, ParadaDia, PedidoPlan } from '@shared/planes/tipos'
 
 export type Asig = AsignacionJornada[]
 
@@ -209,6 +210,43 @@ export function iguales(a: Asig, b: Asig): boolean {
 /** Deja la asignación alineada con las jornadas del plan (agrega las nuevas, saca las que no están). */
 export function alinear(a: Asig, jornadas: { id: number }[]): Asig {
   return jornadas.map((j) => a.find((x) => x.jornadaId === j.id) ?? { jornadaId: j.id, vueltas: [] })
+}
+
+// ───────────────────────────── Lo que vale para ciertos puntos ─────────────────────────────
+// La matriz de tiempos y el dibujo por calle se calculan para las COORDENADAS del depósito y de los
+// destinos: si se corrige un pin o se mueve el depósito, lo calculado antes deja de servir.
+
+type ConPunto = { lat: number | null; lng: number | null }
+
+const punto = (p: ConPunto | undefined) => (p && p.lat != null && p.lng != null ? `${p.lat.toFixed(6)},${p.lng.toFixed(6)}` : 'x')
+
+/** Las coordenadas del depósito y de cada destino con punto. */
+export type FirmaPuntos = { deposito: string; destinos: Map<number, string> }
+
+export function firmaPuntos(dia: { deposito: ConPunto; destinos: (ConPunto & { id: number })[] }): FirmaPuntos {
+  return { deposito: punto(dia.deposito), destinos: new Map(dia.destinos.filter((d) => d.lat != null && d.lng != null).map((d) => [d.id, punto(d)])) }
+}
+
+/**
+ * ¿La matriz (pedida con las coordenadas `pedida`) sirve para los puntos de `ahora`? No, si se movió
+ * el depósito, si hay un destino con punto que no está o si alguno cambió de lugar.
+ */
+export function matrizVigente(m: Pick<MatrizPlan, 'nodos'> | null, pedida: FirmaPuntos | null, ahora: FirmaPuntos): boolean {
+  if (!m || !pedida || pedida.deposito !== ahora.deposito) return false
+  const nodos = new Set(m.nodos)
+  for (const [id, p] of ahora.destinos) if (!nodos.has(id) || pedida.destinos.get(id) !== p) return false
+  return true
+}
+
+/** Clave del dibujo por calle de una vuelta: sus destinos, si vuelve y por qué puntos pasa. */
+export function claveDibujo(dia: { deposito: ConPunto }, destinos: Map<number, ConPunto>, destinoIds: number[], vuelve: boolean): string {
+  return `${claveVuelta(destinoIds, vuelve)}@${punto(dia.deposito)};${destinoIds.map((id) => punto(destinos.get(id))).join(';')}`
+}
+
+/** Lo contrario de claveVuelta: los destinos y si vuelve. */
+export function leerClaveVuelta(clave: string): { destinoIds: number[]; vuelve: boolean } {
+  const [tipo, lista = ''] = clave.split(':')
+  return { destinoIds: lista ? lista.split(',').map(Number) : [], vuelve: tipo === 'v' }
 }
 
 // ───────────────────────────── Plan guardado ─────────────────────────────

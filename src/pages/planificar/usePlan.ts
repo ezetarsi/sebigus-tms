@@ -7,19 +7,24 @@
  * La asignación es la verdad de la pantalla; el servidor la recibe completa (PUT) un rato después
  * de cada cambio. Los números se recalculan en el navegador con evaluarJornada (misma cuenta que el
  * servidor) en cada cambio.
-
+ *
+ * La matriz y el dibujo por calle valen para las COORDENADAS con las que se pidieron: si se corrige
+ * un pin o se mueve el depósito, se vuelven a pedir solos.
  */
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { toast } from 'sonner'
 import type { JornadaPlan } from '@shared/optimizador/tipos'
-import { claveVuelta, contextoEvaluacion, evaluarAsignacionDia, resumir, vuelveAlDeposito } from '@shared/planes/armar'
+import { contextoEvaluacion, evaluarAsignacionDia, resumir, vuelveAlDeposito } from '@shared/planes/armar'
 import type { GeometriaVuelta, MatrizPlan, ResumenPlan } from '@shared/planes/tipos'
 import { api } from '@/lib/api'
 import { ID_PESTANA, useVivo } from '@/lib/vivo'
-import { ubicaciones, type Ubicacion } from './modelo'
+import { claveDibujo, firmaPuntos, leerClaveVuelta, matrizVigente, ubicaciones, type FirmaPuntos, type Ubicacion } from './modelo'
 import { SincroPlan, type Metodo } from './sincro'
 
 export type { EstadoGuardado } from './sincro'
+
+/** Cada cuánto se vuelve a pedir un dibujo por calle que no salió (OSRM caído, destino sin punto). */
+const REINTENTO_DIBUJO_MS = 30_000
 
 /** Pedido a la API con la pestaña (para que el servidor no nos rebote nuestro propio cambio). */
 export function pedir<T>(ruta: string, metodo: Metodo = 'GET', body?: unknown): Promise<T> {
@@ -35,32 +40,55 @@ export function usePlan(fecha: string) {
   const [geoms, setGeoms] = useState<Map<string, [number, number][]>>(() => new Map())
 
   const vivo = useRef(true)
+  const diaActual = () => sincro.obtener().dia
 
-  const matrizRef = useRef<MatrizPlan | null>(null)
-  matrizRef.current = matriz
+  // ── Matriz: la última que se pidió manda (una respuesta vieja que llega tarde no pisa a la nueva)
+  const pedidosMatriz = useRef(0)
+  const firmaMatriz = useRef<FirmaPuntos | null>(null)
+  const pidiendoMatriz = useRef<FirmaPuntos | null>(null)
   const cargarMatriz = useCallback(async () => {
+    const d = diaActual()
+    if (!d) return
+    const n = ++pedidosMatriz.current
+    const firma = firmaPuntos(d)
+    pidiendoMatriz.current = firma
     try {
       const m = await pedir<MatrizPlan>(`/api/planes/${fecha}/matriz`)
-      if (vivo.current) setMatriz(m)
+      if (!vivo.current || n !== pedidosMatriz.current) return
+      firmaMatriz.current = firma
+      setMatriz(m)
     } catch (e) {
-      toast.error(`No pude calcular los tiempos de viaje: ${(e as Error).message}`)
+      if (vivo.current && n === pedidosMatriz.current) toast.error(`No pude calcular los tiempos de viaje: ${(e as Error).message}`)
+    } finally {
+      if (n === pedidosMatriz.current) pidiendoMatriz.current = null
     }
   }, [fecha])
+
+  // Si cambian los puntos (un destino ubicado o corregido, el depósito movido) y la matriz ya no
+  // sirve, se vuelve a pedir: no depende de qué aviso llegó.
+  const firma = useMemo(() => (dia ? firmaPuntos(dia) : null), [dia?.deposito, dia?.destinos])
+  useEffect(() => {
+    if (!firma) return
+    if (matrizVigente(matriz, firmaMatriz.current, firma)) return
+    if (pidiendoMatriz.current && matrizVigente({ nodos: [...pidiendoMatriz.current.destinos.keys()] }, pidiendoMatriz.current, firma)) return
+    const t = setTimeout(() => void cargarMatriz(), matriz ? 250 : 0)
+    return () => clearTimeout(t)
+  }, [firma, matriz, cargarMatriz])
 
   // ── Dibujo por calle de las vueltas guardadas (lo que el servidor ya tiene dibujado)
   const cargarGeometria = useCallback(async () => {
     try {
       const gs = await pedir<GeometriaVuelta[]>(`/api/planes/${fecha}/geometria`)
-      if (!vivo.current || !gs.length) return
+      const d = diaActual()
+      if (!vivo.current || !gs.length || !d) return
+      const destinos = new Map(d.destinos.map((x) => [x.id, x]))
       setGeoms((prev) => {
-        let cambio = false
         const m = new Map(prev)
-        for (const g of gs)
-          if (!m.has(g.clave)) {
-            m.set(g.clave, g.coords)
-            cambio = true
-          }
-        return cambio ? m : prev
+        for (const g of gs) {
+          const { destinoIds, vuelve } = leerClaveVuelta(g.clave)
+          m.set(claveDibujo(d, destinos, destinoIds, vuelve), g.coords)
+        }
+        return m
       })
     } catch {
       /* el dibujo por calle es un lujo: sin él, líneas rectas */
@@ -71,7 +99,6 @@ export function usePlan(fecha: string) {
     vivo.current = true
     void sincro.abrir().then(() => {
       if (!vivo.current) return
-      void cargarMatriz()
       void cargarGeometria()
     })
     // Al cerrar la pestaña: avisar si queda algo sin guardar, y mandarlo recién cuando la salida es
@@ -99,7 +126,7 @@ export function usePlan(fecha: string) {
       // A otra fecha u otra sección: se guarda lo pendiente.
       sincro.cerrar()
     }
-  }, [sincro, fecha, cargarMatriz, cargarGeometria])
+  }, [sincro, fecha, cargarGeometria])
 
   // ── En vivo
   const refrescoPendiente = useRef<ReturnType<typeof setTimeout> | null>(null)
@@ -112,16 +139,10 @@ export function usePlan(fecha: string) {
       if (e.tipo === 'plan-optimizando') toast.info(`${datos.por ?? 'Otro analista'} está pidiendo un sugerido…`)
       return
     }
-    // Odoo o el geocodificador: datos nuevos. Se agrupan los avisos.
+    // Odoo o el geocodificador: datos nuevos. Se agrupan los avisos; si cambiaron los puntos, la
+    // matriz y el dibujo se vuelven a pedir solos (ver arriba).
     if (refrescoPendiente.current) clearTimeout(refrescoPendiente.current)
-    refrescoPendiente.current = setTimeout(() => {
-      void sincro.refrescar().then((d) => {
-        if (!d) return
-        const m = matrizRef.current
-        const conPunto = d.destinos.filter((x) => x.lat != null).map((x) => x.id)
-        if (!m || conPunto.some((id) => !m.nodos.includes(id)) || e.tipo === 'destino-editado') void cargarMatriz()
-      })
-    }, 1200)
+    refrescoPendiente.current = setTimeout(() => void sincro.refrescar(), 1200)
   })
   useEffect(() => () => void (refrescoPendiente.current && clearTimeout(refrescoPendiente.current)), [])
 
@@ -130,9 +151,10 @@ export function usePlan(fecha: string) {
   const destinosPorId = useMemo(() => new Map((dia?.destinos ?? []).map((d) => [d.id, d])), [dia?.destinos])
 
   // Dibujo por calle de lo que se ve, apenas cambia (sin esperar a que se guarde): cada vuelta nueva
-  // se pide aparte y se dibuja en cuanto llega; mientras tanto, línea recta punteada.
+  // se pide aparte y se dibuja en cuanto llega; mientras tanto, línea recta punteada. La clave lleva
+  // las coordenadas: si se mueve un pin o el depósito, se pide de nuevo.
   const pidiendo = useRef(new Set<string>())
-  const sinDibujo = useRef(new Set<string>())
+  const sinDibujo = useRef(new Map<string, number>())
   useEffect(() => {
     if (!dia) return
     const t = setTimeout(() => {
@@ -143,24 +165,26 @@ export function usePlan(fecha: string) {
         vs.forEach((v, i) => {
           const destinoIds = v.map((it) => it.destinoId)
           const vuelve = vuelveAlDeposito(j, i, vs.length)
-          const clave = claveVuelta(destinoIds, vuelve)
-          if (geoms.has(clave) || pidiendo.current.has(clave) || sinDibujo.current.has(clave)) return
+          const clave = claveDibujo(dia, destinosPorId, destinoIds, vuelve)
+          const fallo = sinDibujo.current.get(clave)
+          if (geoms.has(clave) || pidiendo.current.has(clave) || (fallo != null && Date.now() - fallo < REINTENTO_DIBUJO_MS)) return
           pidiendo.current.add(clave)
           pedir<GeometriaVuelta | null>(`/api/planes/${fecha}/geometria`, 'POST', { destinoIds, vuelve })
             .then((g) => {
-              if (!g) {
-                sinDibujo.current.add(clave)
+              if (!g?.coords.length) {
+                sinDibujo.current.set(clave, Date.now())
                 return
               }
-              if (vivo.current) setGeoms((prev) => (prev.has(g.clave) ? prev : new Map(prev).set(g.clave, g.coords)))
+              sinDibujo.current.delete(clave)
+              if (vivo.current) setGeoms((prev) => new Map(prev).set(clave, g.coords))
             })
-            .catch(() => sinDibujo.current.add(clave))
+            .catch(() => sinDibujo.current.set(clave, Date.now()))
             .finally(() => pidiendo.current.delete(clave))
         })
       }
     }, 200)
     return () => clearTimeout(t)
-  }, [vista, dia, geoms, fecha])
+  }, [vista, dia, destinosPorId, geoms, fecha])
 
   const cx = useMemo(() => (dia && matriz ? contextoEvaluacion(dia.jornadas, dia.destinos, matriz, dia.parametros) : null), [dia, matriz])
   const ultimaMedicion = useRef(0)
@@ -199,14 +223,14 @@ export function usePlan(fecha: string) {
       confirmar: () => sincro.confirmar(),
       resolverConflicto: async (como: 'suyo' | 'mio') => {
         await sincro.resolverConflicto(como)
-        if (como === 'suyo') void cargarMatriz()
+        if (como === 'suyo') void cargarGeometria()
       },
       proponer: (p: Parameters<SincroPlan['proponer']>[0], base: Parameters<SincroPlan['proponer']>[1]) => sincro.proponer(p, base),
       descartarPropuesta: () => sincro.descartarPropuesta(),
       aplicarPropuesta: () => sincro.aplicarPropuesta(),
       asignacionActual: () => sincro.asignacionActual(),
     }),
-    [sincro, cargarMatriz],
+    [sincro, cargarGeometria],
   )
 
   return {
