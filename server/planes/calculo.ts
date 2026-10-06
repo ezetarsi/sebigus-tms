@@ -22,7 +22,7 @@ export async function matrizDelPlan(ctx: Contexto, dto: PlanDia, soloDestinos?: 
     .filter((d) => d.lat != null && d.lng != null && (!soloDestinos || soloDestinos.has(d.id)))
     .sort((a, b) => a.id - b.id)
   const m = await cacheDe(ctx.motor).matriz([{ lat: dto.deposito.lat, lng: dto.deposito.lng }, ...ds.map((d) => ({ lat: d.lat!, lng: d.lng! }))])
-  return { nodos: ds.map((d) => d.id), duracion: m.duracion, distancia: m.distancia, motor: ctx.motor.nombre }
+  return { nodos: ds.map((d) => d.id), duracion: m.duracion, distancia: m.distancia, motor: ctx.motor.nombre, ...(m.estimada ? { estimada: true } : {}) }
 }
 
 export function contextoDelPlan(dto: PlanDia, matriz: MatrizPlan, jornadas: JornadaDia[] = dto.jornadas): ContextoEvaluacion {

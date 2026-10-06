@@ -4,7 +4,7 @@
  * rehace; y la línea recta de cuando OSRM no respondía no queda guardada.
  */
 import { eq } from 'drizzle-orm'
-import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest'
 import type { Hono } from 'hono'
 import type { GeometriaVuelta, PlanDia, RespuestaAsignacion } from '../../shared/planes/tipos'
 import { crearApp } from '../app'
@@ -18,6 +18,7 @@ import { MotorOsrm } from '../geo/motores'
 import type { LatLng, MotorRuteo } from '../geo/tipos'
 import { silentLogger } from '../log'
 import type { LecturaOdoo, OdooTms } from '../odoo/tipos'
+import { PAUSA_MS, saludDe } from './matriz'
 
 const FECHA = '2026-10-07'
 
@@ -34,11 +35,19 @@ const odoo: OdooTms = {
 
 /** Un OSRM de mentira: el recorrido pasa por cada punto con un punto intermedio entre cada par. Se puede "caer". */
 function osrmFalso() {
-  const estado = { caido: false, rutas: 0 }
+  const estado = { caido: false, rutas: 0, pedidos: 0 }
   const fetchFalso = (async (url: string | URL) => {
+    estado.pedidos++
     if (estado.caido) throw new Error('ECONNREFUSED')
-    estado.rutas++
     const u = new URL(String(url))
+    if (u.pathname.includes('/table/')) {
+      // La tabla (la usa la prueba de si OSRM volvió): 60 s entre puntos distintos.
+      const fuentes = (u.searchParams.get('sources') ?? '').split(';')
+      const destinos = (u.searchParams.get('destinations') ?? '').split(';')
+      const t = fuentes.map((a) => destinos.map((b) => (a === b ? 0 : 60)))
+      return new Response(JSON.stringify({ code: 'Ok', durations: t, distances: t }), { status: 200 })
+    }
+    estado.rutas++
     const ps = u.pathname
       .split('/')
       .pop()!
@@ -62,12 +71,12 @@ let cookie = ''
 const ids = { d: [] as number[], deposito: 0, jornada: 0 }
 
 /** Un servidor sobre la misma base (crear otro = reiniciar: la caché en memoria arranca vacía). */
-function servidor(m: MotorRuteo = motor): Hono<AppEnv> {
+function servidor(m: MotorRuteo = motor, bus = new Bus()): Hono<AppEnv> {
   const ctx: Contexto = {
     database,
     config: loadConfig({ DATA_DIR: 'data/test-geometria' }),
     log: silentLogger,
-    bus: new Bus(),
+    bus,
     odoo,
     geocodificador: { geocodificar: async () => null },
     motor: m,
@@ -189,9 +198,23 @@ describe('dibujo guardado de las vueltas', () => {
     const pedido = { destinoIds: [ids.d[0]], vuelve: true }
     // Sin OSRM no hay dibujo por calle (la web muestra la línea recta y lo vuelve a pedir después).
     expect(await api<GeometriaVuelta | null>(app, 'POST', `/api/planes/${FECHA}/geometria`, pedido)).toBeNull()
+
+    // Durante la pausa no se le pregunta (si estuviera colgado, nadie espera su timeout).
+    const pedidos = osrm.pedidos
+    expect(await api<GeometriaVuelta | null>(app, 'POST', `/api/planes/${FECHA}/geometria`, { destinoIds: [ids.d[1]], vuelve: true })).toBeNull()
+    expect(osrm.pedidos).toBe(pedidos)
+
+    // Volvió y pasó la pausa: se lo prueba y se dibuja por calle.
     osrm.caido = false
-    const g = await api<GeometriaVuelta | null>(app, 'POST', `/api/planes/${FECHA}/geometria`, pedido)
-    // Depósito → destino → depósito, con un punto intermedio entre cada par: por calle.
-    expect(g?.coords).toHaveLength(5)
+    const ahora = Date.now() + PAUSA_MS + 1
+    const reloj = vi.spyOn(Date, 'now').mockImplementation(() => ahora)
+    try {
+      const g = await api<GeometriaVuelta | null>(app, 'POST', `/api/planes/${FECHA}/geometria`, pedido)
+      // Depósito → destino → depósito, con un punto intermedio entre cada par: por calle.
+      expect(g?.coords).toHaveLength(5)
+    } finally {
+      reloj.mockRestore()
+      await saludDe(motor).esperarPrueba()
+    }
   })
 })

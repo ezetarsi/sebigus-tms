@@ -229,6 +229,8 @@ export type MatrizPlan = {
   duracion: number[][]
   distancia: number[][]
   motor: string
+  /** Algún tiempo es una estimación en línea recta porque el mapa vial no respondió: pedirla de nuevo en un rato. */
+  estimada?: boolean
 }
 
 /** Recorrido por calle de una vuelta (clave = claveVuelta). */
