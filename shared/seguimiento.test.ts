@@ -163,6 +163,43 @@ describe('depósito y paradas automáticas', () => {
   })
 })
 
+describe('llegada a la citación cuando el GPS arrancó tarde', () => {
+  it('tocó "Iniciar" al salir del depósito: no se sabe a qué hora llegó (no es "llegó tarde")', () => {
+    // Llegó 6:50 (sin GPS), cargó y tocó Iniciar a las 8:15 al salir.
+    const v = new Viaje(T(495), DEP).quieto(1).ir(A).quieto(10)
+    const r = analizarRecorrido(entrada(v.puntos))
+    expect(r.citacion.puntualidadMin).toBeNull()
+    expect(r.citacion.sinDato).toBe(true)
+    expect(r.hitos.find((h) => h.clave === 'deposito:llegada')?.datos.puntualidadMin).toBeNull()
+    // Si el primer punto en el depósito es antes de la citación, sí: llegó a tiempo.
+    const temprano = new Viaje(T(405), DEP).quieto(40).ir(A)
+    expect(analizarRecorrido(entrada(temprano.puntos)).citacion.puntualidadMin).toBeLessThan(0)
+  })
+
+  it('no tocó "Iniciar" y el GPS arrancó en un cliente: la vuelta al depósito no es la llegada a la citación', () => {
+    // El GPS arranca con "Llegué" en A a las 8:10; a las 8:40 vuelve a cargar la vuelta 2 y sale a C.
+    const v = new Viaje(T(490), A).quieto(10).ir(B).quieto(6).ir(DEP).quieto(20).ir(C).quieto(5)
+    const r = analizarRecorrido(entrada(v.puntos))
+    expect(r.citacion.llegada).toBeNull()
+    expect(r.citacion.puntualidadMin).toBeNull()
+    expect(r.citacion.sinDato).toBe(true)
+    expect(r.vueltas.map((x) => x.numero)).toEqual([1, 2])
+    expect(r.vueltas[0].regreso).toBe(r.vueltas[1].llegadaDeposito)
+    expect(r.hitos.some((h) => h.clave === 'deposito:llegada')).toBe(false)
+    expect(r.hitos.some((h) => h.clave === 'deposito:regreso:1')).toBe(true)
+    expect(r.hitos.some((h) => h.clave === 'deposito:salida:2')).toBe(true)
+  })
+
+  it('la carga de la primera vuelta se cuenta desde la citación, no desde que llegó temprano', () => {
+    // Llega 6:40, citación 7:00, sale 7:45: cargó 45 min (no 65).
+    const v = new Viaje(T(400), DEP).quieto(65).ir(A)
+    const r = analizarRecorrido(entrada(v.puntos))
+    expect(r.vueltas[0].cargaMin).toBeGreaterThan(44)
+    expect(r.vueltas[0].cargaMin).toBeLessThan(46)
+    expect(r.citacion.puntualidadMin).toBeLessThan(-19)
+  })
+})
+
 describe('visitas que no se dejan engañar', () => {
   /** Un punto a `m` metros al norte de `p`. */
   const alNorte = (p: LL, m: number): LL => ({ lat: p.lat + m / 110_540, lng: p.lng })

@@ -649,8 +649,11 @@ function alertasConSeguimiento(d: DatosAlertas, s: ResumenLiviano, ahora: Date, 
   const citacion = instanteBA(d.fecha, d.inicioMin).getTime()
   const v1 = s.vueltas[0]
 
-  // Citación: no llegó, o llegó tarde (se avisa hasta media hora después de salir).
-  if (s.citacion.llegada == null && !s.vueltas.length && t - citacion > aj.toleranciaCitacionMin * 60_000 && s.estado !== 'manejando' && s.estado !== 'en_cliente') {
+  // Citación: no llegó, o llegó tarde (se avisa hasta media hora después de salir). Si el GPS arrancó
+  // tarde (el chofer tocó "Iniciar" al salir, o ya estaba entregando) no se sabe: no se avisa.
+  if (s.citacion.sinDato) {
+    // sin dato
+  } else if (s.citacion.llegada == null && !s.vueltas.length && t - citacion > aj.toleranciaCitacionMin * 60_000 && s.estado !== 'manejando' && s.estado !== 'en_cliente' && !d.paradas.some((x) => estaCerrada(x.estado))) {
     add('tarde_citacion', 'atencion', `Citado a las ${hhmmCorto(d.inicioMin)}: no se registró la llegada al depósito`)
   } else if (s.citacion.puntualidadMin != null && s.citacion.puntualidadMin > aj.toleranciaCitacionMin && (!v1?.salida || t - v1.salida < 30 * 60_000)) {
     add('tarde_citacion', s.citacion.puntualidadMin > 30 ? 'grave' : 'atencion', `Llegó ${fmtMin(s.citacion.puntualidadMin)} tarde a la citación (${hhmmCorto(d.inicioMin)})`, desde(s.citacion.llegada))

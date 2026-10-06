@@ -178,6 +178,9 @@ export type HitoSeguimiento = {
 
 export type SegmentoEstado = { estado: EstadoSeguimiento; desde: number; hasta: number; paradaId?: number | null }
 
+/** Llegada a la citación. `sinDato`: el GPS arrancó tarde y no se puede medir la puntualidad. */
+export type Citacion = { llegada: number | null; puntualidadMin: number | null; sinDato?: boolean }
+
 export type VisitaAuto = { paradaId: number; llegada: number; salida: number | null; minutos: number }
 
 export type VueltaReal = { numero: number; llegadaDeposito: number | null; salida: number | null; regreso: number | null; cargaMin: number | null }
@@ -211,7 +214,7 @@ export type ResultadoAnalisis = {
   metros: number
   velMaxKmh: number
   velPromKmh: number
-  citacion: { llegada: number | null; puntualidadMin: number | null }
+  citacion: Citacion
   detenido: { desde: number; lat: number; lng: number; minutos: number } | null
   desvio: { desde: number; metros: number; minutos: number } | null
   exceso: { desde: number; maxKmh: number } | null
@@ -493,19 +496,45 @@ export function analizarRecorrido(e: EntradaAnalisis): ResultadoAnalisis {
   // ── Depósito: llegada a la citación, carga, salida de cada vuelta y regreso entre vueltas.
   const vueltas: VueltaReal[] = []
   let llegadaCitacion: number | null = null
+  /** No se puede medir la puntualidad: el GPS arrancó tarde (ya adentro del depósito, o afuera y entregando). */
+  let citacionSinDato = false
   let visitoAlgo = false
+  /** La vuelta (del plan) más alta de lo que visitó desde la última vez en el depósito. */
+  let vueltaVisitada = 0
   const enDeposito = new Set<number>()
+  const vueltaDe = (id: number) => e.paradas.find((p) => p.id === id)?.vuelta ?? 1
+  /** La carga se cuenta desde que llegó, pero no desde antes de la citación (esperar no es cargar). */
+  const carga = (llegada: number, salida: number | null) => r1(minutos(Math.max(0, (salida ?? e.ahora) - Math.max(llegada, citacion))))
   for (const c of corridas) {
-    if (c.zona.tipo === 'parada' && visitas.some((v) => v.llegada === ps[c.i0].ts)) visitoAlgo = true
+    if (c.zona.tipo === 'parada') {
+      for (const v of visitas) {
+        if (v.llegada !== ps[c.i0].ts) continue
+        visitoAlgo = true
+        vueltaVisitada = Math.max(vueltaVisitada, vueltaDe(v.paradaId))
+      }
+    }
     if (c.zona.tipo !== 'deposito') continue
     for (let i = c.i0; i <= c.i1; i++) enDeposito.add(i)
     const llegada = ps[c.i0].ts
     const salida = salidaDe(c)
     const actual = vueltas.at(-1)
     if (!actual) {
-      // Primera vez en el depósito: la llegada a la citación.
+      if (visitoAlgo) {
+        // El GPS arrancó afuera y ya entregó (prendió tarde la app): esto es el regreso de esa vuelta,
+        // no la llegada a la citación, que no se vio.
+        citacionSinDato = true
+        const n = Math.max(1, vueltaVisitada)
+        vueltas.push({ numero: n, llegadaDeposito: null, salida: null, regreso: llegada, cargaMin: null })
+        vueltas.push({ numero: n + 1, llegadaDeposito: llegada, salida, regreso: null, cargaMin: carga(llegada, salida) })
+        visitoAlgo = false
+        vueltaVisitada = 0
+        continue
+      }
+      // Primera vez en el depósito: la llegada a la citación. Si el GPS arrancó ya adentro (tocó
+      // "Iniciar" al salir) y después de la citación, no se sabe a qué hora llegó.
       llegadaCitacion = llegada
-      vueltas.push({ numero: 1, llegadaDeposito: llegada, salida, regreso: null, cargaMin: salida ? r1(minutos(salida - llegada)) : r1(minutos(e.ahora - llegada)) })
+      if (c.i0 === 0 && llegada > citacion + aj.toleranciaCitacionMin * 60_000) citacionSinDato = true
+      vueltas.push({ numero: 1, llegadaDeposito: llegada, salida, regreso: null, cargaMin: carga(llegada, salida) })
       continue
     }
     // Pasó por el depósito sin quedarse (o volvió antes de entregar nada): sigue la misma vuelta.
@@ -513,16 +542,19 @@ export function analizarRecorrido(e: EntradaAnalisis): ResultadoAnalisis {
     if (!visitoAlgo || largo < 2 * 60_000) {
       if (!visitoAlgo) {
         actual.salida = salida
-        actual.cargaMin = r1(minutos((salida ?? e.ahora) - (actual.llegadaDeposito ?? llegada)))
+        actual.cargaMin = carga(actual.llegadaDeposito ?? llegada, salida)
       }
       continue
     }
     actual.regreso = llegada
-    vueltas.push({ numero: actual.numero + 1, llegadaDeposito: llegada, salida, regreso: null, cargaMin: r1(minutos((salida ?? e.ahora) - llegada)) })
+    vueltas.push({ numero: actual.numero + 1, llegadaDeposito: llegada, salida, regreso: null, cargaMin: carga(llegada, salida) })
     visitoAlgo = false
+    vueltaVisitada = 0
   }
+  // Entregando sin haber pasado nunca por el depósito: el GPS arrancó afuera.
+  if (!vueltas.length && visitoAlgo) citacionSinDato = true
+  const puntualidadMin = llegadaCitacion != null && !citacionSinDato ? r1(minutos(llegadaCitacion - citacion)) : null
   if (llegadaCitacion != null) {
-    const v1 = vueltas[0]
     hitos.push({
       clave: 'deposito:llegada',
       tipo: 'llegada_deposito',
@@ -532,25 +564,25 @@ export function analizarRecorrido(e: EntradaAnalisis): ResultadoAnalisis {
       vuelta: 1,
       lat: e.deposito?.lat ?? null,
       lng: e.deposito?.lng ?? null,
-      datos: { puntualidadMin: r1(minutos(llegadaCitacion - citacion)), citacion, desdeElPrimerPunto: llegadaCitacion === ps[0]?.ts },
+      datos: { puntualidadMin, citacion, desdeElPrimerPunto: llegadaCitacion === ps[0]?.ts, ...(citacionSinDato ? { sinDato: true } : {}) },
     })
-    for (const v of vueltas) {
-      if (v.numero > 1 && v.llegadaDeposito != null) {
-        hitos.push({ clave: `deposito:regreso:${v.numero - 1}`, tipo: 'regreso_deposito', ts: v.llegadaDeposito, hasta: null, paradaId: null, vuelta: v.numero - 1, lat: e.deposito?.lat ?? null, lng: e.deposito?.lng ?? null, datos: {} })
-      }
-      if (v.salida != null) {
-        hitos.push({
-          clave: `deposito:salida:${v.numero}`,
-          tipo: 'salida_deposito',
-          ts: v.salida,
-          hasta: null,
-          paradaId: null,
-          vuelta: v.numero,
-          lat: e.deposito?.lat ?? null,
-          lng: e.deposito?.lng ?? null,
-          datos: { cargaMin: v.cargaMin, ...(v.numero === 1 ? { desdeCitacionMin: r1(minutos(v.salida - Math.max(citacion, v1.llegadaDeposito ?? citacion))) } : {}) },
-        })
-      }
+  }
+  for (const v of vueltas) {
+    if (v.numero > 1 && v.llegadaDeposito != null) {
+      hitos.push({ clave: `deposito:regreso:${v.numero - 1}`, tipo: 'regreso_deposito', ts: v.llegadaDeposito, hasta: null, paradaId: null, vuelta: v.numero - 1, lat: e.deposito?.lat ?? null, lng: e.deposito?.lng ?? null, datos: {} })
+    }
+    if (v.salida != null) {
+      hitos.push({
+        clave: `deposito:salida:${v.numero}`,
+        tipo: 'salida_deposito',
+        ts: v.salida,
+        hasta: null,
+        paradaId: null,
+        vuelta: v.numero,
+        lat: e.deposito?.lat ?? null,
+        lng: e.deposito?.lng ?? null,
+        datos: { cargaMin: v.cargaMin, ...(v.numero === 1 && v.llegadaDeposito != null ? { desdeCitacionMin: r1(minutos(v.salida - Math.max(citacion, v.llegadaDeposito))) } : {}) },
+      })
     }
   }
 
@@ -869,7 +901,7 @@ export function analizarRecorrido(e: EntradaAnalisis): ResultadoAnalisis {
     metros: Math.round(metros),
     velMaxKmh: Math.round(velMax * 3.6),
     velPromKmh: tMov > 30_000 ? Math.round((vMov / tMov) * 3.6 * 10) / 10 : 0,
-    citacion: { llegada: llegadaCitacion, puntualidadMin: llegadaCitacion != null ? r1(minutos(llegadaCitacion - citacion)) : null },
+    citacion: { llegada: llegadaCitacion, puntualidadMin, ...(citacionSinDato ? { sinDato: true } : {}) },
     detenido,
     desvio: desvioActual,
     exceso: excesoActual,
@@ -975,7 +1007,7 @@ export type ResumenSeguimiento = {
   metros: number
   velMaxKmh: number
   velPromKmh: number
-  citacion: { llegada: number | null; puntualidadMin: number | null }
+  citacion: Citacion
   vueltas: VueltaReal[]
   detenido: ResultadoAnalisis['detenido']
   desvio: ResultadoAnalisis['desvio']
