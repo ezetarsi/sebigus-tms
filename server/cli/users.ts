@@ -3,6 +3,7 @@
  *   npm run users -- listar
  *   npm run users -- crear <usuario> "<Nombre>" <admin|analista|monitor>   (imprime la contraseña)
  *   npm run users -- contrasena <usuario>                                  (genera una nueva y cierra sus sesiones)
+ *   printf '%s' '<clave>' | npm run users -- fijar <usuario>               (la que eligió la persona; cierra sus sesiones)
  *   npm run users -- desactivar <usuario>
  * Con la base embebida (PGlite) el servidor tiene que estar frenado.
  */
@@ -37,6 +38,18 @@ try {
     // Es lo que se usa cuando se sospecha que le robaron la cuenta: las sesiones abiertas se cierran todas.
     await db.delete(sesiones).where(eq(sesiones.usuarioId, r[0].id))
     console.log(`Nueva contraseña de ${args[0]}: ${contrasena} (se cerraron sus sesiones abiertas)`)
+  } else if (cmd === 'fijar') {
+    // La que eligió la persona. Llega por la entrada estándar y no como argumento (así no queda en el historial ni
+    // en la lista de procesos), con la misma regla que el cambio desde la app, que también cierra las otras sesiones.
+    process.stdin.setEncoding('utf8')
+    let contrasena = ''
+    for await (const parte of process.stdin) contrasena += parte
+    contrasena = contrasena.replace(/\r?\n$/, '')
+    if (contrasena.length < 8 || contrasena.length > 200) throw new Error('La contraseña tiene que tener entre 8 y 200 caracteres (la misma regla que en la app).')
+    const r = await db.update(usuarios).set({ hash: await hashPassword(contrasena) }).where(eq(usuarios.usuario, args[0] ?? '')).returning()
+    if (!r.length) throw new Error(`No existe ${args[0]}`)
+    await db.delete(sesiones).where(eq(sesiones.usuarioId, r[0].id))
+    console.log(`Contraseña de ${args[0]} cambiada (se cerraron sus sesiones abiertas).`)
   } else if (cmd === 'desactivar') {
     const r = await db.update(usuarios).set({ activo: false }).where(eq(usuarios.usuario, args[0] ?? '')).returning()
     if (!r.length) throw new Error(`No existe ${args[0]}`)
