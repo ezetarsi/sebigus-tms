@@ -32,7 +32,7 @@ import { duracion, entero, fechaCorta } from '@/lib/formato'
 import { CapaZona, useZona } from '@/mapa/CapaZona'
 import { encuadrar, Mapa } from '@/mapa/Mapa'
 import { Boton } from '@/ui/Boton'
-import { Dialogo } from '@/ui/Dialogo'
+import { confirmar as preguntar, Dialogo } from '@/ui/Dialogo'
 import { Cargando, MensajeError } from '@/ui/Estados'
 import { Insignia } from '@/ui/Insignia'
 import { Panel } from '@/ui/Panel'
@@ -311,7 +311,7 @@ function PantallaPlan({ fecha }: { fecha: string }) {
 
   const quitarCamion = useEvento(async () => {
     const j = dia?.jornadas.find((x) => x.id === sel)
-    if (!j || !window.confirm(`¿Sacar ${j.vehiculo.nombre} del plan? Sus paradas vuelven a pendientes.`)) return
+    if (!j || !(await preguntar({ titulo: `¿Sacar ${j.vehiculo.nombre} del plan?`, descripcion: 'Sus paradas vuelven a pendientes.', aceptar: 'Sacar del plan', peligro: true }))) return
     try {
       // Lo que no se guardó de los otros camiones se conserva (y se guarda después).
       await mutar(() => pedir<PlanDia>(`/api/planes/${fecha}/jornadas/${j.id}`, 'DELETE'))
@@ -391,7 +391,7 @@ function PantallaPlan({ fecha }: { fecha: string }) {
   })
 
   const volverABorrador = useEvento(async () => {
-    if (!window.confirm('¿Volver el plan a borrador? Los códigos de los choferes se conservan.')) return
+    if (!(await preguntar({ titulo: '¿Volver el plan a borrador?', descripcion: 'Los códigos de los choferes se conservan.', aceptar: 'Volver a borrador' }))) return
     try {
       await mutar(() => pedir<PlanDia>(`/api/planes/${fecha}/borrador`, 'POST'), (d) => d, 'forzar')
       toast.success('El plan volvió a borrador')

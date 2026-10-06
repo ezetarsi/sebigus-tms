@@ -11,7 +11,7 @@ import { cn } from '@/lib/cn'
 import { useDatos } from '@/lib/useDatos'
 import { Boton } from '@/ui/Boton'
 import { Campo, Etiqueta, Selector } from '@/ui/Campo'
-import { Dialogo } from '@/ui/Dialogo'
+import { confirmar, Dialogo } from '@/ui/Dialogo'
 import { Cargando, MensajeError } from '@/ui/Estados'
 import { Insignia } from '@/ui/Insignia'
 import { Bloque } from './Configuracion'
@@ -50,7 +50,7 @@ export function Usuarios() {
     }
   }
   const resetear = async (u: UsuarioT) => {
-    if (!confirm(`¿Generar una contraseña nueva para ${u.usuario}? La actual deja de andar y se cierran sus sesiones.`)) return
+    if (!(await confirmar({ titulo: `¿Contraseña nueva para ${u.usuario}?`, descripcion: 'La actual deja de andar y se cierran sus sesiones.', aceptar: 'Generar contraseña', peligro: true }))) return
     try {
       const r = await post<{ contrasena: string }>(`/api/usuarios/${u.id}/contrasena`)
       setClave({ usuario: u.usuario, contrasena: r.contrasena, nuevo: false })
@@ -121,9 +121,12 @@ export function Usuarios() {
                       </button>
                     </td>
                     <td className="py-2.5 text-right">
-                      <Boton tamano="sm" variante="fantasma" icono={<KeyRound className="size-3.5" />} onClick={() => void resetear(u)}>
-                        Nueva contraseña
-                      </Boton>
+                      {/* La propia no: generarla te cerraría la sesión. */}
+                      {!soyYo && (
+                        <Boton tamano="sm" variante="fantasma" icono={<KeyRound className="size-3.5" />} onClick={() => void resetear(u)}>
+                          Nueva contraseña
+                        </Boton>
+                      )}
                     </td>
                   </tr>
                 )
