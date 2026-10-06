@@ -1,10 +1,12 @@
 /**
  * Filtros de En vivo (transportista, estado, zona, con alertas, atrasados, jornadas puntuales y el
- * buscador) y las capas del mapa que se prenden y apagan. Se recuerdan en el navegador, salvo las
- * jornadas elegidas (son de un solo día). Un transportista o una zona recordados que hoy no tienen
- * camiones no se aplican: la pantalla no queda vacía al otro día.
+ * buscador) y las capas del mapa que se prenden y apagan. Se recuerdan en el navegador, pero lo que
+ * es del momento (el estado, con alertas, atrasados, las jornadas elegidas y el buscador) vale sólo
+ * el día en que se eligió: al otro día, o pasada la medianoche con la pantalla abierta, arranca sin
+ * eso. El transportista y la zona se recuerdan de un día para el otro, y si hoy no tienen camiones
+ * no se aplican: la pantalla no queda vacía a la mañana.
  */
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useMemo, useState } from 'react'
 import type { JornadaVivo } from '@shared/chofer'
 
 export type GrupoEstado = 'sin_iniciar' | 'cargando' | 'en_ruta' | 'en_cliente' | 'detenido' | 'sin_senal' | 'termino'
@@ -98,46 +100,98 @@ export const CAPAS: { id: keyof Capas; texto: string }[] = [
   { id: 'chips', texto: 'Temporizador de cada camión' },
 ]
 
-/** Lo que se guarda en el navegador: sin las claves que no tienen que pasar de un día al otro. */
-export function paraGuardar<T extends object>(v: T, sinGuardar: readonly (keyof T)[] = []): Partial<T> {
-  const copia: Partial<T> = { ...v }
-  for (const k of sinGuardar) delete copia[k]
-  return copia
-}
-
-/** Lo guardado en el navegador sobre los valores iniciales (sin lo que no se guarda, por si quedó de antes). */
-export function leerGuardado<T extends object>(texto: string | null, inicial: T, sinGuardar: readonly (keyof T)[] = []): T {
+/** Lo guardado en el navegador sobre los valores iniciales. */
+export function leerGuardado<T extends object>(texto: string | null, inicial: T): T {
   try {
-    return { ...inicial, ...paraGuardar(JSON.parse(texto ?? '{}') as T, sinGuardar) }
+    return { ...inicial, ...(JSON.parse(texto ?? '{}') as Partial<T>) }
   } catch {
     return inicial
   }
 }
 
-function usePersistido<T extends object>(clave: string, inicial: T, sinGuardar: readonly (keyof T)[] = []): [T, (cambios: Partial<T>) => void, () => void] {
+function usePersistido<T extends object>(clave: string, inicial: T): [T, (cambios: Partial<T>) => void, () => void] {
   const [v, setV] = useState<T>(() => {
     try {
-      return leerGuardado(localStorage.getItem(clave), inicial, sinGuardar)
+      return leerGuardado(localStorage.getItem(clave), inicial)
     } catch {
       return inicial
     }
   })
   useEffect(() => {
     try {
-      localStorage.setItem(clave, JSON.stringify(paraGuardar(v, sinGuardar)))
+      localStorage.setItem(clave, JSON.stringify(v))
     } catch {
       /* sin almacenamiento */
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [clave, v])
   const cambiar = useCallback((c: Partial<T>) => setV((x) => ({ ...x, ...c })), [])
   const limpiar = useCallback(() => setV(inicial), [inicial])
   return [v, cambiar, limpiar]
 }
 
-/** Las jornadas elegidas no se guardan: son ids de un solo día. */
-const FILTROS_DEL_DIA: (keyof Filtros)[] = ['jornadas']
-export const useFiltros = () => usePersistido<Filtros>('tms:vivo:filtros', SIN_FILTROS, FILTROS_DEL_DIA)
+/**
+ * Los filtros sin lo que vale sólo el día en que se eligió (el estado, con alertas, atrasados, las
+ * jornadas, la búsqueda): "Terminó" elegido a la tarde dejaría vacía la pantalla de control a la mañana.
+ * Quedan el transportista y la zona, que son de quien mira.
+ */
+export function sinLoDelDia(f: Filtros): Filtros {
+  return { ...SIN_FILTROS, transportistas: f.transportistas, zona: f.zona }
+}
+
+/** Los filtros elegidos y el día (real, en Buenos Aires) en que se eligieron. */
+export type FiltrosDelDia = { dia: string; f: Filtros }
+
+/** Los que valen hoy: si se eligieron otro día, sin lo que era de ese día. */
+export const filtrosDeHoy = (v: FiltrosDelDia, hoy: string): Filtros => (v.dia === hoy ? v.f : sinLoDelDia(v.f))
+
+/** Lo guardado en el navegador (lo que no tiene la forma esperada no se usa). Sin el día, se toma como de otro día. */
+export function leerFiltros(texto: string | null, hoy: string): FiltrosDelDia {
+  let g: Record<string, unknown> | null = null
+  try {
+    g = JSON.parse(texto ?? 'null') as Record<string, unknown> | null
+  } catch {
+    /* guardado roto */
+  }
+  if (!g || typeof g !== 'object') return { dia: hoy, f: SIN_FILTROS }
+  const textos = (v: unknown) => (Array.isArray(v) ? v.filter((x): x is string => typeof x === 'string') : [])
+  const f: Filtros = {
+    texto: typeof g.texto === 'string' ? g.texto : '',
+    transportistas: textos(g.transportistas),
+    estados: textos(g.estados).filter((e): e is GrupoEstado => GRUPOS.some((x) => x.id === e)),
+    zona: typeof g.zona === 'string' ? g.zona : null,
+    conAlertas: g.conAlertas === true,
+    atrasados: g.atrasados === true,
+    jornadas: Array.isArray(g.jornadas) ? g.jornadas.filter((x): x is number => Number.isInteger(x)) : [],
+  }
+  return { dia: hoy, f: filtrosDeHoy({ dia: typeof g.dia === 'string' ? g.dia : '', f }, hoy) }
+}
+
+/** Lo que se guarda en el navegador: los filtros con el día en que se eligieron. */
+export const guardarFiltros = (v: FiltrosDelDia) => JSON.stringify({ ...v.f, dia: v.dia })
+
+const CLAVE_FILTROS = 'tms:vivo:filtros'
+
+/** `hoy`: el día real (`useHoy`). Al pasar la medianoche, lo que era del día anterior deja de aplicarse. */
+export function useFiltros(hoy: string): [Filtros, (cambios: Partial<Filtros>) => void, () => void] {
+  const [v, setV] = useState<FiltrosDelDia>(() => {
+    try {
+      return leerFiltros(localStorage.getItem(CLAVE_FILTROS), hoy)
+    } catch {
+      return { dia: hoy, f: SIN_FILTROS }
+    }
+  })
+  const f = useMemo(() => filtrosDeHoy(v, hoy), [v, hoy])
+  useEffect(() => {
+    try {
+      localStorage.setItem(CLAVE_FILTROS, guardarFiltros(v))
+    } catch {
+      /* sin almacenamiento */
+    }
+  }, [v])
+  const cambiar = useCallback((c: Partial<Filtros>) => setV((x) => ({ dia: hoy, f: { ...filtrosDeHoy(x, hoy), ...c } })), [hoy])
+  const limpiar = useCallback(() => setV({ dia: hoy, f: SIN_FILTROS }), [hoy])
+  return [f, cambiar, limpiar]
+}
 
 const CAPAS_INICIALES: Capas = { rutaViva: true, rastro: true, plan: true, paradas: true, alertas: true, chips: true }
 export const useCapas = () => usePersistido<Capas>('tms:vivo:capas', CAPAS_INICIALES)

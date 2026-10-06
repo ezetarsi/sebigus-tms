@@ -6,7 +6,7 @@ import { describe, expect, it } from 'vitest'
 import type { JornadaVivo } from '@shared/chofer'
 import { enDirecto, SIN_SENAL_VIVO_MS } from './datos'
 import { eleccionFecha, fechaVisible } from './dia'
-import { filtrar, hayFiltros, leerGuardado, paraGuardar, sanearFiltros, SIN_FILTROS, type Filtros } from './filtros'
+import { filtrar, filtrosDeHoy, guardarFiltros, hayFiltros, leerFiltros, sanearFiltros, SIN_FILTROS, type Filtros } from './filtros'
 
 describe('la fecha de En vivo', () => {
   it('sin elegir una fecha, a la medianoche pasa sola al día nuevo', () => {
@@ -44,10 +44,28 @@ describe('los filtros guardados de En vivo', () => {
     expect(filtrar(hoy, sanearFiltros(g, hoy)).map((x) => x.id)).toEqual([52])
   })
 
-  it('las jornadas elegidas no se guardan en el navegador (y si quedaron de antes, no se leen)', () => {
-    const f: Filtros = { ...SIN_FILTROS, jornadas: [41], zona: 'Pompeya' }
-    expect(paraGuardar(f, ['jornadas'])).not.toHaveProperty('jornadas')
-    expect(leerGuardado(JSON.stringify(f), SIN_FILTROS, ['jornadas'])).toEqual({ ...SIN_FILTROS, zona: 'Pompeya' })
+  it('"Terminó" elegido a la tarde no deja vacía la pantalla de control a la mañana (al recargar)', () => {
+    const tarde: Filtros = { ...SIN_FILTROS, estados: ['termino'], conAlertas: true, atrasados: true, texto: 'AB123', jornadas: [52], zona: 'Pompeya' }
+    const guardado = guardarFiltros({ dia: '2026-10-05', f: tarde })
+    // El mismo día, al recargar, sigue todo como estaba.
+    expect(leerFiltros(guardado, '2026-10-05').f).toEqual(tarde)
+    // Al otro día queda la zona (es de quien mira), no lo del momento.
+    const manana = leerFiltros(guardado, '2026-10-06').f
+    expect(manana).toEqual({ ...SIN_FILTROS, zona: 'Pompeya' })
+    expect(filtrar(hoy, sanearFiltros(manana, hoy)).map((x) => x.id)).toEqual([52, 54])
+  })
+
+  it('con la pantalla abierta, al pasar la medianoche deja de aplicar lo del día anterior', () => {
+    const v = { dia: '2026-10-05', f: { ...SIN_FILTROS, estados: ['termino'], transportistas: ['Expreso Sur'] } as Filtros }
+    expect(filtrosDeHoy(v, '2026-10-05')).toBe(v.f)
+    expect(filtrosDeHoy(v, '2026-10-06')).toEqual({ ...SIN_FILTROS, transportistas: ['Expreso Sur'] })
+  })
+
+  it('lo guardado de antes (sin el día, o roto) no deja nada del momento aplicado', () => {
+    // Como lo guardaba la versión anterior: sin el día.
+    expect(leerFiltros(JSON.stringify({ ...SIN_FILTROS, estados: ['termino'], jornadas: [41], zona: 'Pompeya' }), '2026-10-06').f).toEqual({ ...SIN_FILTROS, zona: 'Pompeya' })
+    expect(leerFiltros('{roto', '2026-10-06').f).toEqual(SIN_FILTROS)
+    expect(leerFiltros(JSON.stringify({ dia: '2026-10-06', estados: ['no-existe', 'en_ruta'], jornadas: ['x', 3] }), '2026-10-06').f).toEqual({ ...SIN_FILTROS, estados: ['en_ruta'], jornadas: [3] })
   })
 })
 

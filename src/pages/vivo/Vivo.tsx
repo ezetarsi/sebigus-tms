@@ -34,7 +34,8 @@ export function Vivo() {
   const [elegida, setElegida] = useState<string | null>(null)
   const fecha = fechaVisible(elegida, hoy, control)
   const v = useEnVivo(fecha)
-  const [guardados, cambiarFiltros, limpiarFiltros] = useFiltros()
+  // Lo del momento (estado, alertas, atrasados, jornadas, búsqueda) vale sólo el día en que se eligió.
+  const [guardados, cambiarFiltros, limpiarFiltros] = useFiltros(hoy)
   // Lo recordado que hoy no existe (una jornada de otro día, un transportista sin camiones) no deja la pantalla vacía.
   const filtros = useMemo(() => sanearFiltros(guardados, v.jornadas), [guardados, v.jornadas])
   const [capas, cambiarCapas] = useCapas()
