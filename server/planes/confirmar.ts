@@ -111,8 +111,8 @@ export async function confirmarPlan(ctx: Contexto, fecha: string, version: numbe
 
   // Los códigos, antes de la transacción (se buscan contra toda la base). Se conservan si ya había.
   const codigos = new Map<number, string>()
-  for (const j of filas) codigos.set(j.id, j.codigo ?? (await nuevoCodigoJornada(db)))
-  for (const [id, codigo] of codigos) if ([...codigos].some(([otro, c]) => otro !== id && c === codigo)) codigos.set(id, await nuevoCodigoJornada(db))
+  for (const j of filas) codigos.set(j.id, j.codigo ?? (await nuevoCodigoJornada(db, ctx.esDemo)))
+  for (const [id, codigo] of codigos) if ([...codigos].some(([otro, c]) => otro !== id && c === codigo)) codigos.set(id, await nuevoCodigoJornada(db, ctx.esDemo))
 
   const nueva = await db.transaction(async (tx) => {
     const nv = await subirVersion(tx, plan.id, version)
@@ -162,7 +162,7 @@ export async function volverABorrador(ctx: Contexto, fecha: string, autor: Autor
   const { dto, plan, jornadas: filas } = await cargarDia(db, fecha, autor.usuario.id)
   if (plan.estado === 'borrador') return plan.version
   if (dto.arranco || plan.estado !== 'confirmado') throw new ErrorPlan(409, 'Ya arrancó alguna jornada: el plan no puede volver a borrador.')
-  if (escribiendoEnOdoo(plan.id)) throw new ErrorPlan(409, 'Todavía se está escribiendo este plan en Odoo: esperá unos segundos y volvé a intentar.')
+  if (escribiendoEnOdoo(plan.id, ctx.odoo)) throw new ErrorPlan(409, 'Todavía se está escribiendo este plan en Odoo: esperá unos segundos y volvé a intentar.')
   const asignacion = prepararAsignacion(dto, asignacionGuardada(dto)).asignacion
   // En borrador, las jornadas que no vinieron de una citación vuelven a costar sólo si se usan.
   const matriz = await matrizDelPlan(ctx, dto)

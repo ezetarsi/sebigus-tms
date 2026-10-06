@@ -27,6 +27,7 @@ async function vaciar(conjunto: Set<Promise<void>>, hasta: number): Promise<numb
 export class Trabajos {
   private readonly pedidos = new Set<Promise<void>>()
   private readonly enSegundoPlano = new Set<Promise<void>>()
+  private readonly alApagar = new Set<() => void>()
   private apagando = false
 
   constructor(private readonly log: Logger) {}
@@ -38,6 +39,22 @@ export class Trabajos {
 
   cerrar(): void {
     this.apagando = true
+    // Los vigilantes (intervalos) se paran: si no, quedan andando contra una base cerrada (la de la demo se cierra y se
+    // vuelve a abrir al reiniciarla).
+    for (const parar of this.alApagar) {
+      try {
+        parar()
+      } catch (err) {
+        this.log.error('Parando un trabajo periódico', err)
+      }
+    }
+    this.alApagar.clear()
+  }
+
+  /** Lo que hay que parar al apagarse (un setInterval, un vigilante). Si ya se está apagando, lo para enseguida. */
+  alCerrar(parar: () => void): void {
+    if (this.apagando) parar()
+    else this.alApagar.add(parar)
   }
 
   /** Anota un pedido HTTP mientras su handler corre (aunque el cliente ya se haya ido). */
@@ -89,4 +106,18 @@ export function enSegundoPlano(ctx: { trabajos?: Trabajos; log: Logger }, que: s
 /** El servidor se está apagando: un trabajo largo deja para la próxima lo que le falta. */
 export function seEstaCerrando(ctx: { trabajos?: Trabajos }): boolean {
   return ctx.trabajos?.cerrando ?? false
+}
+
+/**
+ * Una sola corrida a la vez por base: si ya hay una en curso con esa clave (la base del contexto), se devuelve ésa.
+ * La base real y la del modo demo (server/demo) no se esperan ni se mezclan entre sí.
+ */
+export function unaPorBase<T>(enCurso: WeakMap<object, Promise<T>>, clave: object, hacer: () => Promise<T>): Promise<T> {
+  const ya = enCurso.get(clave)
+  if (ya) return ya
+  const p = hacer().finally(() => {
+    if (enCurso.get(clave) === p) enCurso.delete(clave)
+  })
+  enCurso.set(clave, p)
+  return p
 }

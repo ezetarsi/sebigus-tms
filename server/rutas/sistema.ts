@@ -8,11 +8,11 @@ import { requiereRol, requiereUsuario } from '../auth'
 import type { AppEnv, Contexto } from '../contexto'
 import { depositos, sincronizaciones } from '../db/schema'
 import { guardarParametros, leerParametros } from '../parametros'
-import { sincronizarOdoo } from '../odoo/sincronizar'
+import { sincronizarOdoo, type ResumenSync } from '../odoo/sincronizar'
 import { ubicarPendientes } from '../geo/ubicar'
 import { marcarZona } from '../zona'
 import { importarHistoria } from '../costos'
-import { enSegundoPlano } from '../trabajos'
+import { enSegundoPlano, unaPorBase } from '../trabajos'
 import { APP_VERSION } from '../version'
 
 const franja = z.object({ desde: z.number().min(0).max(1440), hasta: z.number().min(0).max(1440), factor: z.number().min(0.5).max(4) })
@@ -43,11 +43,12 @@ const esquemaParametros = z
   })
   .partial()
 
-let sincronizando: Promise<unknown> | null = null
+/** Una lectura a la vez por base (la real y la de la demo, cada una la suya). */
+const sincronizando = new WeakMap<object, Promise<ResumenSync>>()
 
-export function sincronizarYUbicar(ctx: Contexto, origen: string) {
-  sincronizando ??= sincronizarOdoo(ctx.database.db, ctx.odoo, ctx.log, origen)
-    .then((r) => {
+export function sincronizarYUbicar(ctx: Contexto, origen: string): Promise<ResumenSync> {
+  return unaPorBase(sincronizando, ctx.database, () =>
+    sincronizarOdoo(ctx.database.db, ctx.odoo, ctx.log, origen).then((r) => {
       ctx.bus.publicar({ canal: 'pedidos', tipo: 'sincronizado', datos: r })
       // Anotados (enSegundoPlano): al apagarse, el servidor los espera antes de cerrar la base.
       enSegundoPlano(
@@ -58,11 +59,8 @@ export function sincronizarYUbicar(ctx: Contexto, origen: string) {
       )
       enSegundoPlano(ctx, 'Costos: importando la historia de Odoo', importarHistoria(ctx))
       return r
-    })
-    .finally(() => {
-      sincronizando = null
-    })
-  return sincronizando
+    }),
+  )
 }
 
 export function registrarSistema(app: Hono<AppEnv>, ctx: Contexto): void {

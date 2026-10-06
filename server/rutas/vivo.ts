@@ -58,7 +58,8 @@ export function registrarVivo(app: Hono<AppEnv>, ctx: Contexto): void {
         if (!ya && Date.now() - revisadaEn < AJUSTES_VIVO.revalidarMs) return true
         revisadaEn = Date.now()
         try {
-          return !!(await usuarioDeCookie(ctx.database.db, token))
+          // En la base de la demo no hay sesiones: la revisa la app real (que además mira que siga en modo demo).
+          return ctx.identidad ? await ctx.identidad.sigueVigente(token) : !!(await usuarioDeCookie(ctx.database.db, token))
         } catch {
           return false
         }

@@ -28,7 +28,7 @@ import { bodyLimit } from 'hono/body-limit'
 import { z } from 'zod'
 import { requiereChofer } from '../auth'
 import { jornadas } from '../db/schema'
-import type { AppEnv, Contexto } from '../contexto'
+import { ahoraDe, type AppEnv, type Contexto } from '../contexto'
 import { enSegundoPlano, seEstaCerrando } from '../trabajos'
 import { ErrorChofer, MAX_FOTO_BYTES } from './fotos'
 import { escribirPendientesEnOdoo } from './odoo'
@@ -166,13 +166,16 @@ export function registrarChofer(app: Hono<AppEnv>, ctx: Contexto): void {
       if (err instanceof ErrorChofer) return c.json({ error: err.message, estado: await estado() }, err.status)
       throw err
     }
-    return c.json({ ok: true, servidor: Date.now(), estado: await estado() })
+    return c.json({ ok: true, servidor: ahoraDe(ctx).getTime(), estado: await estado() })
   })
 
   // Logística: los teléfonos de cada jornada y el código (telefonos.ts).
   registrarTelefonos(app, ctx)
 
-  if (!process.env.VITEST) iniciarVigilanteChofer(ctx)
+  if (!process.env.VITEST) {
+    const parar = iniciarVigilanteChofer(ctx)
+    ctx.trabajos?.alCerrar(parar)
+  }
 }
 
 /**

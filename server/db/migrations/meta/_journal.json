@@ -57,6 +57,13 @@
       "when": 1791262712455,
       "tag": "0007_seguimiento-vivo",
       "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "7",
+      "when": 1791288030364,
+      "tag": "0008_demo",
+      "breakpoints": true
     }
   ]
 }

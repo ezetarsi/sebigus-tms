@@ -18,10 +18,11 @@ import { fueraDeZona, type ZonaReparto } from '../../shared/alcance'
 import { normalizarRequisitos } from '../../shared/requisitos'
 import { leerZona } from '../zona'
 import { VERSION_GEO } from './geocodificador'
-import { seEstaCerrando } from '../trabajos'
+import { seEstaCerrando, unaPorBase } from '../trabajos'
 import type { ResultadoGeo } from './tipos'
 
-let corriendo: Promise<number> | null = null
+/** Una pasada a la vez por base (la real y la de la demo, cada una la suya). */
+const corriendo = new WeakMap<object, Promise<number>>()
 
 type Destino = typeof destinos.$inferSelect
 
@@ -57,33 +58,28 @@ function cambiaAlgo(d: Destino, cambios: Partial<typeof destinos.$inferInsert>):
 }
 
 export function ubicarPendientes(ctx: Contexto): Promise<number> {
-  corriendo ??= (async () => {
+  return unaPorBase(corriendo, ctx.database, async () => {
     let n = 0
-    try {
-      const lista = await destinosSinUbicar(ctx.database.db)
-      if (lista.length) ctx.log.info(`Ubicando ${lista.length} destinos en el mapa…`)
-      for (const d of lista) {
-        // Al apagarse el servidor: los que faltan se ubican en el próximo arranque.
-        if (seEstaCerrando(ctx)) break
-        // El punto marcado a mano manda: nada automático lo pisa.
-        if (d.geoFuente === 'manual') continue
-        const r = await ctx.geocodificador.geocodificar({ texto: d.direccion, localidad: d.localidad, cp: d.cp, provincia: d.provincia })
-        const cambios = cambiosDeGeo(d, r, await leerZona(ctx.database.db))
-        // Un "no encontrado" que ya estaba no se vuelve a escribir: cambiaría `actualizado` cada vez
-        // que se sincroniza y la ficha abierta de ese destino se rearmaría.
-        if (!cambiaAlgo(d, cambios)) continue
-        const escritos = await ctx.database.db.update(destinos).set(cambios).where(mismoPunto(d)).returning({ id: destinos.id })
-        if (!r || !escritos.length) continue
-        n++
-        ctx.bus.publicar({ canal: 'pedidos', tipo: 'destino-ubicado', datos: { id: d.id, lat: r.lat, lng: r.lng, revisar: r.dudosa } })
-      }
-      if (lista.length) ctx.log.info(`Ubicados ${n} de ${lista.length} destinos.`)
-    } finally {
-      corriendo = null
+    const lista = await destinosSinUbicar(ctx.database.db)
+    if (lista.length) ctx.log.info(`Ubicando ${lista.length} destinos en el mapa…`)
+    for (const d of lista) {
+      // Al apagarse el servidor: los que faltan se ubican en el próximo arranque.
+      if (seEstaCerrando(ctx)) break
+      // El punto marcado a mano manda: nada automático lo pisa.
+      if (d.geoFuente === 'manual') continue
+      const r = await ctx.geocodificador.geocodificar({ texto: d.direccion, localidad: d.localidad, cp: d.cp, provincia: d.provincia })
+      const cambios = cambiosDeGeo(d, r, await leerZona(ctx.database.db))
+      // Un "no encontrado" que ya estaba no se vuelve a escribir: cambiaría `actualizado` cada vez
+      // que se sincroniza y la ficha abierta de ese destino se rearmaría.
+      if (!cambiaAlgo(d, cambios)) continue
+      const escritos = await ctx.database.db.update(destinos).set(cambios).where(mismoPunto(d)).returning({ id: destinos.id })
+      if (!r || !escritos.length) continue
+      n++
+      ctx.bus.publicar({ canal: 'pedidos', tipo: 'destino-ubicado', datos: { id: d.id, lat: r.lat, lng: r.lng, revisar: r.dudosa } })
     }
+    if (lista.length) ctx.log.info(`Ubicados ${n} de ${lista.length} destinos.`)
     return n
-  })()
-  return corriendo
+  })
 }
 
 /**
@@ -113,7 +109,7 @@ export async function reubicarDestino(ctx: Contexto, id: number, opciones: { aun
 /** En config: con qué versión de las reglas (VERSION_GEO) están calculados los puntos guardados. */
 export const CLAVE_REGLAS_GEO = 'geo.reglas'
 
-let repasando: Promise<number> | null = null
+const repasando = new WeakMap<object, Promise<number>>()
 
 /** Lo que queda en el destino si con las reglas nuevas no se encuentra: el punto de antes, para revisar. */
 export const MOTIVO_SIN_ENCONTRAR_REGLAS = 'Con las reglas nuevas del geocodificador no se encuentra la dirección: revisá el punto (es el de antes).'
@@ -154,41 +150,36 @@ export async function normalizarRequisitosGuardados(ctx: Contexto): Promise<numb
  * el caché, así que no se vuelve a preguntar). Devuelve cuántos destinos cambió.
  */
 export function repasarConReglasNuevas(ctx: Contexto): Promise<number> {
-  repasando ??= (async () => {
-    try {
-      const db = ctx.database.db
-      await normalizarRequisitosGuardados(ctx)
-      const [fila] = await db.select().from(config).where(eq(config.clave, CLAVE_REGLAS_GEO))
-      if ((fila?.valor as { version?: number } | undefined)?.version === VERSION_GEO) return 0
-      const lista = await db
-        .select()
-        .from(destinos)
-        .where(and(isNotNull(destinos.lat), isNotNull(destinos.lng), inArray(destinos.geoFuente, ['georef', 'nominatim'])))
-        .orderBy(asc(destinos.id))
-      if (lista.length) ctx.log.info(`Reglas nuevas del geocodificador: reviso ${lista.length} destinos ya ubicados…`)
-      const zona = await leerZona(db)
-      let n = 0
-      for (const d of lista) {
-        const r = await ctx.geocodificador.geocodificar({ texto: d.direccion, localidad: d.localidad, cp: d.cp, provincia: d.provincia }, { estricto: true })
-        const cambios: Partial<typeof destinos.$inferInsert> = r ? cambiosDeGeo(d, r, zona) : { geoRevisar: true, geoMotivo: MOTIVO_SIN_ENCONTRAR_REGLAS, actualizado: new Date() }
-        if (!cambiaAlgo(d, cambios)) continue
-        const [nuevo] = await db.update(destinos).set(cambios).where(mismoPunto(d)).returning()
-        if (!nuevo) continue
-        n++
-        ctx.bus.publicar({ canal: 'pedidos', tipo: 'destino-editado', datos: nuevo })
-      }
-      const valor = { version: VERSION_GEO, revisados: lista.length, cambiados: n }
-      await db
-        .insert(config)
-        .values({ clave: CLAVE_REGLAS_GEO, valor })
-        .onConflictDoUpdate({ target: config.clave, set: { valor, actualizado: new Date() } })
-      if (lista.length) ctx.log.info(`Reglas nuevas del geocodificador: cambiaron ${n} de ${lista.length} destinos (los dudosos quedan en "A revisar").`)
-      return n
-    } finally {
-      repasando = null
+  return unaPorBase(repasando, ctx.database, async () => {
+    const db = ctx.database.db
+    await normalizarRequisitosGuardados(ctx)
+    const [fila] = await db.select().from(config).where(eq(config.clave, CLAVE_REGLAS_GEO))
+    if ((fila?.valor as { version?: number } | undefined)?.version === VERSION_GEO) return 0
+    const lista = await db
+      .select()
+      .from(destinos)
+      .where(and(isNotNull(destinos.lat), isNotNull(destinos.lng), inArray(destinos.geoFuente, ['georef', 'nominatim'])))
+      .orderBy(asc(destinos.id))
+    if (lista.length) ctx.log.info(`Reglas nuevas del geocodificador: reviso ${lista.length} destinos ya ubicados…`)
+    const zona = await leerZona(db)
+    let n = 0
+    for (const d of lista) {
+      const r = await ctx.geocodificador.geocodificar({ texto: d.direccion, localidad: d.localidad, cp: d.cp, provincia: d.provincia }, { estricto: true })
+      const cambios: Partial<typeof destinos.$inferInsert> = r ? cambiosDeGeo(d, r, zona) : { geoRevisar: true, geoMotivo: MOTIVO_SIN_ENCONTRAR_REGLAS, actualizado: new Date() }
+      if (!cambiaAlgo(d, cambios)) continue
+      const [nuevo] = await db.update(destinos).set(cambios).where(mismoPunto(d)).returning()
+      if (!nuevo) continue
+      n++
+      ctx.bus.publicar({ canal: 'pedidos', tipo: 'destino-editado', datos: nuevo })
     }
-  })()
-  return repasando
+    const valor = { version: VERSION_GEO, revisados: lista.length, cambiados: n }
+    await db
+      .insert(config)
+      .values({ clave: CLAVE_REGLAS_GEO, valor })
+      .onConflictDoUpdate({ target: config.clave, set: { valor, actualizado: new Date() } })
+    if (lista.length) ctx.log.info(`Reglas nuevas del geocodificador: cambiaron ${n} de ${lista.length} destinos (los dudosos quedan en "A revisar").`)
+    return n
+  })
 }
 
 /**

@@ -59,6 +59,11 @@ export const sesiones = pgTable(
     expira: ts('expira').notNull(),
     ip: text('ip'),
     agente: text('agente'),
+    /**
+     * Desde cuándo esta sesión está en el modo demo (null = lo real). Con el modo demo prendido la API de esta sesión
+     * usa la base aparte de la demo (server/demo): sólo esta persona ve los datos de mentira.
+     */
+    demo: ts('demo'),
   },
   (t) => [index('sesiones_usuario_idx').on(t.usuarioId)],
 )

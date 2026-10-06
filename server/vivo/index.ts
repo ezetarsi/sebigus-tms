@@ -19,7 +19,7 @@
 import { and, eq, gte } from 'drizzle-orm'
 import type { Hono } from 'hono'
 import { requiereRol, requiereUsuario } from '../auth'
-import type { AppEnv, Contexto } from '../contexto'
+import { ahoraDe, type AppEnv, type Contexto } from '../contexto'
 import { hitos } from '../db/schema'
 import { leerFoto } from '../chofer/fotos'
 import { leerParametros } from '../parametros'
@@ -36,13 +36,14 @@ export function registrarMonitor(app: Hono<AppEnv>, ctx: Contexto): void {
   const seg = seguimiento(ctx)
 
   app.get('/api/vivo/estado', requiereUsuario, async (c) => {
-    const fecha = c.req.query('fecha') ?? fechaBA()
+    const ahora = ahoraDe(ctx)
+    const fecha = c.req.query('fecha') ?? fechaBA(ahora)
     if (!FECHA.test(fecha)) return c.json({ error: 'Fecha inválida' }, 400)
-    return c.json(await estadoVivo(db, fecha, new Date(), seg, { rutas: c.req.query('rutas') === '1' }))
+    return c.json(await estadoVivo(db, fecha, ahora, seg, { rutas: c.req.query('rutas') === '1' }))
   })
 
   app.get('/api/vivo/rutas', requiereUsuario, async (c) => {
-    const fecha = c.req.query('fecha') ?? fechaBA()
+    const fecha = c.req.query('fecha') ?? fechaBA(ahoraDe(ctx))
     if (!FECHA.test(fecha)) return c.json({ error: 'Fecha inválida' }, 400)
     const rutas: { jornadaId: number; geometria: [number, number][] }[] = []
     for (const id of await jornadasDelDia(db, fecha)) {
@@ -84,7 +85,10 @@ export function registrarMonitor(app: Hono<AppEnv>, ctx: Contexto): void {
     return c.json({ dias, tramos: tramos.length, franjas: factoresSugeridos(p.trafico, tramos) })
   })
 
-  if (!process.env.VITEST) iniciarVigilante(ctx)
+  if (!process.env.VITEST) {
+    const parar = iniciarVigilante(ctx)
+    ctx.trabajos?.alCerrar(parar)
+  }
 }
 
 /**
@@ -98,9 +102,11 @@ export function iniciarVigilante(ctx: Contexto, cadaMs = 30_000): () => void {
     if (corriendo) return
     corriendo = true
     try {
-      const antes = await estadoVivo(ctx.database.db, fechaBA(), new Date(), seg)
+      const ahora = ahoraDe(ctx)
+      const antes = await estadoVivo(ctx.database.db, fechaBA(ahora), ahora, seg)
       for (const j of antes.jornadas) if (j.estado === 'en_curso') await seg.analizar(j.id)
-      const estado = await estadoVivo(ctx.database.db, fechaBA(), new Date(), seg)
+      const despues = ahoraDe(ctx)
+      const estado = await estadoVivo(ctx.database.db, fechaBA(despues), despues, seg)
       for (const j of estado.jornadas) seg.publicarAlertas(j.id, j.alertas)
       seg.limpiar()
     } catch (err) {

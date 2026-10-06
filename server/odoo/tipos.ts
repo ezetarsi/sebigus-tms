@@ -240,7 +240,8 @@ export type OpcionesLectura = {
 }
 
 export interface OdooTms {
-  readonly modo: 'apagado' | 'snapshot' | 'jsonrpc'
+  /** 'demo': el Odoo de mentira del modo demo (server/demo/odooDemo.ts), que nunca sale de la memoria. */
+  readonly modo: 'apagado' | 'snapshot' | 'jsonrpc' | 'demo'
   /** Puede escribir (la escritura está prendida y el modo lo permite). */
   readonly escribe: boolean
   /** Remitos pendientes de entrega y todo lo que hace falta para rutearlos. */
