@@ -187,19 +187,33 @@ export async function quitarJornada(ctx: Contexto, fecha: string, id: number, au
 export type ResultadoCitaciones = {
   creadas: number
   omitidas: { citacion: string; motivo: string }[]
-  /** Si no hubo citaciones ese día: la última fecha que tiene (para ofrecer copiarlas). */
+  /** Si no hubo citaciones de reparto ese día: la última fecha que tiene (para ofrecer copiarlas). */
   ultimaFecha: string | null
+  /** Citaciones de reparto (Pedidos Generales, no canceladas) de esa fecha. */
   encontradas: number
 }
 
+/** Área de reparto de pedidos generales: la única que rutea el TMS (Grandes Cadenas y Millán son viajes dedicados). */
+const AREA_REPARTO = 'pg'
+
+/** Por qué una citación de Odoo no entra al plan como jornada (null = entra). */
+export function motivoCitacionAjena(c: Pick<CitacionOdoo, 'state' | 'area'>, copia: boolean): string | null {
+  if (c.state === 'canceled') return 'Está cancelada en Odoo'
+  if ((c.area ?? AREA_REPARTO) !== AREA_REPARTO) return `Es del área ${c.area === 'gc' ? 'Grandes Cadenas' : c.area === 'millan' ? 'Millán' : c.area}: no es reparto de pedidos generales`
+  // Copiar los camiones de otro día sí puede partir de citaciones ya despachadas (es lo normal).
+  if (!copia && c.state === 'completed') return 'Ya está despachada en Odoo: es historia del día (está en Costos)'
+  return null
+}
+
 /**
- * Las citaciones de Odoo de una fecha como jornadas. Con `desdeFecha` copia los camiones citados ese
- * otro día (sin vincular la citación: es otra fecha).
+ * Las citaciones de Odoo de una fecha como jornadas: sólo las de reparto (área PG) que siguen vivas (borrador o
+ * pendiente); las canceladas, las despachadas y las de Grandes Cadenas / Millán se informan como omitidas. Con
+ * `desdeFecha` copia los camiones citados ese otro día (sin vincular la citación: es otra fecha).
  */
 export async function traerCitaciones(ctx: Contexto, fecha: string, autor: Autor, desdeFecha?: string): Promise<ResultadoCitaciones> {
   const db = ctx.database.db
   const dia = await cargarDia(db, fecha, autor.usuario.id)
-  const { plan, jornadas: js, parametros } = dia
+  const { plan, parametros } = dia
   exigirBorrador(plan)
   let lectura
   try {
@@ -207,15 +221,18 @@ export async function traerCitaciones(ctx: Contexto, fecha: string, autor: Autor
   } catch (err) {
     throw new ErrorPlan(502, `No pude leer Odoo: ${(err as Error).message}`)
   }
+  const copia = desdeFecha != null
   const buscada = desdeFecha ?? fecha
   const delDia = lectura.citaciones.filter((c) => c.date?.slice(0, 10) === buscada).sort((a, b) => a.id - b.id)
+  const deReparto = (c: CitacionOdoo) => c.state !== 'canceled' && (c.area ?? AREA_REPARTO) === AREA_REPARTO
   const ultimaFecha =
     lectura.citaciones
+      .filter(deReparto)
       .map((c) => c.date?.slice(0, 10))
       .filter((d): d is string => !!d && d < fecha)
       .sort()
       .pop() ?? null
-  const resultado: ResultadoCitaciones = { creadas: 0, omitidas: [], ultimaFecha, encontradas: delDia.length }
+  const resultado: ResultadoCitaciones = { creadas: 0, omitidas: [], ultimaFecha, encontradas: delDia.filter(deReparto).length }
   if (!delDia.length) return resultado
 
   const odooIds = delDia.map((c) => c.transport_id).filter((x): x is number => x != null)
@@ -226,46 +243,72 @@ export async function traerCitaciones(ctx: Contexto, fecha: string, autor: Autor
         .leftJoin(transportistas, eq(transportistas.id, vehiculos.transportistaId))
         .where(inArray(vehiculos.odooId, odooIds))
     : []
-  const usados = js.map((j) => j.color)
-  const enPlan = new Set(js.map((j) => j.vehiculoId))
-  const yaCitadas = new Set(js.map((j) => j.odooCitacionId).filter((x) => x != null))
-  const nuevas: (typeof jornadas.$inferInsert)[] = []
-  for (const c of delDia as CitacionOdoo[]) {
-    const fila = vs.find((x) => x.v.odooId === c.transport_id)
-    if (!fila) {
-      resultado.omitidas.push({ citacion: c.name, motivo: 'El vehículo no está en el TMS (leé Odoo de nuevo)' })
-      continue
-    }
-    const v = fila.v
-    if (v.esRetiro || !v.activo) {
-      resultado.omitidas.push({ citacion: c.name, motivo: `${v.nombre} es un retiro o está inactivo` })
-      continue
-    }
-    if (enPlan.has(v.id) || (!desdeFecha && yaCitadas.has(c.id))) {
-      resultado.omitidas.push({ citacion: c.name, motivo: `${v.nombre} ya está en el plan` })
-      continue
-    }
-    const color = colorLibre(usados, v.color)
-    usados.push(color)
-    enPlan.add(v.id)
-    const inicio = deHoraOdoo(c.hour_citation)
-    nuevas.push({
-      ...valoresJornada(parametros, v, color, c.amount_service && c.amount_service > 0 ? { costoServicio: c.amount_service } : {}),
-      planId: plan.id,
-      odooCitacionId: desdeFecha ? null : c.id,
-      ...(inicio != null && inicio > 0 ? { inicioMin: inicio } : {}),
-      notas: desdeFecha ? `Como la citación ${c.name} del ${desdeFecha}` : (c.observations ?? null),
-    })
-  }
-  if (!nuevas.length) return resultado
+
+  // Lo que ya hay en el plan se mira adentro de la transacción, con el plan tomado: la lectura de Odoo tarda y en
+  // el medio otro analista (o un segundo clic) pudo sumar camiones o confirmar.
   const version = await db.transaction(async (tx) => {
+    await tomarBorrador(tx, plan.id, dia.historico)
+    const delPlan = await jornadasDelPlan(tx, plan.id)
+    const tms = delPlan.filter((j) => j.origen === 'tms')
+    const usados = tms.filter((j) => j.estado !== 'cancelada').map((j) => j.color)
+    const enPlan = new Set(tms.map((j) => j.vehiculoId))
+    // Cualquier jornada con esa citación: del TMS (viva o sacada del plan) o la historia que importó Costos.
+    const conCitacion = new Map(delPlan.filter((j) => j.odooCitacionId != null).map((j) => [j.odooCitacionId!, j]))
+    const sacado = (vehiculoId: number) => tms.some((j) => j.vehiculoId === vehiculoId && j.estado === 'cancelada')
+    const nuevas: (typeof jornadas.$inferInsert)[] = []
+    for (const c of delDia) {
+      const ajena = motivoCitacionAjena(c, copia)
+      if (ajena) {
+        resultado.omitidas.push({ citacion: c.name, motivo: ajena })
+        continue
+      }
+      const ya = copia ? undefined : conCitacion.get(c.id)
+      if (ya) {
+        resultado.omitidas.push({
+          citacion: c.name,
+          motivo:
+            ya.origen === 'odoo'
+              ? 'Ya está en la historia del día (Costos)'
+              : ya.estado === 'cancelada'
+                ? 'Sacaste ese camión del plan: su citación se cancela en Odoo al confirmar (sumalo de nuevo si va)'
+                : 'Ya está en el plan',
+        })
+        continue
+      }
+      const fila = vs.find((x) => x.v.odooId === c.transport_id)
+      if (!fila) {
+        resultado.omitidas.push({ citacion: c.name, motivo: 'El vehículo no está en el TMS (leé Odoo de nuevo)' })
+        continue
+      }
+      const v = fila.v
+      if (v.esRetiro || !v.activo) {
+        resultado.omitidas.push({ citacion: c.name, motivo: `${v.nombre} es un retiro o está inactivo` })
+        continue
+      }
+      if (enPlan.has(v.id)) {
+        resultado.omitidas.push({ citacion: c.name, motivo: sacado(v.id) ? `Sacaste ${v.nombre} del plan: sumalo de nuevo si va` : `${v.nombre} ya está en el plan` })
+        continue
+      }
+      const color = colorLibre(usados, v.color)
+      usados.push(color)
+      enPlan.add(v.id)
+      const inicio = deHoraOdoo(c.hour_citation)
+      nuevas.push({
+        ...valoresJornada(parametros, v, color, c.amount_service && c.amount_service > 0 ? { costoServicio: c.amount_service } : {}),
+        planId: plan.id,
+        odooCitacionId: copia ? null : c.id,
+        ...(inicio != null && inicio > 0 ? { inicioMin: inicio } : {}),
+        notas: copia ? `Como la citación ${c.name} del ${desdeFecha}` : (c.observations ?? null),
+      })
+    }
+    if (!nuevas.length) return null
     const nueva = await subirVersion(tx, plan.id)
     await adoptarHistorico(tx, dia)
     await tx.insert(jornadas).values(nuevas)
     await anotar(tx, autor, 'jornada.citaciones', plan.id, { fecha: buscada, creadas: nuevas.length })
+    resultado.creadas = nuevas.length
     return nueva
   })
-  resultado.creadas = nuevas.length
-  publicarPlan(ctx, plan, version, autor)
+  if (version != null) publicarPlan(ctx, plan, version, autor)
   return resultado
 }

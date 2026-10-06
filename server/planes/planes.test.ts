@@ -18,6 +18,7 @@ import { PARAMETROS_POR_DEFECTO } from '../parametros'
 import { silentLogger } from '../log'
 import type { CitacionOdoo, LecturaOdoo, OdooTms } from '../odoo/tipos'
 import { prioridadDestino } from './dia'
+import type { ResultadoCitaciones } from './jornadas'
 
 const FECHA = '2026-10-06'
 
@@ -25,7 +26,10 @@ class OdooFalso implements OdooTms {
   readonly modo = 'snapshot' as const
   readonly escribe = false
   citaciones: CitacionOdoo[] = []
+  /** Lo que pasa mientras se lee Odoo (la lectura de verdad tarda segundos). */
+  mientrasLee: (() => Promise<void>) | null = null
   async leer(): Promise<LecturaOdoo> {
+    await this.mientrasLee?.()
     return { momento: '', remitos: [], contactos: [], transportistas: [], vehiculos: [], servicios: [], citaciones: this.citaciones }
   }
   async escribirJornada(): Promise<never> {
@@ -538,13 +542,77 @@ describe('dibujo por calle a pedido', () => {
   })
 })
 
-describe('días de espera', () => {
-  it('se cuentan en días de Buenos Aires, como la insignia de Pendientes', () => {
-    // 22:30 del 3/10 en Buenos Aires (01:30 del 4/10 en UTC): para el plan del 5/10 son dos días.
-    expect(prioridadDestino(1, '2026-10-04T01:30:00.000Z', '2026-10-05')).toBe(2)
-    // 22:30 del 29/9: cinco días al 4/10, urgente.
-    expect(prioridadDestino(1, '2026-09-30T01:30:00.000Z', '2026-10-04')).toBe(3)
-    expect(prioridadDestino(1, '2026-10-04T12:00:00.000Z', '2026-10-05')).toBe(1)
+const citacion = (id: number, fecha: string, transporte: number, area: string, state: string): CitacionOdoo => ({
+  id,
+  name: `CT/${id}`,
+  date: fecha,
+  empresa_id: 209,
+  transport_id: transporte,
+  service_id: area === 'pg' ? 10 : 13,
+  area,
+  hour_citation: 7,
+  hour_arrival: null,
+  extra_hours: null,
+  tolls_quantity: null,
+  amount_service: 600_000,
+  amount_extra_hours: null,
+  tolls_amount: null,
+  amount_total: null,
+  state,
+  observations: null,
+})
+
+describe('traer citaciones: sólo las de reparto que siguen vivas', () => {
+  const F = '2026-10-21'
+
+  it('deja afuera las canceladas, las de Grandes Cadenas o Millán y las despachadas (ya están en Costos)', async () => {
+    const db = database.db
+    // La historia de Odoo de ese día (la importa Costos): CT/913 ya despachada.
+    const [p] = await db.insert(planes).values({ fecha: F, estado: 'cerrado' }).returning()
+    await db.insert(jornadas).values({ planId: p.id, vehiculoId: ids.v1, color: '#888888', origen: 'odoo', estado: 'terminada', odooCitacionId: 913, redondeo: { tipo: 'exacto' } })
+    odoo.citaciones = [citacion(910, F, 592, 'pg', 'canceled'), citacion(911, F, 594, 'gc', 'pending'), citacion(912, F, 594, 'pg', 'draft'), citacion(913, F, 592, 'pg', 'completed')]
+    const r = await api<{ resultado: ResultadoCitaciones }>('POST', `/api/planes/${F}/citaciones`, {})
+    expect(r.status).toBe(200)
+    expect(r.json.resultado.creadas).toBe(1)
+    expect(Object.fromEntries(r.json.resultado.omitidas.map((o) => [o.citacion, o.motivo]))).toEqual({
+      'CT/910': expect.stringMatching(/cancelada/),
+      'CT/911': expect.stringMatching(/Grandes Cadenas/),
+      'CT/913': expect.stringMatching(/despachada/),
+    })
+    const d = (await api<PlanDia>('GET', `/api/planes/${F}`)).json
+    expect(d.jornadas.map((j) => j.odooCitacionId)).toEqual([912])
+    expect(d.referencia.map((j) => j.odooCitacionId)).toEqual([913])
+  })
+
+  it('copiar los camiones de un día toma las despachadas, pero no las canceladas ni las de otra área', async () => {
+    const copia = await api<{ resultado: ResultadoCitaciones }>('POST', '/api/planes/2026-10-22/citaciones', { desdeFecha: F })
+    expect(copia.json.resultado.creadas).toBe(2)
+    expect(copia.json.resultado.omitidas.map((o) => o.citacion).sort()).toEqual(['CT/910', 'CT/911'])
+  })
+
+  it('un día sin citaciones de reparto ofrece copiar el último que tuvo', async () => {
+    odoo.citaciones.push(citacion(920, '2026-10-26', 592, 'pg', 'canceled'), citacion(921, '2026-10-26', 594, 'gc', 'draft'), citacion(922, '2026-10-25', 594, 'millan', 'completed'))
+    const r = await api<{ resultado: ResultadoCitaciones }>('POST', '/api/planes/2026-10-26/citaciones', {})
+    expect(r.json.resultado).toMatchObject({ creadas: 0, encontradas: 0, ultimaFecha: F })
+  })
+
+  it('sacar un camión que vino de una citación lo cancela: no vuelve solo al traer de nuevo y se puede volver a sumar', async () => {
+    const d = (await api<PlanDia>('GET', `/api/planes/${F}`)).json
+    const j = d.jornadas[0]
+    const r = await api<PlanDia>('DELETE', `/api/planes/${F}/jornadas/${j.id}`)
+    expect(r.status).toBe(200)
+    expect(r.json.jornadas).toEqual([])
+    const [fila] = await database.db.select().from(jornadas).where(eq(jornadas.id, j.id))
+    expect(fila).toMatchObject({ estado: 'cancelada', odooCitacionId: 912 })
+    // Las canceladas no cuentan en el plan ni en la validación, ni tienen hoja.
+    expect((await api(`GET`, `/api/planes/${F}/jornadas/${j.id}/hoja`)).status).toBe(404)
+    expect((await api<Validacion>('GET', `/api/planes/${F}/validar`)).json.errores).toEqual(['No hay camiones en el plan.'])
+    const otra = await api<{ resultado: ResultadoCitaciones }>('POST', `/api/planes/${F}/citaciones`, {})
+    expect(otra.json.resultado.creadas).toBe(0)
+    expect(otra.json.resultado.omitidas.find((o) => o.citacion === 'CT/912')!.motivo).toMatch(/Sacaste/)
+    const vuelve = await api<PlanDia>('POST', `/api/planes/${F}/jornadas`, { vehiculoId: ids.v2 })
+    expect(vuelve.status).toBe(200)
+    expect(vuelve.json.jornadas.map((x) => [x.id, x.odooCitacionId])).toEqual([[j.id, 912]])
   })
 })
 
@@ -554,5 +622,30 @@ describe('dos escrituras a la vez en el mismo plan', () => {
     const rs = await Promise.all([api('POST', `/api/planes/${F}/jornadas`, { vehiculoId: ids.v1 }), api('POST', `/api/planes/${F}/jornadas`, { vehiculoId: ids.v1 })])
     expect(rs.map((r) => r.status).sort()).toEqual([200, 409])
     expect((await api<PlanDia>('GET', `/api/planes/${F}`)).json.jornadas).toHaveLength(1)
+  })
+
+  it('traer citaciones mientras otro confirma el plan: 409 y no le suma nada al plan confirmado', async () => {
+    const F = '2026-10-27'
+    const p = (await api<PlanDia>('GET', `/api/planes/${F}`)).json.plan
+    odoo.citaciones = [citacion(930, F, 592, 'pg', 'draft')]
+    odoo.mientrasLee = async () => {
+      await database.db.update(planes).set({ estado: 'confirmado' }).where(eq(planes.id, p.id))
+    }
+    try {
+      expect((await api('POST', `/api/planes/${F}/citaciones`, {})).status).toBe(409)
+    } finally {
+      odoo.mientrasLee = null
+    }
+    expect(await database.db.select().from(jornadas).where(eq(jornadas.planId, p.id))).toEqual([])
+  })
+})
+
+describe('días de espera', () => {
+  it('se cuentan en días de Buenos Aires, como la insignia de Pendientes', () => {
+    // 22:30 del 3/10 en Buenos Aires (01:30 del 4/10 en UTC): para el plan del 5/10 son dos días.
+    expect(prioridadDestino(1, '2026-10-04T01:30:00.000Z', '2026-10-05')).toBe(2)
+    // 22:30 del 29/9: cinco días al 4/10, urgente.
+    expect(prioridadDestino(1, '2026-09-30T01:30:00.000Z', '2026-10-04')).toBe(3)
+    expect(prioridadDestino(1, '2026-10-04T12:00:00.000Z', '2026-10-05')).toBe(1)
   })
 })
