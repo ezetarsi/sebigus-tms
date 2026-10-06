@@ -118,12 +118,17 @@ async function escribirPlan(ctx: Contexto, planId: number): Promise<ResultadoOdo
 
       const porVuelta = new Map<number, RemitoParaOdoo[]>()
       const pedidosPorVuelta = new Map<number, number[]>()
+      const conservar: number[] = []
       for (const { parada, destino } of susParadas) {
         const lista = porVuelta.get(parada.vuelta) ?? []
         const ids = pedidosPorVuelta.get(parada.vuelta) ?? []
         for (const p of susPedidos.filter((x) => x.paradaId === parada.id)) {
-          // Lo que Odoo anuló o que ya se entregó no va en la hoja de ruta.
-          if (p.estado === 'anulado' || p.estado === 'entregado') continue
+          // Lo que Odoo anuló o que ya se entregó no entra en la hoja de ruta. Si sigue en una parada es porque ya viajó
+          // (la sincronización suelta lo de un camión que todavía no salió): su renglón, si lo tiene, queda como está.
+          if (p.estado === 'anulado' || p.estado === 'entregado') {
+            if (p.odooId) conservar.push(p.odooId)
+            continue
+          }
           if (!p.odooId) {
             r.avisos.push(`El remito ${p.nombre} no viene de Odoo: no va en la hoja de ruta.`)
             continue
@@ -143,6 +148,7 @@ async function escribirPlan(ctx: Contexto, planId: number): Promise<ResultadoOdo
         area: 'pg',
         horaCitacion: j.inicioMin,
         vueltas: [...porVuelta].sort((a, b) => a[0] - b[0]).map(([numero, remitos]) => ({ numero, remitos })),
+        ...(conservar.length ? { conservar } : {}),
         ayudantes: j.acompanantes,
         ...(j.notas ? { observaciones: j.notas } : {}),
       }

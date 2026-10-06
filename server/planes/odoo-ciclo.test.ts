@@ -3,22 +3,28 @@
  * la sincronización y la escritura por JSON-RPC contra el Odoo falso, con la escritura prendida.
  *
  *  - Un camión que ya tiene citación no se borra: se cancela, y al confirmar se cancela su citación en Odoo.
- *  - Lo que Odoo anula o entrega no vuelve a planificado ni entra en hojas de ruta.
+ *  - Lo que Odoo anula o entrega no vuelve a planificado ni entra en hojas de ruta; antes de que salga el camión sale
+ *    de su parada (y la parada vacía, del recorrido); con el camión ya en la calle queda donde está (Costos lo cuenta).
  *  - La sincronización no esconde un remito que el TMS soltó y que sigue en una hoja que escribió el propio TMS.
  *  - Si Odoo cambia la dirección de un remito planificado: en borrador se suelta; confirmado, sigue donde está.
  *  - Mientras se escribe en Odoo el plan no vuelve a borrador.
+ *
+ * Las fechas son relativas a hoy (mañana, pasado…): las reglas de "el camión ya salió" dependen del día.
  */
-import { eq } from 'drizzle-orm'
+import { and, eq } from 'drizzle-orm'
 import type { Hono } from 'hono'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import type { HojaJornada, PlanDia, RespuestaAsignacion, ResultadoConfirmar } from '../../shared/planes/tipos'
+import { fechaBA } from '../../shared/tiempo'
 import { crearApp } from '../app'
 import { crearUsuario } from '../auth'
 import { Bus } from '../bus'
+import { cargarMiJornada } from '../chofer/servicio'
 import { loadConfig } from '../config'
 import type { AppEnv, Contexto } from '../contexto'
+import { filasDeCostos } from '../costos/consultas'
 import { openDatabase, type Database } from '../db/client'
-import { depositos, jornadas, pedidos, planes, vehiculos } from '../db/schema'
+import { depositos, eventos, jornadas, paradas, pedidos, planes, vehiculos } from '../db/schema'
 import { MotorDistancia } from '../geo/motores'
 import { silentLogger } from '../log'
 import { escribiendoEnOdoo } from '../odoo/escribir'
@@ -26,6 +32,9 @@ import { MARCA_RENGLON } from '../odoo/escrituraRpc'
 import { OdooJsonRpc } from '../odoo/jsonrpc'
 import { iniciarOdooFalso, type OdooFalso } from '../odoo/odooFalso'
 import { sincronizarOdoo } from '../odoo/sincronizar'
+
+/** El día de Buenos Aires a `n` días de hoy (-1 = ayer). */
+const dia = (n: number) => fechaBA(new Date(Date.now() + n * 86_400_000))
 
 let odoo: OdooFalso
 let database: Database
@@ -50,7 +59,39 @@ const CLIENTES: [number, string, string, number, number][] = [
   [320, 'TIENDA FLORIDA', 'Florida 100', -34.61, -58.375],
   [321, 'MERCERIA BOEDO', 'Boedo 800', -34.62, -58.415],
   [322, 'REGALOS ALMAGRO', 'Medrano 500', -34.6, -58.42],
+  // Los de los casos de más abajo (sus remitos se cargan en cada caso).
+  [323, 'DISTRIBUIDORA OESTE', 'Gaona 3000', -34.615, -58.47],
+  [324, 'KIOSCO PALERMO', 'Santa Fe 3500', -34.585, -58.41],
+  [325, 'MAXIKIOSCO FLORES', 'Rivadavia 7000', -34.628, -58.46],
+  [326, 'COTILLON CABALLITO', 'Acoyte 300', -34.615, -58.44],
+  [327, 'LIBRERIA BELGRANO', 'Cabildo 2500', -34.56, -58.457],
+  [328, 'JUGUETERIA NUNEZ', 'Cabildo 4000', -34.545, -58.465],
+  [329, 'BAZAR SAAVEDRA', 'Balbin 4500', -34.555, -58.48],
+  [330, 'REGALERIA DEVOTO', 'Fernandez de Enciso 4000', -34.6, -58.51],
+  [331, 'TIENDA URQUIZA', 'Triunvirato 4500', -34.575, -58.485],
+  [332, 'KIOSCO COGHLAN', 'Monroe 3500', -34.56, -58.47],
+  [333, 'MERCERIA AGRONOMIA', 'San Martin 4500', -34.595, -58.49],
+  [334, 'ALMACEN PARQUE CHAS', 'Triunvirato 3000', -34.585, -58.475],
+  [335, 'KIOSCO VILLA DEL PARQUE', 'Cuenca 3000', -34.6, -58.49],
+  [336, 'LIBRERIA PUEYRREDON', 'Mosconi 2500', -34.58, -58.5],
 ]
+const calle = new Map(CLIENTES.map(([id, , street]) => [id, street]))
+/** Un remito de Odoo del reparto propio, pendiente. */
+const remitoOdoo = ([id, partner, bultos]: [number, number, number]) => ({
+  id,
+  name: `RI/${id}`,
+  create_date: ahora(),
+  fecha_entrega: ahora(),
+  partner_id: partner,
+  carrier_id: 293,
+  cantidad_bultos: bultos,
+  cantidad_lineas: 1,
+  amount_totals: 1000,
+  estado_despacho: 'pending',
+  delivery_state: 'no',
+  direccion_entrega: `${calle.get(partner)}, CABA`,
+  tms_roadmap_line_id: false,
+})
 /** Remito → cliente (y bultos). */
 const REMITOS: [number, number, number][] = [
   [7001, 312, 10],
@@ -102,6 +143,12 @@ async function confirmar(fecha: string) {
   return r.json
 }
 
+/** Remitos nuevos en Odoo (id, cliente, bultos), y se lee Odoo. */
+async function nuevosRemitos(lista: [number, number, number][]) {
+  odoo.sembrar('tms.stock.picking', lista.map(remitoOdoo))
+  await sincronizar()
+}
+
 /** Renglones del TMS que tiene una citación de Odoo, por remito. */
 function renglonesDe(citacionId: number): number[] {
   const hojas = odoo.tabla('tms.roadmap').filter((h) => h.citation_id === citacionId).map((h) => h.id)
@@ -127,25 +174,7 @@ beforeAll(async () => {
     { id: 592, name: 'Camion Bento 121', patente_trc: 'LGG 987', transport_type_id: 368, transportista_id: 209, active: true },
     { id: 594, name: 'Camion Bento 122', patente_trc: 'OSA 798', transport_type_id: 368, transportista_id: 209, active: true },
   ])
-  const calle = new Map(CLIENTES.map(([id, , street]) => [id, street]))
-  odoo.sembrar(
-    'tms.stock.picking',
-    REMITOS.map(([id, partner, bultos]) => ({
-      id,
-      name: `RI/${id}`,
-      create_date: ahora(),
-      fecha_entrega: ahora(),
-      partner_id: partner,
-      carrier_id: 293,
-      cantidad_bultos: bultos,
-      cantidad_lineas: 1,
-      amount_totals: 1000,
-      estado_despacho: 'pending',
-      delivery_state: 'no',
-      direccion_entrega: `${calle.get(partner)}, CABA`,
-      tms_roadmap_line_id: false,
-    })),
-  )
+  odoo.sembrar('tms.stock.picking', REMITOS.map(remitoOdoo))
 
   database = await openDatabase({ pgliteDir: null })
   const config = loadConfig({ ODOO_URL: odoo.url, ODOO_DB: odoo.db, ODOO_USUARIO: odoo.usuario, ODOO_CLAVE: odoo.clave, ODOO_ESCRITURA: '1', DATA_DIR: 'data/test-odoo-ciclo' })
@@ -181,7 +210,7 @@ afterAll(async () => {
 })
 
 describe('sacar un camión que ya tiene citación en Odoo', () => {
-  const FECHA = '2026-10-06'
+  const FECHA = dia(1)
 
   it('no se borra: queda cancelado, sus remitos se siguen ofreciendo y al confirmar se cancela su citación en Odoo', async () => {
     for (const vehiculoId of [v.a, v.b]) expect((await api('POST', `/api/planes/${FECHA}/jornadas`, { vehiculoId })).status).toBe(200)
@@ -242,7 +271,7 @@ describe('sacar un camión que ya tiene citación en Odoo', () => {
   })
 
   it('sumar de nuevo el camión que se sacó lo trae con su misma citación (no se cita dos veces)', async () => {
-    const FECHA2 = '2026-10-07'
+    const FECHA2 = dia(2)
     for (const vehiculoId of [v.a, v.b]) expect((await api('POST', `/api/planes/${FECHA2}/jornadas`, { vehiculoId })).status).toBe(200)
     const [dD, dE] = [await destino(7004), await destino(7006)]
     await asignar(FECHA2, [
@@ -269,7 +298,7 @@ describe('sacar un camión que ya tiene citación en Odoo', () => {
 })
 
 describe('lo que Odoo anula o entrega', () => {
-  const FECHA = '2026-10-08'
+  const FECHA = dia(3)
 
   it('sale de la parada, no vuelve a planificado y no va a la hoja de carga ni a la de ruta de Odoo', async () => {
     expect((await api('POST', `/api/planes/${FECHA}/jornadas`, { vehiculoId: v.a })).status).toBe(200)
@@ -311,7 +340,7 @@ describe('lo que Odoo anula o entrega', () => {
 })
 
 describe('Odoo cambia la dirección de un remito planificado', () => {
-  const FECHA = '2026-10-09'
+  const FECHA = dia(4)
 
   it('en borrador lo suelta (se ofrece en el destino nuevo); confirmado, sigue en su parada y con su destino', async () => {
     expect((await api('POST', `/api/planes/${FECHA}/jornadas`, { vehiculoId: v.b })).status).toBe(200)
@@ -337,7 +366,7 @@ describe('Odoo cambia la dirección de un remito planificado', () => {
 })
 
 describe('mientras se escribe el plan en Odoo', () => {
-  const FECHA = '2026-10-10'
+  const FECHA = dia(5)
 
   it('no vuelve a borrador hasta que termine (lo que se cambie en el medio no llegaría a Odoo)', async () => {
     expect((await api('POST', `/api/planes/${FECHA}/jornadas`, { vehiculoId: v.a })).status).toBe(200)
@@ -373,9 +402,84 @@ describe('remitos viejos', () => {
   })
 })
 
+const destinosDeLaHoja = (h: HojaJornada) => h.vueltas.flatMap((x) => x.paradas.map((p) => p.destino.id)).sort()
+
+describe('un camión que ya salió (aunque el chofer no use la app)', () => {
+  it('lo que Odoo entrega después sigue en su parada: Costos lo cuenta y volver a confirmar no le borra el renglón', async () => {
+    const AYER = dia(-1)
+    await nuevosRemitos([
+      [7021, 323, 12],
+      [7022, 324, 8],
+      [7023, 324, 3],
+      [7024, 325, 4],
+    ])
+    const [d1, d2, d3] = [await destino(7021), await destino(7022), await destino(7024)]
+    expect((await api('POST', `/api/planes/${AYER}/jornadas`, { vehiculoId: v.a })).status).toBe(200)
+    await asignar(AYER, [[v.a, [d1, d2, d3]]])
+    expect((await confirmar(AYER)).odoo.escrito).toBe(true)
+    const ja = jornadaDe(await plan(AYER), v.a)
+    const citacion = (await jornada(ja.id)).odooCitacionId!
+    expect(renglonesDe(citacion)).toEqual([7021, 7022, 7023, 7024])
+    const parada = new Map<number, number | null>()
+    for (const id of [7021, 7022, 7023, 7024]) parada.set(id, (await pedido(id)).paradaId)
+
+    // El chofer no usó la app (la jornada sigue "confirmada") y en Odoo alguien carga las entregas.
+    for (const id of [7021, 7022, 7023]) odoo.registro('tms.stock.picking', id)!.delivery_state = 'delivered'
+    await sincronizar()
+    for (const id of [7021, 7022, 7023]) expect(await pedido(id)).toMatchObject({ estado: 'entregado', paradaId: parada.get(id) })
+    const costo = async () => (await filasDeCostos(database.db, { desde: AYER, hasta: AYER, jornadaId: ja.id }))[0]
+    expect(await costo()).toMatchObject({ remitos: 4, bultos: 27, paradas: 3 })
+
+    // Uno que se anula con el camión ya en la calle también queda (viajó), pero la hoja no manda al chofer a un
+    // destino que sólo tiene anulados.
+    odoo.registro('tms.stock.picking', 7024)!.estado_despacho = 'void'
+    await sincronizar()
+    expect(await pedido(7024)).toMatchObject({ estado: 'anulado', paradaId: parada.get(7024) })
+    const hoja = (await api<HojaJornada>('GET', `/api/planes/${AYER}/jornadas/${ja.id}/hoja?tipo=ruta`)).json
+    expect(destinosDeLaHoja(hoja)).toEqual([d1, d2].sort())
+
+    // Volver a borrador para corregir algo y confirmar de nuevo no suelta lo entregado ni le borra el renglón en Odoo.
+    expect((await api('POST', `/api/planes/${AYER}/borrador`, {})).status).toBe(200)
+    expect((await confirmar(AYER)).odoo.escrito).toBe(true)
+    for (const id of [7021, 7022, 7023]) expect(await pedido(id)).toMatchObject({ estado: 'entregado', paradaId: parada.get(id) })
+    expect(renglonesDe(citacion)).toEqual(expect.arrayContaining([7021, 7022, 7023]))
+    expect(await costo()).toMatchObject({ remitos: 3, bultos: 23, paradas: 2 })
+  })
+})
+
+describe('una parada que se queda sin nada antes de que salga el camión', () => {
+  it('sale del recorrido: no está en las hojas ni en la app del chofer, y Costos no la cuenta', async () => {
+    const F = dia(6)
+    await nuevosRemitos([
+      [7026, 326, 5],
+      [7027, 327, 6],
+      [7028, 327, 2],
+    ])
+    const [d26, d27] = [await destino(7026), await destino(7027)]
+    expect((await api('POST', `/api/planes/${F}/jornadas`, { vehiculoId: v.b })).status).toBe(200)
+    await asignar(F, [[v.b, [d26, d27]]])
+    await confirmar(F)
+    const jb = jornadaDe(await plan(F), v.b)
+
+    odoo.registro('tms.stock.picking', 7026)!.estado_despacho = 'void'
+    await sincronizar()
+    expect(await pedido(7026)).toMatchObject({ estado: 'anulado', paradaId: null })
+    const suyas = await database.db.select().from(paradas).where(eq(paradas.jornadaId, jb.id))
+    expect(suyas.map((p) => p.destinoId)).toEqual([d27])
+    for (const tipo of ['ruta', 'carga']) {
+      const h = (await api<HojaJornada>('GET', `/api/planes/${F}/jornadas/${jb.id}/hoja?tipo=${tipo}`)).json
+      expect(destinosDeLaHoja(h)).toEqual([d27])
+    }
+    const app = await cargarMiJornada(database.db, jb.id)
+    expect(app.vueltas.flatMap((x) => x.paradas.map((p) => p.destino.id))).toEqual([d27])
+    expect(await database.db.select().from(eventos).where(and(eq(eventos.jornadaId, jb.id), eq(eventos.tipo, 'parada.sin_remitos')))).toHaveLength(1)
+    expect((await filasDeCostos(database.db, { desde: F, hasta: F, jornadaId: jb.id }))[0]).toMatchObject({ paradas: 1, remitos: 2, bultos: 8 })
+  })
+})
+
 describe('el plan en la base', () => {
   it('un plan que vuelve a borrador no se escribe en Odoo aunque alguien lo pida', async () => {
-    const [p] = await database.db.select().from(planes).where(eq(planes.fecha, '2026-10-10'))
+    const [p] = await database.db.select().from(planes).where(eq(planes.fecha, dia(5)))
     expect(p.estado).toBe('borrador')
     const { escribirPlanEnOdoo } = await import('../odoo/escribir')
     const r = await escribirPlanEnOdoo(ctx, p.id)

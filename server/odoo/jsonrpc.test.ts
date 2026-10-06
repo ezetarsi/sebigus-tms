@@ -314,3 +314,14 @@ describe('leer', () => {
     expect(l.remitos.filter((r) => r.id === 13263)).toHaveLength(1)
   })
 })
+
+describe('lo que ya viajó', () => {
+  it('no se agrega a la hoja de ruta, pero su renglón no se borra', async () => {
+    const c = cliente()
+    const r = await c.escribirJornada(jornada())
+    // 13264 ya se entregó (sigue en su parada: el camión salió) y 13265 salió del plan.
+    await c.escribirJornada(jornada({ citacionId: r.citacionId, conservar: [13264], vueltas: [{ numero: 1, remitos: [{ remitoOdooId: 13263, partnerOdooId: 312, bultos: 8 }] }] }))
+    const renglones = odoo.tabla('tms.roadmap.line').map((l) => l.tms_stock_picking_id).sort()
+    expect(renglones).toEqual([13263, 13264])
+  })
+})

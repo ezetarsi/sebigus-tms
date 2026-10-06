@@ -2,7 +2,8 @@
  * Odoo → TMS: trae transportistas, vehículos, destinos y remitos. Idempotente (upserts por id de
  * Odoo). Lo que el TMS ya planificó (pedido con parada) no lo pisa con el "pendiente" de Odoo, y un
  * remito que el TMS soltó no pasa a "planificado" por la hoja de ruta que escribió el propio TMS.
- * Lo que Odoo anula o entrega antes de que salga el camión sale de su parada.
+ * Lo que Odoo anula o entrega antes de que salga el camión sale de su parada (y una parada que se queda sin
+ * nada que entregar sale del recorrido); lo de un camión que ya salió queda donde está: es historia.
  *
  * El punto de entrega es `direccion_entrega` del remito: para los clientes del interior ya es la
  * dirección del EXPRESO que se lo lleva (no la del cliente). Varios remitos con la misma dirección
@@ -13,10 +14,11 @@
  */
 import { and, asc, eq, inArray, isNotNull, isNull, sql } from 'drizzle-orm'
 import type { Db } from '../db/client'
-import { destinos, jornadas, pedidos, sincronizaciones, transportistas, vehiculos, type EstadoPedido } from '../db/schema'
+import { destinos, eventos, jornadas, paradas, pedidos, sincronizaciones, transportistas, vehiculos, type EstadoPedido } from '../db/schema'
 import type { Logger } from '../log'
 import { normalizarClave, partirDireccion } from '../geo/geocodificador'
 import { clasificarEntrega, esRepartoPropio, fueraDeZona, RX_RETIRO } from '../../shared/alcance'
+import { fechaBA, minutoBA } from '../../shared/tiempo'
 import { leerZona } from '../zona'
 import type { ContactoOdoo, LecturaOdoo, OdooTms, RemitoOdoo } from './tipos'
 
@@ -26,6 +28,8 @@ export type ResumenSync = {
   destinosNuevos: number
   pedidos: number
   pendientes: number
+  /** Paradas que salieron del recorrido porque Odoo anuló o entregó todo lo que llevaban antes de que saliera el camión. */
+  paradasVacias?: number
   ms: number
 }
 
@@ -78,7 +82,22 @@ export async function sincronizarOdoo(db: Db, odoo: OdooTms, log: Logger, origen
   }
 }
 
-export async function aplicarLectura(db: Db, l: LecturaOdoo): Promise<ResumenSync> {
+/**
+ * ¿El camión todavía no salió hacia esa parada? SQL sobre los alias `pa` (paradas), `jo` (jornadas) y `pl` (planes).
+ * La parada sigue pendiente y: el plan está en borrador y es de hoy o de un día que viene (uno de un día que ya pasó
+ * es historia), o está confirmado y es de un día que viene, o de hoy y todavía no llegó la hora de citación. La
+ * jornada pasa a "en curso" sólo desde la app del chofer: si el chofer no la usa queda "confirmada" para siempre, y lo
+ * que Odoo marque entregado después (porque se entregó en ese viaje) tiene que seguir en su parada para Costos.
+ */
+export function sinSalir(ahora: Date) {
+  const hoy = fechaBA(ahora)
+  const minuto = minutoBA(ahora)
+  return sql`(pa.estado = 'pendiente' and ((jo.estado = 'borrador' and pl.fecha >= ${hoy}::date)
+    or (jo.estado = 'confirmada' and (pl.fecha > ${hoy}::date or (pl.fecha = ${hoy}::date and jo.inicio_min > ${minuto}::int)))))`
+}
+
+export async function aplicarLectura(db: Db, l: LecturaOdoo, opciones: { ahora?: Date } = {}): Promise<ResumenSync> {
+  const ahora = opciones.ahora ?? new Date()
   const contactos = new Map(l.contactos.map((c) => [c.id, c]))
   const conVehiculos = new Set(l.vehiculos.filter((v) => v.transportista_id && !RX_RETIRO.test(v.name)).map((v) => v.transportista_id!))
 
@@ -258,16 +277,18 @@ export async function aplicarLectura(db: Db, l: LecturaOdoo): Promise<ResumenSyn
       odooHojaRutaId: r.tms_roadmap_id,
       actualizado: new Date(),
     }
-    // ¿Se suelta de su parada? Si Odoo lo anuló o ya se entregó y el camión todavía no salió hacia esa parada; o si
-    // Odoo le cambió la dirección (otro destino) y el plan está en borrador (el analista lo vuelve a ubicar). Con el
-    // camión confirmado o en la calle, el remito sigue en su parada y con su destino: la hoja de ruta, la carga y
-    // Odoo tienen que decir lo mismo. (La parada de un día que ya pasó es historia: ahí el destino sigue a Odoo.)
+    // ¿Se suelta de su parada? Si Odoo lo anuló o ya se entregó y el camión todavía no salió hacia esa parada (ver
+    // sinSalir: lo de un camión que ya salió, aunque el chofer no use la app, viajó en él; queda en su parada y Costos
+    // lo cuenta); o si Odoo le cambió la dirección (otro destino) y el plan está en borrador (el analista lo vuelve a
+    // ubicar). Con el camión confirmado o en la calle, el remito sigue en su parada y con su destino: la hoja de ruta,
+    // la carga y Odoo tienen que decir lo mismo. (La parada de un día que ya pasó es historia: ahí el destino sigue a
+    // Odoo.)
     const cierra = estado === 'anulado' || estado === 'entregado'
     const otroDestino = sql`${pedidos.destinoId} is distinct from ${destinoId}::int`
     const enBorrador = sql`exists (select 1 from paradas pa join jornadas jo on jo.id = pa.jornada_id where pa.id = ${pedidos.paradaId} and jo.estado = 'borrador')`
     const enViaje = sql`exists (select 1 from paradas pa join jornadas jo on jo.id = pa.jornada_id where pa.id = ${pedidos.paradaId} and jo.estado in ('confirmada', 'en_curso'))`
-    const sinSalir = sql`exists (select 1 from paradas pa join jornadas jo on jo.id = pa.jornada_id where pa.id = ${pedidos.paradaId} and pa.estado = 'pendiente' and jo.estado in ('borrador', 'confirmada'))`
-    const suelta = cierra ? sql`((${otroDestino} and ${enBorrador}) or ${sinSalir})` : sql`(${otroDestino} and ${enBorrador})`
+    const noSalio = sql`exists (select 1 from paradas pa join jornadas jo on jo.id = pa.jornada_id join planes pl on pl.id = jo.plan_id where pa.id = ${pedidos.paradaId} and ${sinSalir(ahora)})`
+    const suelta = cierra ? sql`((${otroDestino} and ${enBorrador}) or ${noSalio})` : sql`(${otroDestino} and ${enBorrador})`
     const queda = sql`(${pedidos.paradaId} is not null and not ${suelta})`
     await db
       .insert(pedidos)
@@ -284,12 +305,38 @@ export async function aplicarLectura(db: Db, l: LecturaOdoo): Promise<ResumenSyn
       })
   }
 
+  // Una parada que se quedó sin remitos (Odoo anuló, entregó o le cambió la dirección a todo lo que llevaba) antes de
+  // que el camión salga, sale del recorrido: no aparece en la hoja de ruta, en la de carga ni en la app del chofer, y
+  // Costos no la cuenta. Queda anotado en la bitácora del camión. (Las horas estimadas de las paradas que siguen
+  // quedan como estaban: llega antes.)
+  const vacias = await db
+    .delete(paradas)
+    .where(
+      and(
+        sql`not exists (select 1 from pedidos pe where pe.parada_id = ${paradas.id})`,
+        sql`exists (select 1 from paradas pa join jornadas jo on jo.id = pa.jornada_id join planes pl on pl.id = jo.plan_id where pa.id = ${paradas.id} and ${sinSalir(ahora)})`,
+      ),
+    )
+    .returning({ id: paradas.id, jornadaId: paradas.jornadaId, destinoId: paradas.destinoId, vuelta: paradas.vuelta, orden: paradas.orden })
+  if (vacias.length) {
+    await db.insert(eventos).values(
+      vacias.map((p) => ({
+        jornadaId: p.jornadaId,
+        tipo: 'parada.sin_remitos',
+        entidad: 'parada',
+        entidadId: String(p.id),
+        datos: { destinoId: p.destinoId, vuelta: p.vuelta, orden: p.orden, motivo: 'Odoo anuló, entregó o le cambió la dirección a todo lo que llevaba antes de que saliera el camión.' },
+      })),
+    )
+  }
+
   return {
     transportistas: l.transportistas.length,
     vehiculos: l.vehiculos.length,
     destinosNuevos,
     pedidos: l.remitos.length,
     pendientes,
+    paradasVacias: vacias.length,
     ms: 0,
   }
 }

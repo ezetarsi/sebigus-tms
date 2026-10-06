@@ -45,9 +45,11 @@ export async function hojaJornada(db: Executor, fecha: string, jornadaId: number
     : []
 
   const plan = j.plan as JornadaPlan | null
-  const numeros = [...new Set(ps.map((x) => x.parada.vuelta))].sort((a, b) => a - b)
+  // Una parada sin nada vigente (todo lo anuló Odoo) no se imprime: el chofer no tiene que ir.
+  const conRemitos = ps.filter((x) => remitos.some((r) => r.paradaId === x.parada.id))
+  const numeros = [...new Set(conRemitos.map((x) => x.parada.vuelta))].sort((a, b) => a - b)
   const vueltas = numeros.map((n, i) => {
-    const lista: ParadaHoja[] = ps
+    const lista: ParadaHoja[] = conRemitos
       .filter((x) => x.parada.vuelta === n)
       .map((x, k) => {
         const rs = remitos.filter((r) => r.paradaId === x.parada.id)
@@ -78,7 +80,7 @@ export async function hojaJornada(db: Executor, fecha: string, jornadaId: number
           etaSalida: x.parada.etaSalida,
         }
       })
-    const vp = plan?.vueltas[i]
+    const vp = plan?.vueltas.find((v) => v.numero === n) ?? plan?.vueltas[i]
     return {
       numero: i + 1,
       salida: vp?.salida ?? null,

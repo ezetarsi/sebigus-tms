@@ -256,6 +256,9 @@ export class EscritorOdoo {
       }
     }
 
+    // Lo que ya viajó (entregado, o anulado con el camión ya en la calle) no se agrega, pero su renglón tampoco se borra:
+    // es lo que llevó el camión.
+    const conservar = new Set(j.conservar ?? [])
     const borrar: number[] = []
     const actualizar: { id: number; cambios: Record<string, unknown> }[] = []
     const yaEstan = new Set<number>()
@@ -268,7 +271,7 @@ export class EscritorOdoo {
         const cambios = diferencias(r, deseado.valores)
         delete cambios.tms_stock_picking_id
         if (Object.keys(cambios).length) actualizar.push({ id: r.id, cambios })
-      } else if (r.name === MARCA_RENGLON) {
+      } else if (r.name === MARCA_RENGLON && !(remito != null && conservar.has(remito))) {
         borrar.push(r.id)
       }
     }
@@ -310,11 +313,13 @@ export class EscritorOdoo {
     if (aCrear.length) await this.x<number[]>(MODELOS.renglon, 'create', [aCrear.map((n) => n.valores)])
 
     // Hojas que quedaron de más (menos vueltas que antes): se borran sólo si tenían únicamente
-    // renglones del TMS (que ya se borraron). Una hoja armada a mano no se toca.
+    // renglones del TMS (que ya se borraron). Una hoja armada a mano, o con algo que ya viajó, no se toca.
     for (const h of hojas) {
       if (usadas.has(h.id)) continue
       const suyos = deLaHoja(h.id)
-      if (suyos.length && suyos.every((r) => r.name === MARCA_RENGLON)) await this.x<boolean>(MODELOS.hoja, 'unlink', [[h.id]])
+      if (suyos.length && suyos.every((r) => r.name === MARCA_RENGLON && !conservar.has(idDe(r.tms_stock_picking_id) ?? -1))) {
+        await this.x<boolean>(MODELOS.hoja, 'unlink', [[h.id]])
+      }
     }
 
     // ── Confirmada: como el botón Confirmar (citación y hojas en "Pendiente").

@@ -175,6 +175,11 @@ export type JornadaParaOdoo = {
   /** Hora de citación en minutos del día (420 = 7:00). En Odoo va como 7.0. */
   horaCitacion: number
   vueltas: { numero: number; remitos: RemitoParaOdoo[] }[]
+  /**
+   * Remitos (tms.stock.picking) que ya viajaron en esta jornada (entregados, o anulados con el camión en la calle): no
+   * se agregan a la hoja de ruta, pero si ya tienen renglón del TMS en la citación, se deja como está.
+   */
+  conservar?: number[]
   observaciones?: string | null
   /** Ayudantes (acompañantes del chofer): `assistants` de la hoja de ruta. */
   ayudantes?: number

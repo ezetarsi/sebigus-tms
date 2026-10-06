@@ -1,10 +1,12 @@
 /**
- * aplicarLectura (Odoo → TMS) contra PGlite en memoria: cómo se arman los destinos a partir de los remitos.
+ * aplicarLectura (Odoo → TMS) contra PGlite en memoria: cómo se arman los destinos a partir de los remitos y qué pasa
+ * con los que ya están en una parada.
  */
 import { eq } from 'drizzle-orm'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { openDatabase, type Database } from '../db/client'
 import { destinos, jornadas, paradas, pedidos, planes, vehiculos } from '../db/schema'
+import { instanteBA } from '../../shared/tiempo'
 import { aplicarLectura, numeroDeCalle } from './sincronizar'
 import type { ContactoOdoo, LecturaOdoo, RemitoOdoo } from './tipos'
 
@@ -168,5 +170,53 @@ describe('remitos que ya están en una parada', () => {
     const [ped] = await db.select().from(pedidos).where(eq(pedidos.odooId, 30))
     expect(ped.destinoId).not.toBe(viejo)
     expect(ped).toMatchObject({ paradaId: pa.id, estado: 'no_entregado' })
+  })
+})
+
+describe('lo que Odoo entrega o anula de un camión con el plan confirmado', () => {
+  /** Un remito planificado en la parada (pendiente) de una jornada de ese día. */
+  async function enUnaParada(odooId: number, fecha: string, estado: 'confirmada' | 'borrador' = 'confirmada') {
+    const db = database.db
+    const cs = [contacto(4000 + odooId, `CLIENTE ${odooId}`, `Lavalle ${1000 + odooId}`)]
+    const r = (extra: Partial<RemitoOdoo> = {}) => remito(odooId, 4000 + odooId, `Lavalle ${1000 + odooId}, CABA`, extra)
+    await aplicarLectura(db, lectura([r()], cs))
+    const [v] = await db.insert(vehiculos).values({ nombre: `Camión ${odooId}` }).returning()
+    const [p] = await db.insert(planes).values({ fecha, estado: estado === 'confirmada' ? 'confirmado' : 'borrador' }).returning()
+    const [j] = await db.insert(jornadas).values({ planId: p.id, vehiculoId: v.id, color: '#df1484', estado, inicioMin: 420, redondeo: { tipo: 'exacto' } }).returning()
+    const [pa] = await db.insert(paradas).values({ jornadaId: j.id, destinoId: (await destinoDe(odooId))!, orden: 1 }).returning()
+    await db.update(pedidos).set({ paradaId: pa.id, estado: 'planificado' }).where(eq(pedidos.odooId, odooId))
+    /** Odoo lo marca entregado y se lee a esa hora. */
+    const entregar = (ahora: Date) => aplicarLectura(db, lectura([r({ delivery_state: 'delivered' })], cs), { ahora })
+    const fila = async () => (await db.select().from(pedidos).where(eq(pedidos.odooId, odooId)))[0]
+    const laParada = async () => (await db.select().from(paradas).where(eq(paradas.id, pa.id)))[0]
+    return { pa, entregar, fila, laParada }
+  }
+
+  it('si el camión ya salió (un día que pasó, u hoy después de la hora de citación) queda en su parada', async () => {
+    // El chofer no usó la app: la jornada sigue "confirmada". Lo entregado es lo que llevó (Costos lo cuenta).
+    const ayer = await enUnaParada(40, '2026-09-20')
+    await ayer.entregar(instanteBA('2026-09-21', 600))
+    expect(await ayer.fila()).toMatchObject({ estado: 'entregado', paradaId: ayer.pa.id })
+
+    const hoy = await enUnaParada(41, '2026-09-22')
+    await hoy.entregar(instanteBA('2026-09-22', 8 * 60))
+    expect(await hoy.fila()).toMatchObject({ estado: 'entregado', paradaId: hoy.pa.id })
+
+    // Un borrador de un día que ya pasó también es historia.
+    const viejo = await enUnaParada(42, '2026-09-18', 'borrador')
+    await viejo.entregar(instanteBA('2026-09-19', 600))
+    expect(await viejo.fila()).toMatchObject({ estado: 'entregado', paradaId: viejo.pa.id })
+  })
+
+  it('si todavía no salió (hoy antes de la hora de citación, o un día que viene) se suelta, y la parada vacía sale del recorrido', async () => {
+    const temprano = await enUnaParada(43, '2026-09-23')
+    await temprano.entregar(instanteBA('2026-09-23', 6 * 60 + 40))
+    expect(await temprano.fila()).toMatchObject({ estado: 'entregado', paradaId: null })
+    expect(await temprano.laParada()).toBeUndefined()
+
+    const manana = await enUnaParada(44, '2026-09-25')
+    await manana.entregar(instanteBA('2026-09-24', 15 * 60))
+    expect(await manana.fila()).toMatchObject({ estado: 'entregado', paradaId: null })
+    expect(await manana.laParada()).toBeUndefined()
   })
 })

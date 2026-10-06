@@ -12,6 +12,7 @@ import type { Contexto } from '../contexto'
 import type { Executor } from '../db/client'
 import { jornadas, paradas, pedidos } from '../db/schema'
 import type { LatLng } from '../geo/tipos'
+import { fechaBA } from '../../shared/tiempo'
 import { evaluar, matrizDelPlan, planificables } from './calculo'
 import { anotar, exigirBorrador, publicarPlan, soltarParadas, subirVersion, type Autor } from './comun'
 import { cargarDia, ErrorPlan, paradasAnteriores } from './dia'
@@ -97,7 +98,9 @@ export async function escribirAsignacion(
   await soltarParadas(tx, borrar)
   // Un remito que Odoo anuló (o que ya se entregó) mientras estaba en una parada de este plan sale de la parada: no
   // viaja, no se carga y no va en la hoja de ruta. (La sincronización ya los suelta; esto cubre lo que quedó de antes.)
-  const siguen = dto.paradas.filter((p) => !borrar.includes(p.id)).map((p) => p.id)
+  // En el plan de un día que ya pasó, no: ahí lo entregado es lo que llevó el camión (Costos lo cuenta, y en Odoo su
+  // renglón queda), aunque se vuelva a borrador para corregir algo.
+  const siguen = dto.plan.fecha >= fechaBA() ? dto.paradas.filter((p) => !borrar.includes(p.id)).map((p) => p.id) : []
   if (siguen.length)
     await tx
       .update(pedidos)
