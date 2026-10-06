@@ -109,6 +109,12 @@ uno más nuevo (unos segundos sin OSRM al cambiar). A mano: `sudo systemctl star
 aunque no haya cambios: `sudo FORZAR=1 /opt/osrm/actualizar.sh`. Ajustes en `/opt/osrm/actualizar.env`
 (`OSRM_BBOX`, `OSRM_PBF_URL`, `HILOS`).
 
+**Otra versión de OSRM** (`OSRM_VERSION=… bash scripts/osrm/instalar.sh`, con sus SHA-256): los programas de una
+versión no leen los mapas armados por otra, así que la nueva queda en `programa/<versión>` como **pendiente**
+(`programa/pendiente`) y la que está en uso sigue andando con su mapa. `actualizar.sh` arma el mapa con la pendiente,
+lo prueba en el puerto 5099 y recién ahí cambia programa y mapa juntos; si algo falla, queda todo como estaba (y lo
+reintenta el domingo). Los programas de cada versión quedan en `programa/` para volver a mano.
+
 > El perfil de auto no sabe de las restricciones para camiones (horarios de carga y descarga en CABA, calles
 > prohibidas): los tiempos son de un vehículo liviano y el factor de tráfico por franja lo pone el TMS.
 

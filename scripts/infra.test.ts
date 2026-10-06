@@ -67,6 +67,18 @@ describe('scripts del servidor', () => {
     expect(deploy).toMatch(/sudo -n -u tms bash \$R\/app\.new\/scripts\/conservar-assets\.sh/)
   })
 
+  it('otra versión de OSRM no se pone en uso antes de tener un mapa armado y probado con ella', () => {
+    const servidor = codigo('scripts/osrm/servidor.sh')
+    // Con un mapa de otra versión, el programa nuevo queda pendiente (no se cambia "actual" de una).
+    expect(servidor).toMatch(/if \[ -e "\$B\/actual\/mapa\.osrm\.mldgr" \] && \[ -n "\$EN_USO" \] && \[ "\$EN_USO" != "\$OSRM_VERSION" \]; then\n\s+ln -sfn "\$OSRM_VERSION" "\$B\/programa\/pendiente\.nuevo"/)
+    expect(servidor).not.toMatch(/rm -rf \/opt\/osrm\.viejo|rm -rf "\$B\/programa"\s/)
+    // actualizar.sh arma con la pendiente y cambia programa y mapa juntos (y vuelve los dos si falla).
+    const actualizar = codigo('scripts/osrm/actualizar.sh')
+    expect(actualizar).toMatch(/if \[ -x "\$PENDIENTE\/osrm-routed" \]; then PROGRAMA="\$PENDIENTE"/)
+    expect(actualizar).toMatch(/mv -T "\$PENDIENTE" "\$B\/programa\/actual"\nsystemctl restart osrm\.service/)
+    expect(actualizar).toMatch(/ln -sfn "\$PROGRAMA_ANTERIOR" "\$B\/programa\/actual\.nuevo"/)
+  })
+
   it('el deploy conserva los archivos de la versión en uso sin mirar cuándo se compilaron', () => {
     const deploy = codigo('scripts/deploy.sh')
     expect(deploy).toContain('scripts/conservar-assets.sh')
