@@ -11,7 +11,7 @@
  * monitor en la pared: pantalla completa, sin menús, con las alertas grandes. Si no se eligió otra
  * fecha, sigue al día real (pasa la medianoche sola); la pantalla de control muestra siempre hoy.
  */
-import { CalendarDays, Filter, History, Maximize, Minimize, Radio, Truck } from 'lucide-react'
+import { Filter, History, Maximize, Minimize, Radio, Truck } from 'lucide-react'
 import { AnimatePresence, motion } from 'motion/react'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { cn } from '@/lib/cn'
@@ -178,11 +178,12 @@ export function Vivo() {
         <Panel className="absolute top-3 bottom-3 left-3 z-10 flex w-[388px] flex-col overflow-hidden">
           <div className="border-b border-borde px-4 pt-3.5 pb-3">
             <div className="flex items-center gap-2">
-              <Radio className="size-5 text-magenta" />
-              <h1 className="font-display text-lg font-semibold">En vivo</h1>
+              <Radio className="size-5 shrink-0 text-magenta" />
+              {/* El título no se parte: si falta lugar, lo que se achica es la latencia. */}
+              <h1 className="shrink-0 font-display text-lg font-semibold whitespace-nowrap">En vivo</h1>
               <Latencia conectado={v.conectado} huboConexion={v.huboConexion} latencia={v.latencia} />
-              <label className="ml-auto flex items-center gap-1.5 rounded-lg border border-borde bg-superficie-2/60 px-2 py-1 text-xs text-suave">
-                <CalendarDays className="size-3.5" />
+              {/* El calendario ya trae su ícono: uno solo, y le queda lugar a la latencia. */}
+              <label className="ml-auto flex shrink-0 items-center rounded-lg border border-borde bg-superficie-2/60 px-2 py-1 text-xs text-suave" title="Ver otro día">
                 <input type="date" value={fecha} onChange={(e) => e.target.value && setElegida(eleccionFecha(e.target.value, hoy))} className="bg-transparent text-texto outline-none" aria-label="Fecha" />
               </label>
             </div>
@@ -322,20 +323,20 @@ function Latencia({ conectado, huboConexion, latencia }: { conectado: boolean; h
   // Se cortó (red, servidor, sesión): lo que se ve se actualiza cada 20 s, no al instante.
   if (!conectado && huboConexion)
     return (
-      <span className="ml-1 flex items-center gap-1 text-[11px] text-naranja" title="Se cortó la conexión en tiempo real: se reintenta solo. Mientras tanto se actualiza cada 20 s.">
-        <span className="size-1.5 rounded-full bg-naranja" /> sin conexión · reconectando…
+      <span className="ml-1 flex min-w-0 items-center gap-1 text-[11px] text-naranja" title="Se cortó la conexión en tiempo real: se reintenta solo. Mientras tanto se actualiza cada 20 s.">
+        <span className="size-1.5 shrink-0 rounded-full bg-naranja" /> <span className="truncate">sin conexión · reconectando…</span>
       </span>
     )
   return (
     <span
-      className={cn('ml-1 flex items-center gap-1 text-[11px]', conectado ? 'text-verde' : 'text-tenue')}
+      className={cn('ml-1 flex min-w-0 items-center gap-1 text-[11px] whitespace-nowrap', conectado ? 'text-verde' : 'text-tenue')}
       title={latencia ? `Del teléfono a esta pantalla: mediana ${(latencia.p50 / 1000).toFixed(1).replace('.', ',')} s, p95 ${(latencia.p95 / 1000).toFixed(1).replace('.', ',')} s (${latencia.n} puntos)` : 'Esperando posiciones'}
       data-latencia-p50={latencia?.p50 ?? ''}
       data-latencia-p95={latencia?.p95 ?? ''}
       data-latencia-n={latencia?.n ?? 0}
     >
-      <span className={cn('size-1.5 rounded-full', conectado ? 'latido bg-verde' : 'bg-tenue')} />
-      {conectado ? (latencia ? `en directo · ${latencia.p50 < 1000 ? `${Math.round(latencia.p50)} ms` : `${(latencia.p50 / 1000).toFixed(1).replace('.', ',')} s`}` : 'en directo') : 'conectando…'}
+      <span className={cn('size-1.5 shrink-0 rounded-full', conectado ? 'latido bg-verde' : 'bg-tenue')} />
+      <span className="truncate">{conectado ? (latencia ? `en directo · ${latencia.p50 < 1000 ? `${Math.round(latencia.p50)} ms` : `${(latencia.p50 / 1000).toFixed(1).replace('.', ',')} s`}` : 'en directo') : 'conectando…'}</span>
     </span>
   )
 }

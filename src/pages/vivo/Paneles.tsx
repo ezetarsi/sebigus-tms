@@ -92,6 +92,7 @@ export function BarraFiltros({ jornadas, filtros, cambiar, limpiar, visibles }: 
           activo={!!filtros.transportistas.length}
           opciones={transportistas.map((t) => ({ id: t, texto: t, elegido: filtros.transportistas.includes(t) }))}
           alElegir={(t) => cambiar({ transportistas: alternar(filtros.transportistas, t) })}
+          vacio="Este día no hay camiones: no hay transportistas para elegir."
         />
         {zonas.length > 0 && (
           <Desplegable
@@ -99,6 +100,7 @@ export function BarraFiltros({ jornadas, filtros, cambiar, limpiar, visibles }: 
             activo={!!filtros.zona}
             opciones={zonas.map((z) => ({ id: z, texto: z, elegido: filtros.zona === z }))}
             alElegir={(z) => cambiar({ zona: filtros.zona === z ? null : z })}
+            vacio="Este día no hay zonas para elegir."
           />
         )}
         <Desplegable
@@ -106,6 +108,7 @@ export function BarraFiltros({ jornadas, filtros, cambiar, limpiar, visibles }: 
           activo={!!filtros.jornadas.length}
           opciones={jornadas.map((j) => ({ id: String(j.id), texto: j.vehiculo, elegido: filtros.jornadas.includes(j.id), color: j.color }))}
           alElegir={(id) => cambiar({ jornadas: alternar(filtros.jornadas, Number(id)) })}
+          vacio="Este día no hay jornadas confirmadas."
         />
         <Conmutador activo={filtros.conAlertas} alCambiar={(v) => cambiar({ conAlertas: v })}>
           Con alertas
@@ -131,14 +134,33 @@ function Conmutador({ activo, alCambiar, children }: { activo: boolean; alCambia
   )
 }
 
-function Desplegable({ texto, activo, opciones, alElegir }: { texto: string; activo: boolean; opciones: { id: string; texto: string; elegido: boolean; color?: string }[]; alElegir: (id: string) => void }) {
+function Desplegable({
+  texto,
+  activo,
+  opciones,
+  alElegir,
+  vacio,
+}: {
+  texto: string
+  activo: boolean
+  opciones: { id: string; texto: string; elegido: boolean; color?: string }[]
+  alElegir: (id: string) => void
+  /** Lo que se lee cuando no hay nada para elegir (un día sin jornadas): no una caja vacía. */
+  vacio: string
+}) {
   return (
     <Popover.Root>
       <Popover.Trigger asChild>
-        <button className={cn('h-6 max-w-40 truncate rounded-full border px-2 text-[11px] font-medium transition', activo ? 'border-celeste/50 bg-celeste/15 text-celeste' : 'border-borde text-suave hover:text-texto')}>{texto} ▾</button>
+        <button className={cn('h-6 max-w-40 truncate rounded-full border px-2 text-[11px] font-medium transition', activo ? 'border-celeste/50 bg-celeste/15 text-celeste' : 'border-borde text-suave hover:text-texto', !opciones.length && 'opacity-60')}>{texto} ▾</button>
       </Popover.Trigger>
       <Popover.Portal>
         <Popover.Content sideOffset={6} align="start" className="z-50 max-h-72 min-w-48 overflow-y-auto rounded-xl border border-borde bg-superficie p-1 shadow-flota">
+          {!opciones.length && (
+            <div className="flex max-w-60 items-start gap-2 px-2 py-2 text-xs text-suave">
+              <Info className="mt-0.5 size-3.5 shrink-0 text-tenue" />
+              {vacio}
+            </div>
+          )}
           {opciones.map((o) => (
             <button key={o.id} onClick={() => alElegir(o.id)} className="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-xs hover:bg-superficie-2">
               <span className={cn('flex size-4 items-center justify-center rounded border', o.elegido ? 'border-magenta bg-magenta text-white' : 'border-borde')}>{o.elegido && <Check className="size-3" />}</span>
