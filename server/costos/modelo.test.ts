@@ -3,7 +3,7 @@
  */
 import { describe, expect, it } from 'vitest'
 import { PARAMETROS_POR_DEFECTO } from '../parametros'
-import { filaCosto, type EntradaFila } from './modelo'
+import { filaCosto, totalizar, type EntradaFila } from './modelo'
 
 /** CT/102 de la lectura chica: servicio $ 600.000 y 1 h de extra pagada ($ 60.000), volvió 15:20. */
 function entrada(o: Partial<EntradaFila> = {}): EntradaFila {
@@ -62,5 +62,22 @@ describe('gastos', () => {
     const f = filaCosto(entrada({ gastos: { peaje: 2_000, uber: 15_000, combustible: 0, otros: 0, cantidad: 2 } }))
     expect(f.regresoOperario).toBe(15_000)
     expect(f.total).toBe(600_000 + 60_000 + 2_000 + 15_000)
+  })
+})
+
+describe('% logístico', () => {
+  it('divide sólo la parte del costo de los remitos que tienen lo facturado', () => {
+    // Jornada de $ 700.000 con 17 remitos: sólo 1 ($ 1.000.000) tiene lo facturado en el TMS.
+    const f = filaCosto(entrada({ costoRealServicio: 700_000, costoRealExtra: 0, volumen: { bultos: 300, bultosDemandados: 300, paradas: 12, remitos: 17, vueltas: 1, importe: 1_000_000, remitosConImporte: 1 } }))
+    expect(f.costoFacturado).toBeCloseTo(700_000 / 17, 6)
+    expect(f.pctLogistico).toBeCloseTo(700_000 / 17 / 1_000_000, 9)
+    const t = totalizar([f, filaCosto(entrada({ id: 2, volumen: { bultos: 10, bultosDemandados: 10, paradas: 1, remitos: 2, vueltas: 1, importe: null, remitosConImporte: 0 } }))])
+    expect(t.pctLogistico).toBeCloseTo(700_000 / 17 / 1_000_000, 9)
+    expect(t.remitosConImporte).toBe(1)
+  })
+
+  it('con todos los remitos facturados es el costo entero sobre lo facturado', () => {
+    const f = filaCosto(entrada({ volumen: { bultos: 40, bultosDemandados: 40, paradas: 2, remitos: 2, vueltas: 1, importe: 4_000_000, remitosConImporte: 2 } }))
+    expect(f.pctLogistico).toBeCloseTo(660_000 / 4_000_000, 9)
   })
 })

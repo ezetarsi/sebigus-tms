@@ -237,6 +237,11 @@ export function filaCosto(e: EntradaFila): FilaCosto {
         productividad: e.plan.productividad,
       }
     : null
+  // % logístico: el costo de la jornada se reparte por remito y cuenta sólo la parte de los que tienen lo
+  // facturado (en las de Odoo hay renglones sin remito vinculado y remitos que no trae la lectura).
+  const { importe, remitos, remitosConImporte } = e.volumen
+  const costoFacturado = importe != null && importe > 0 && remitos > 0 ? (total * Math.min(remitosConImporte, remitos)) / remitos : null
+
   const desvio = plan && (finFuente === 'real' || servicioFuente === 'real' || extraFuente === 'real')
     ? { finMin: finFuente === 'real' && finMin != null ? finMin - plan.finMin : null, costo: total - plan.costo }
     : null
@@ -277,6 +282,8 @@ export function filaCosto(e: EntradaFila): FilaCosto {
     vueltas: e.volumen.vueltas,
     importe: e.volumen.importe,
     remitosConImporte: e.volumen.remitosConImporte,
+    costoFacturado,
+    pctLogistico: costoFacturado != null && e.volumen.importe ? costoFacturado / e.volumen.importe : null,
     productividad: e.origen === 'tms' && e.plan && e.plan.paradas > 0 ? e.plan.productividad : null,
     regreso,
     regresoSinDato,
@@ -346,9 +353,9 @@ export function totalizar(filas: FilaCosto[]): Totales {
     t.bultosDemandados += f.bultosDemandados
     t.paradas += f.paradas
     t.remitos += f.remitos
-    if (f.importe != null && f.importe > 0) {
+    if (f.importe != null && f.importe > 0 && f.costoFacturado != null) {
       importe += f.importe
-      costoConImporte += f.total
+      costoConImporte += f.costoFacturado
       t.remitosConImporte += f.remitosConImporte
     }
     if (f.productividad != null && f.plan) {

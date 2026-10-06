@@ -132,6 +132,13 @@ export type FilaCosto = {
   /** Lo facturado en los remitos que llevó. null = Odoo no trae el importe. */
   importe: number | null
   remitosConImporte: number
+  /**
+   * La parte del costo que corresponde a los remitos con lo facturado (el total prorrateado por
+   * remitos): el numerador del % logístico, sobre el mismo conjunto que `importe`. null = sin importe.
+   */
+  costoFacturado: number | null
+  /** costoFacturado / importe. null = sin importe. */
+  pctLogistico: number | null
   /** % del tiempo pago que fue productivo según el plan (sólo jornadas del TMS). */
   productividad: number | null
   regreso: RegresoJornada | null
@@ -176,7 +183,10 @@ export type Totales = {
   costoPorBulto: number | null
   costoPorParada: number | null
   costoPorRemito: number | null
-  /** Costo / facturado de esas mismas jornadas (sólo las que tienen importe). null = sin dato. */
+  /**
+   * Costo / facturado sobre los mismos remitos: el costo de cada jornada se prorratea por los remitos
+   * que tienen lo facturado (remitosConImporte de `remitos`). null = sin dato.
+   */
   pctLogistico: number | null
   /** Extra / total. */
   pctExtra: number | null

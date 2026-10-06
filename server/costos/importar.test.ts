@@ -147,8 +147,10 @@ describe('importarHistoriaOdoo', () => {
     expect(t.paradas).toBe(5)
     expect(t.remitos).toBe(5)
     expect(t.costoPorBulto).toBeCloseTo(1_985_000 / 105, 6)
-    // Sólo la 101 tiene un remito con lo facturado ($ 1.000.000): 720.000 / 1.000.000.
-    expect(t.pctLogistico).toBeCloseTo(0.72, 6)
+    // Sólo la 101 tiene lo facturado, y en 1 de sus 3 remitos ($ 1.000.000): cuenta la parte de su
+    // costo que le toca a ese remito (720.000 / 3), no toda la jornada.
+    expect(t.remitosConImporte).toBe(1)
+    expect(t.pctLogistico).toBeCloseTo(240_000 / 1_000_000, 6)
     expect(t.horasPagasMin).toBe(3 * 480 + 120 + 60)
     expect(t.jornadasConExtra).toBe(2)
     expect(t.avisos.dudoso).toBe(1)

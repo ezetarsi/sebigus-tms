@@ -368,11 +368,11 @@ function Tarjetas({ d }: { d: ResumenCostos }) {
         etiqueta="% logístico"
         icono={<Percent className="size-3.5" />}
         valor={t.pctLogistico != null ? `${(t.pctLogistico * 100).toLocaleString('es-AR', { maximumFractionDigits: 1 })} %` : <span className="text-tenue">sin dato</span>}
-        ayuda="Costo de transporte sobre lo facturado en los remitos que llevó cada jornada."
+        ayuda="Costo de transporte sobre lo facturado, contando de cada jornada sólo la parte del costo de los remitos que tienen lo facturado (el costo se reparte por remito)."
         pie={
           t.pctLogistico != null ? (
             <>
-              sobre <b>{pesosCorto(t.importe)}</b> facturados en {t.remitosConImporte} remitos
+              sobre <b>{pesosCorto(t.importe)}</b> facturados en <b>{entero(t.remitosConImporte)}</b> de {entero(t.remitos)} remitos
             </>
           ) : (
             <>Odoo todavía no trae lo facturado de estos remitos (Total facturado vacío): apenas llegue, se calcula solo.</>

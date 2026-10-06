@@ -293,9 +293,10 @@ function Plata({ f }: { f: FilaCosto }) {
           </div>
         </div>
       )}
-      {f.importe != null && (
+      {f.importe != null && f.pctLogistico != null && (
         <div className="mt-3 text-xs text-suave">
-          Facturado en sus remitos: {pesos(f.importe)} ({f.remitosConImporte} de {f.remitos}) · costo logístico <b className="text-texto">{((f.total / f.importe) * 100).toFixed(1)} %</b>
+          Facturado en sus remitos: {pesos(f.importe)} ({f.remitosConImporte} de {f.remitos}) · costo logístico <b className="text-texto">{(f.pctLogistico * 100).toFixed(1)} %</b>
+          {f.remitosConImporte < f.remitos && <span className="text-tenue"> (sobre {pesos(f.costoFacturado)}, la parte del costo de esos remitos)</span>}
         </div>
       )}
     </Seccion>
