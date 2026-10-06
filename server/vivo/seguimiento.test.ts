@@ -1,7 +1,7 @@
 import { asc, eq } from 'drizzle-orm'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { crearUsuario } from '../auth'
-import { hitos, jornadas, paradas, planes } from '../db/schema'
+import { destinos, hitos, jornadas, paradas, planes } from '../db/schema'
 import { crearEntorno, ingresar, nuevoId, sembrarJornada, type Entorno } from '../chofer/prueba'
 import { fechaBA, minutoBA } from '../../shared/tiempo'
 import type { EstadoVivo } from '../../shared/chofer'
@@ -109,6 +109,63 @@ describe('seguimiento en vivo (servidor)', () => {
     // Alertas: GPS apagado y batería baja.
     const tipos = e.eventos.filter((x) => x.tipo === 'alerta').map((x) => (x.datos as { tipo: string }).tipo)
     expect(tipos).toEqual(expect.arrayContaining(['gps_apagado', 'bateria_baja']))
+  })
+
+  it('ETA en vivo entre vueltas: suma el regreso al depósito y la carga de la vuelta (con sus bultos)', async () => {
+    // C pasa a la vuelta 2; la carga es 45 min + 0,32 por bulto (C lleva 5: 46,6 min).
+    await e.db.update(paradas).set({ vuelta: 2, orden: 1 }).where(eq(paradas.id, s.paradas[2].id))
+    await e.db.update(jornadas).set({ cargaMinPorBulto: 0.32 }).where(eq(jornadas.id, s.jornada.id))
+    const yo = await ingresar(e)
+    await yo.post('/api/chofer/iniciar', { id: nuevoId(), ts: Date.now() - 65 * 60_000 })
+    const B = { lat: -34.62, lng: -58.45 }
+    // Depósito, A, B y volviendo al depósito (va por la mitad).
+    const pts = [...quieto(DEP, 0, 20)]
+    pts.push(...tramo(DEP, A, pts.at(-1)!.ts))
+    pts.push(...quieto(A, pts.at(-1)!.ts, 8))
+    pts.push(...tramo(A, B, pts.at(-1)!.ts))
+    pts.push(...quieto(B, pts.at(-1)!.ts, 6))
+    pts.push(...tramo(B, { lat: (B.lat + DEP.lat) / 2, lng: (B.lng + DEP.lng) / 2 }, pts.at(-1)!.ts))
+    const ahora = Date.now()
+    const corrimiento = ahora - 2000 - pts.at(-1)!.ts
+    for (const p of pts) p.ts += corrimiento
+    await yo.post('/api/chofer/posiciones', { posiciones: pts })
+    for (const p of s.paradas.slice(0, 2)) await e.db.update(paradas).set({ estado: 'entregada', salidaReal: new Date(ahora - 30 * 60_000) }).where(eq(paradas.id, p.id))
+
+    const seg = seguimiento(e.ctx)
+    await seg.analizar(s.jornada.id, ahora)
+    await seg.esperarRutas()
+    const r = (await seg.analizar(s.jornada.id, ahora))!
+    expect(r.eta?.paradas.map((x) => x.id)).toEqual([s.paradas[2].id])
+    // Vuelve (unos minutos), carga 46,6 y recién ahí maneja a C.
+    expect((r.eta!.paradas[0].llegada - ahora) / 60_000).toBeGreaterThan(46.6 + 5)
+  })
+
+  it('con más de 24 tramos por delante, todos tienen su manejo', async () => {
+    // 27 paradas más en una segunda vuelta: 30 paradas y el depósito en el medio.
+    const nuevos = await e.db
+      .insert(destinos)
+      .values(Array.from({ length: 27 }, (_, i) => ({ clave: `dir:x${i}`, nombre: `Cliente X${i}`, direccion: `Calle X ${i}`, lat: -34.55 - (i % 6) * 0.012, lng: -58.38 - Math.floor(i / 6) * 0.015 })))
+      .returning()
+    const extra = await e.db
+      .insert(paradas)
+      .values(nuevos.map((d, i) => ({ jornadaId: s.jornada.id, destinoId: d.id, vuelta: 2, orden: i + 1, etaLlegada: 900 + i * 15, etaSalida: 910 + i * 15 })))
+      .returning()
+    const yo = await ingresar(e)
+    await yo.post('/api/chofer/iniciar', { id: nuevoId(), ts: Date.now() - 65 * 60_000 })
+    const ahora = Date.now()
+    await yo.post('/api/chofer/posiciones', { posiciones: tramo(DEP, A, ahora - 60_000).filter((p) => p.ts <= ahora) })
+    const seg = seguimiento(e.ctx)
+    await seg.analizar(s.jornada.id, ahora)
+    await seg.esperarRutas()
+    const r = (await seg.analizar(s.jornada.id, ahora))!
+    const ps = r.eta!.paradas
+    expect(ps).toHaveLength(30)
+    const vuelta = new Map([...s.paradas.map((p) => [p.id, 1] as const), ...extra.map((p) => [p.id, 2] as const)])
+    for (let i = 1; i < ps.length; i++) {
+      if (vuelta.get(ps[i].id) !== vuelta.get(ps[i - 1].id)) continue
+      // Entre una parada y la siguiente hay manejo (antes, del tramo 25 en adelante valía 0).
+      expect(ps[i].llegada - ps[i - 1].salida).toBeGreaterThan(30_000)
+    }
   })
 
   it('ajustes de las geocercas y la calibración del tráfico', async () => {

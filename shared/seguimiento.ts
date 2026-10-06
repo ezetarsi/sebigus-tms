@@ -922,6 +922,110 @@ export function minutoDelDia(fecha: string, ms: number): number {
 /** Un nodo de lo que falta: una parada o el depósito (volver a cargar / terminar ahí). */
 export type NodoEta = { tipo: 'parada'; id: number; atencionMin: number; ventanas: Ventana[]; etaPlan: number | null } | { tipo: 'deposito'; cargaMin: number }
 
+/** Una parada como la necesita la ETA en vivo. */
+export type ParadaEta = {
+  id: number
+  vuelta: number
+  orden: number
+  lat: number | null
+  lng: number | null
+  estado: string
+  atencionMin: number
+  ventanas: Ventana[]
+  etaLlegada: number | null
+  llegadaBoton: number | null
+  salidaBoton: number | null
+  bultos: number
+}
+
+/** Minutos de carga de una vuelta: el mismo modelo que el plan (evaluar.ts). */
+export const cargaPlanificada = (cargaMin: number, cargaMinPorBulto: number, bultos: number) => cargaMin + cargaMinPorBulto * bultos
+
+/** Carga planificada de cada vuelta (número de vuelta → minutos) con los bultos de sus paradas. */
+export function cargasPorVuelta(cargaMin: number, cargaMinPorBulto: number, paradas: { vuelta: number; bultos: number }[]): Record<number, number> {
+  const bultos = new Map<number, number>()
+  for (const p of paradas) bultos.set(p.vuelta, (bultos.get(p.vuelta) ?? 0) + (Number(p.bultos) || 0))
+  return Object.fromEntries([...bultos].map(([v, b]) => [v, cargaPlanificada(cargaMin, cargaMinPorBulto, b)]))
+}
+
+/**
+ * Lo que le falta a una jornada, en orden, para la ETA en vivo: las paradas abiertas y el depósito
+ * (volver a cargar entre vueltas, la carga que falta si está cargando, y el final si termina ahí).
+ *
+ * - Una parada sale de lo que falta si el chofer la cerró, o si el GPS lo vio quedarse y irse y era
+ *   la que seguía en el orden (o se quedó por lo menos la mitad de lo que lleva atenderla): pasar
+ *   por al lado de un cliente que viene después no lo saca de la ETA.
+ * - Si la primera que falta es de una vuelta que todavía no cargó, antes va el depósito: el regreso
+ *   y la carga planificada de esa vuelta. Si está en el depósito cargando, la carga que le falta.
+ */
+export function pendientesEta(d: {
+  paradas: ParadaEta[]
+  analisis: Pick<ResultadoAnalisis, 'visitas' | 'vueltas' | 'paradaActualId' | 'paradaActualDesde'>
+  deposito: { lat: number; lng: number } | null
+  finModo: FinModo
+  cargaMin: number
+  cargaMinPorBulto: number
+  /** Instante de la citación (ms): la carga de la primera vuelta no se cuenta desde antes. */
+  citacion: number
+  ahora: number
+}): { nodos: NodoEta[]; coords: { lat: number; lng: number }[]; enCliente: { llegada: number } | null } {
+  const r = d.analisis
+  const enOrden = [...d.paradas].sort((a, b) => a.vuelta - b.vuelta || a.orden - b.orden)
+  const cargas = cargasPorVuelta(d.cargaMin, d.cargaMinPorBulto, enOrden)
+  const cargaDe = (vuelta: number) => cargas[vuelta] ?? d.cargaMin
+  const visita = new Map(r.visitas.map((v) => [v.paradaId, v]))
+
+  const hechas = new Set<number>()
+  let faltaAntes = false
+  for (const p of enOrden) {
+    const v = visita.get(p.id)
+    const porGps = v?.salida != null && (!faltaAntes || v.minutos >= Math.max(3, p.atencionMin / 2))
+    if (estaCerradaTxt(p.estado) || porGps) hechas.add(p.id)
+    else faltaAntes = true
+  }
+  const abiertas = enOrden.filter((p) => !hechas.has(p.id))
+  // Si está en una parada (GPS o botón), va primero.
+  const actual = abiertas.find((p) => p.id === r.paradaActualId) ?? abiertas.find((p) => p.estado === 'en_destino') ?? null
+  const orden = actual ? [actual, ...abiertas.filter((p) => p.id !== actual.id)] : abiertas
+  const enCliente = actual ? { llegada: (r.paradaActualId === actual.id ? r.paradaActualDesde : null) ?? actual.llegadaBoton ?? visita.get(actual.id)?.llegada ?? d.ahora } : null
+
+  const nodos: NodoEta[] = []
+  const coords: { lat: number; lng: number }[] = []
+  const deposito = (cargaMin: number) => {
+    if (!d.deposito) return
+    nodos.push({ tipo: 'deposito', cargaMin })
+    coords.push(d.deposito)
+  }
+
+  // ¿Le falta pasar por el depósito antes de la primera?
+  const primera = orden[0]
+  if (primera && !actual) {
+    const vueltaHecha = Math.max(0, ...enOrden.filter((p) => hechas.has(p.id)).map((p) => p.vuelta))
+    if (primera.vuelta > vueltaHecha) {
+      const ultimoCierre = Math.max(0, ...enOrden.filter((p) => hechas.has(p.id)).map((p) => visita.get(p.id)?.salida ?? p.salidaBoton ?? 0))
+      const enDeposito = r.vueltas.at(-1)
+      if (enDeposito?.llegadaDeposito != null && enDeposito.salida == null) {
+        // Está en el depósito: le falta lo que queda de la carga de esta vuelta.
+        const cargando = (d.ahora - Math.max(enDeposito.llegadaDeposito, d.citacion)) / 60_000
+        deposito(Math.max(0, cargaDe(primera.vuelta) - Math.max(0, cargando)))
+      } else if (vueltaHecha > 0 && !(enDeposito?.salida != null && enDeposito.salida >= ultimoCierre)) {
+        // Terminó la vuelta anterior y no volvió a cargar: vuelve al depósito y carga.
+        deposito(cargaDe(primera.vuelta))
+      }
+    }
+  }
+  let vuelta = primera?.vuelta ?? null
+  for (const p of orden) {
+    if (p.lat == null || p.lng == null) continue
+    if (vuelta != null && p.vuelta !== vuelta) deposito(cargaDe(p.vuelta))
+    vuelta = p.vuelta
+    nodos.push({ tipo: 'parada', id: p.id, atencionMin: p.atencionMin, ventanas: p.ventanas, etaPlan: p.etaLlegada })
+    coords.push({ lat: p.lat, lng: p.lng })
+  }
+  if (d.finModo === 'deposito') deposito(0)
+  return { nodos, coords, enCliente }
+}
+
 export type EtaParada = { id: number; llegada: number; salida: number; atrasoMin: number | null; fueraDeVentana: boolean }
 
 export type EtaVivo = {

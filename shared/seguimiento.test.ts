@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { AJUSTES_SEGUIMIENTO, analizarRecorrido, calcularEtaVivo, factoresSugeridos, kmLimpios, type EntradaAnalisis, type LatidoGps, type ParadaSeguimiento, type PuntoGps } from './seguimiento'
+import { AJUSTES_SEGUIMIENTO, analizarRecorrido, calcularEtaVivo, factoresSugeridos, kmLimpios, pendientesEta, type EntradaAnalisis, type LatidoGps, type NodoEta, type ParadaSeguimiento, type PuntoGps } from './seguimiento'
 
 const FECHA = '2026-10-01'
 /** ms de un minuto del día del plan (Buenos Aires). */
@@ -383,6 +383,65 @@ describe('recorrido', () => {
     const v = new Viaje(T(480), DEP).ir(B).quieto(5).ir(A).quieto(5)
     const r = analizarRecorrido(entrada(v.puntos))
     expect(r.fueraDeSecuencia).toEqual([2])
+  })
+})
+
+describe('lo que falta para la ETA en vivo (depósito y carga entre vueltas)', () => {
+  // A y B en la vuelta 1 (50 bultos cada una), C en la vuelta 2 (150 bultos). Carga: 45 min + 0,32 por bulto.
+  const conAtencion = (p: ParadaSeguimiento, bultos: number) => ({ ...p, atencionMin: 10, ventanas: [], bultos })
+  const paradasEta = (estados: Record<number, string> = {}) => [
+    conAtencion(parada(1, A, 1, 1, { estado: estados[1] ?? 'pendiente', etaLlegada: 500 }), 50),
+    conAtencion(parada(2, B, 1, 2, { estado: estados[2] ?? 'pendiente', etaLlegada: 530 }), 50),
+    conAtencion(parada(3, C, 2, 1, { estado: estados[3] ?? 'pendiente', etaLlegada: 650 }), 150),
+  ]
+  const faltan = (puntos: PuntoGps[], estados: Record<number, string> = {}, ahora = puntos.at(-1)!.ts + 1000) => {
+    const paradas = paradasEta(estados)
+    const r = analizarRecorrido(entrada(puntos, { paradas, ahora }))
+    return pendientesEta({ paradas, analisis: r, deposito: DEP, finModo: 'ultima_entrega', cargaMin: 45, cargaMinPorBulto: 0.32, citacion: T(420), ahora })
+  }
+  const resumen = (n: NodoEta) => (n.tipo === 'parada' ? n.id : `d${Math.round(n.cargaMin)}`)
+
+  it('cerró la vuelta 1 y vuelve al depósito: antes de C, el regreso y la carga de la vuelta 2 (con sus bultos)', () => {
+    const v = new Viaje(T(415), DEP).quieto(45).ir(A).quieto(10).ir(B).quieto(6).ir({ lat: -34.66, lng: -58.41 })
+    const { nodos, coords } = faltan(v.puntos, { 1: 'entregada', 2: 'entregada' })
+    expect(nodos.map(resumen)).toEqual(['d93', 3])
+    expect(coords[0]).toEqual(DEP)
+    // Con el mismo recorrido sin botones (sólo el GPS), igual.
+    expect(faltan(v.puntos).nodos.map(resumen)).toEqual(['d93', 3])
+  })
+
+  it('en el depósito cargando: le falta lo que queda de la carga', () => {
+    // Llegó 7:05; a las 7:15 lleva 10 min de los 77 de la vuelta 1 (45 + 0,32 × 100).
+    const v = new Viaje(T(425), DEP).quieto(10)
+    const { nodos } = faltan(v.puntos, {}, T(435))
+    expect(nodos.map(resumen)).toEqual(['d67', 1, 2, 'd93', 3])
+    // Llegó temprano (6:40): la carga se cuenta desde la citación.
+    expect(faltan(new Viaje(T(400), DEP).quieto(35).puntos, {}, T(435)).nodos.map(resumen)).toEqual(['d62', 1, 2, 'd93', 3])
+  })
+
+  it('ya cargó la vuelta 2 y salió: no vuelve a sumar el depósito', () => {
+    const v = new Viaje(T(415), DEP).quieto(45).ir(A).quieto(10).ir(B).quieto(6).ir(DEP).quieto(90).ir({ lat: -34.66, lng: -58.41 })
+    expect(faltan(v.puntos, { 1: 'entregada', 2: 'entregada' }).nodos.map(resumen)).toEqual([3])
+    // Y la primera vuelta, después de salir, tampoco.
+    const w = new Viaje(T(415), DEP).quieto(45).ir({ lat: -34.66, lng: -58.42 })
+    expect(faltan(w.puntos).nodos.map(resumen)).toEqual([1, 2, 'd93', 3])
+  })
+
+  it('pasar por al lado de un cliente que viene después no lo saca de lo que falta', () => {
+    // Yendo a A queda 4 min en un embotellamiento a 70 m de B; ahora está atendiendo A.
+    const v = new Viaje(T(415), DEP).quieto(45).ir({ lat: B.lat + 70 / 110_540, lng: B.lng }).quieto(4).ir(A).quieto(5)
+    const { nodos, enCliente } = faltan(v.puntos)
+    expect(nodos.map(resumen)).toEqual([1, 2, 'd93', 3])
+    expect(enCliente).not.toBeNull()
+  })
+
+  it('la ETA de C suma el regreso, la carga y el manejo', () => {
+    const v = new Viaje(T(415), DEP).quieto(45).ir(A).quieto(10).ir(B).quieto(6)
+    const ahora = v.t + 1000
+    const { nodos } = faltan(v.puntos, { 1: 'entregada', 2: 'entregada' }, ahora)
+    const eta = calcularEtaVivo({ ahora, fecha: FECHA, inicioMin: 420, pagasMin: 480, redondeo: { tipo: 'exacto' }, costoHoraExtra: 60_000, trafico: [], nodos, segundos: [600, 900], enCliente: null, finModo: 'ultima_entrega' })
+    // 10 min al depósito + 93 de carga + 15 a C.
+    expect(Math.round((eta.paradas[0].llegada - ahora) / 60_000)).toBe(118)
   })
 })
 
