@@ -5,7 +5,8 @@
  *  - Un camión que ya tiene citación no se borra: se cancela, y al confirmar se cancela su citación en Odoo.
  *  - Lo que Odoo anula o entrega no vuelve a planificado ni entra en hojas de ruta; antes de que salga el camión sale
  *    de su parada (y la parada vacía, del recorrido); con el camión ya en la calle queda donde está (Costos lo cuenta).
- *  - La sincronización no esconde un remito que el TMS soltó y que sigue en una hoja que escribió el propio TMS.
+ *  - La sincronización no esconde un remito que el TMS soltó y que sigue en un renglón que escribió el propio TMS; lo
+ *    que puso una persona sigue planificado.
  *  - Si Odoo cambia la dirección de un remito planificado: en borrador se suelta; confirmado, sigue donde está.
  *  - Mientras se escribe en Odoo el plan no vuelve a borrador.
  *
@@ -32,6 +33,7 @@ import { MARCA_RENGLON } from '../odoo/escrituraRpc'
 import { OdooJsonRpc } from '../odoo/jsonrpc'
 import { iniciarOdooFalso, type OdooFalso } from '../odoo/odooFalso'
 import { sincronizarOdoo } from '../odoo/sincronizar'
+import type { ResultadoCitaciones } from './jornadas'
 
 /** El día de Buenos Aires a `n` días de hoy (-1 = ayer). */
 const dia = (n: number) => fechaBA(new Date(Date.now() + n * 86_400_000))
@@ -402,6 +404,7 @@ describe('remitos viejos', () => {
   })
 })
 
+const rpc = () => ctx.odoo as OdooJsonRpc
 const destinosDeLaHoja = (h: HojaJornada) => h.vueltas.flatMap((x) => x.paradas.map((p) => p.destino.id)).sort()
 
 describe('un camión que ya salió (aunque el chofer no use la app)', () => {
@@ -474,6 +477,42 @@ describe('una parada que se queda sin nada antes de que salga el camión', () =>
     expect(app.vueltas.flatMap((x) => x.paradas.map((p) => p.destino.id))).toEqual([d27])
     expect(await database.db.select().from(eventos).where(and(eq(eventos.jornadaId, jb.id), eq(eventos.tipo, 'parada.sin_remitos')))).toHaveLength(1)
     expect((await filasDeCostos(database.db, { desde: F, hasta: F, jornadaId: jb.id }))[0]).toMatchObject({ paradas: 1, remitos: 2, bultos: 8 })
+  })
+})
+
+describe('lo que una persona puso en una hoja de ruta', () => {
+  it('sigue planificado aunque la citación esté en el plan del TMS; lo que puso el TMS y soltó vuelve a Pendientes', async () => {
+    const F = dia(9)
+    await nuevosRemitos([
+      [7032, 331, 3],
+      [7033, 332, 5],
+      [7034, 333, 2],
+    ])
+    const [d32, d33, d34] = [await destino(7032), await destino(7033), await destino(7034)]
+    // Una persona cita el camión en Odoo y le pone el 7032 en la hoja de ruta.
+    const cit = await rpc().ejecutar<number>('tms.citation', 'create', [{ date: F, empresa_id: 209, transport_id: 594, service_id: 10, area: 'pg', hour_citation: 6.5 }])
+    const hoja = await rpc().ejecutar<number>('tms.roadmap', 'create', [{ date: F, area: 'pg', citation_id: cit, transport_id: 594 }])
+    await rpc().ejecutar('tms.roadmap.line', 'create', [{ roadmap_id: hoja, tms_stock_picking_id: 7032, type_roadmap: 'delivery' }])
+    await rpc().ejecutar('tms.citation', 'action_post', [[cit]])
+    // El analista la trae al plan.
+    expect((await api<{ resultado: ResultadoCitaciones }>('POST', `/api/planes/${F}/citaciones`, {})).json.resultado.creadas).toBe(1)
+    expect(jornadaDe(await plan(F), v.b).odooCitacionId).toBe(cit)
+    await sincronizar()
+    expect(await pedido(7032)).toMatchObject({ estado: 'planificado', paradaId: null })
+    expect((await plan(F)).destinos.some((d) => d.id === d32)).toBe(false)
+
+    // El TMS escribe lo suyo en esa citación y después suelta un remito: ése vuelve a Pendientes; el de la persona, no.
+    await asignar(F, [[v.b, [d33, d34]]])
+    await confirmar(F)
+    expect(renglonesDe(cit)).toEqual([7033, 7034])
+    expect((await api('POST', `/api/planes/${F}/borrador`, {})).status).toBe(200)
+    await asignar(F, [[v.b, [d33]]])
+    await sincronizar()
+    expect(await pedido(7034)).toMatchObject({ estado: 'pendiente', paradaId: null })
+    expect(await pedido(7032)).toMatchObject({ estado: 'planificado', paradaId: null })
+    await confirmar(F)
+    expect(renglonesDe(cit)).toEqual([7033])
+    expect(odoo.registro('tms.stock.picking', 7032)!.tms_citation_id).toBe(cit)
   })
 })
 

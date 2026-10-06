@@ -1,14 +1,15 @@
 /**
  * aplicarLectura (Odoo → TMS) contra PGlite en memoria: cómo se arman los destinos a partir de los remitos y qué pasa
- * con los que ya están en una parada.
+ * con los que ya están en una parada o en una hoja de ruta de Odoo.
  */
 import { eq } from 'drizzle-orm'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { openDatabase, type Database } from '../db/client'
 import { destinos, jornadas, paradas, pedidos, planes, vehiculos } from '../db/schema'
 import { instanteBA } from '../../shared/tiempo'
+import { MARCA_RENGLON } from './escrituraRpc'
 import { aplicarLectura, numeroDeCalle } from './sincronizar'
-import type { ContactoOdoo, LecturaOdoo, RemitoOdoo } from './tipos'
+import type { ContactoOdoo, LecturaOdoo, LineaHojaRutaOdoo, RemitoOdoo } from './tipos'
 
 let database: Database
 
@@ -218,5 +219,37 @@ describe('lo que Odoo entrega o anula de un camión con el plan confirmado', () 
     await manana.entregar(instanteBA('2026-09-24', 15 * 60))
     expect(await manana.fila()).toMatchObject({ estado: 'entregado', paradaId: null })
     expect(await manana.laParada()).toBeUndefined()
+  })
+})
+
+describe('remitos en una hoja de ruta de Odoo', () => {
+  const renglon = (id: number, name: string): LineaHojaRutaOdoo => ({
+    id,
+    roadmap_id: 60,
+    tms_stock_picking_id: null,
+    partner_id: null,
+    in_ruta: '1',
+    direction: null,
+    type_roadmap: 'delivery',
+    bulk_defendant: 1,
+    bulk_picking: 0,
+    is_canceled: false,
+    name,
+  })
+
+  it('uno en un renglón del TMS que el TMS ya soltó sigue pendiente; uno que puso una persona, planificado', async () => {
+    const db = database.db
+    // La citación 70 es de una jornada del TMS (se trajo con "Traer citaciones"): no por eso todo lo que tiene es del TMS.
+    const [v] = await db.insert(vehiculos).values({ nombre: 'Camión de la citación 70' }).returning()
+    const [p] = await db.insert(planes).values({ fecha: '2026-09-27' }).returning()
+    await db.insert(jornadas).values({ planId: p.id, vehiculoId: v.id, color: '#00a8e2', odooCitacionId: 70, redondeo: { tipo: 'exacto' } })
+    const cs = [contacto(4100, 'KIOSCO DEL TMS', 'Uriburu 900'), contacto(4101, 'KIOSCO A MANO', 'Uriburu 950')]
+    const enHoja = (linea: number) => ({ tms_roadmap_line_id: linea, tms_roadmap_id: 60, tms_citation_id: 70 })
+    const l = lectura([remito(60, 4100, 'Uriburu 900, CABA', enHoja(801)), remito(61, 4101, 'Uriburu 950, CABA', enHoja(802))], cs)
+    l.lineasHojaRuta = [renglon(801, MARCA_RENGLON), renglon(802, 'New')]
+    await aplicarLectura(db, l)
+    const estado = async (odooId: number) => (await db.select().from(pedidos).where(eq(pedidos.odooId, odooId)))[0].estado
+    expect(await estado(60)).toBe('pendiente')
+    expect(await estado(61)).toBe('planificado')
   })
 })

@@ -325,3 +325,21 @@ describe('lo que ya viajó', () => {
     expect(renglones).toEqual([13263, 13264])
   })
 })
+
+describe('leer los renglones', () => {
+  it('trae la Etiqueta de cada renglón y el de un remito abierto aunque su citación sea vieja', async () => {
+    const reciente = new Date().toISOString().slice(0, 19).replace('T', ' ')
+    for (const r of odoo.tabla('tms.stock.picking')) r.create_date = reciente
+    const c = cliente()
+    await c.escribirJornada(jornada())
+    // Una citación de hace meses, cargada a mano, con el 13266 en su hoja.
+    const vieja = await c.ejecutar<number>('tms.citation', 'create', [{ date: '2025-12-01', empresa_id: 209, transport_id: 592, service_id: 10, area: 'pg', hour_citation: 7 }])
+    const hoja = await c.ejecutar<number>('tms.roadmap', 'create', [{ date: '2025-12-01', area: 'pg', citation_id: vieja }])
+    const linea = await c.ejecutar<number>('tms.roadmap.line', 'create', [{ roadmap_id: hoja, tms_stock_picking_id: 13266, type_roadmap: 'delivery' }])
+    const l = await c.leer({ remitos: [13266] })
+    const nombres = new Map((l.lineasHojaRuta ?? []).map((x) => [x.tms_stock_picking_id, x.name]))
+    expect(nombres.get(13263)).toBe(MARCA_RENGLON)
+    expect(nombres.get(13266)).toBe('New')
+    expect(l.lineasHojaRuta?.find((x) => x.id === linea)).toBeDefined()
+  })
+})

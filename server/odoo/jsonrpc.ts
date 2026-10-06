@@ -33,6 +33,21 @@ const m2o = (v: unknown): number | null => (Array.isArray(v) ? (v[0] as number) 
 const nom = (v: unknown): string | null => (Array.isArray(v) ? (v[1] as string) : null)
 const txt = (v: unknown): string | null => (typeof v === 'string' && v ? v : null)
 
+const CAMPOS_RENGLON = ['name', 'roadmap_id', 'tms_stock_picking_id', 'partner_id', 'in_ruta', 'direction', 'type_roadmap', 'bulk_defendant', 'bulk_picking', 'is_canceled']
+const renglon = (l: Record<string, unknown>): LineaHojaRutaOdoo => ({
+  id: l.id as number,
+  roadmap_id: m2o(l.roadmap_id)!,
+  tms_stock_picking_id: m2o(l.tms_stock_picking_id),
+  partner_id: m2o(l.partner_id),
+  in_ruta: txt(l.in_ruta),
+  direction: txt(l.direction),
+  type_roadmap: txt(l.type_roadmap),
+  bulk_defendant: (l.bulk_defendant as number) ?? null,
+  bulk_picking: (l.bulk_picking as number) ?? null,
+  is_canceled: Boolean(l.is_canceled),
+  name: txt(l.name),
+})
+
 export class OdooJsonRpc implements OdooTms {
   readonly modo = 'jsonrpc' as const
   private uid: number | null = null
@@ -197,6 +212,13 @@ export class OdooJsonRpc implements OdooTms {
       observations: txt(c.observations),
     }))
     const { hojasRuta, lineasHojaRuta } = await this.leerHojasRuta(citaciones.map((c) => c.id))
+    // El renglón de cada remito que está en una hoja de ruta (la sincronización mira si lo escribió el TMS): los de
+    // citaciones más viejas que la ventana se leen aparte, por id. Van al final: no son de ninguna hoja leída.
+    const leidas = new Set(lineasHojaRuta.map((x) => x.id))
+    const faltan = [...new Set(remitos.map((r) => r.tms_roadmap_line_id).filter((id): id is number => id != null && !leidas.has(id)))]
+    for (let i = 0; i < faltan.length; i += 500) {
+      lineasHojaRuta.push(...(await this.leerTodo('tms.roadmap.line', [['id', 'in', faltan.slice(i, i + 500)]], CAMPOS_RENGLON)).map(renglon))
+    }
     return { momento: new Date().toISOString(), remitos, contactos, transportistas, vehiculos, servicios, citaciones, hojasRuta, lineasHojaRuta }
   }
 
@@ -219,22 +241,8 @@ export class OdooJsonRpc implements OdooTms {
       observations: txt(h.observations),
     }))
     if (!hojasRuta.length) return { hojasRuta, lineasHojaRuta: [] }
-    const lineasCrudas = await this.leerTodo('tms.roadmap.line', [['roadmap_id', 'in', hojasRuta.map((h) => h.id)]], [
-      'roadmap_id', 'tms_stock_picking_id', 'partner_id', 'in_ruta', 'direction', 'type_roadmap', 'bulk_defendant', 'bulk_picking', 'is_canceled',
-    ])
-    const lineasHojaRuta: LineaHojaRutaOdoo[] = lineasCrudas.map((l) => ({
-      id: l.id as number,
-      roadmap_id: m2o(l.roadmap_id)!,
-      tms_stock_picking_id: m2o(l.tms_stock_picking_id),
-      partner_id: m2o(l.partner_id),
-      in_ruta: txt(l.in_ruta),
-      direction: txt(l.direction),
-      type_roadmap: txt(l.type_roadmap),
-      bulk_defendant: (l.bulk_defendant as number) ?? null,
-      bulk_picking: (l.bulk_picking as number) ?? null,
-      is_canceled: Boolean(l.is_canceled),
-    }))
-    return { hojasRuta, lineasHojaRuta }
+    const lineasCrudas = await this.leerTodo('tms.roadmap.line', [['roadmap_id', 'in', hojasRuta.map((h) => h.id)]], CAMPOS_RENGLON)
+    return { hojasRuta, lineasHojaRuta: lineasCrudas.map(renglon) }
   }
 
   async escribirJornada(j: JornadaParaOdoo): Promise<ResultadoJornada> {

@@ -127,6 +127,8 @@ export type LineaHojaRutaOdoo = {
   bulk_defendant: number | null
   bulk_picking: number | null
   is_canceled: boolean | null
+  /** Etiqueta del renglón: los que escribe el TMS dicen "TMS" (escrituraRpc.ts, MARCA_RENGLON). */
+  name?: string | null
 }
 
 export type LecturaOdoo = {

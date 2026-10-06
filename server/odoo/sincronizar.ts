@@ -1,7 +1,7 @@
 /**
  * Odoo → TMS: trae transportistas, vehículos, destinos y remitos. Idempotente (upserts por id de
  * Odoo). Lo que el TMS ya planificó (pedido con parada) no lo pisa con el "pendiente" de Odoo, y un
- * remito que el TMS soltó no pasa a "planificado" por la hoja de ruta que escribió el propio TMS.
+ * remito que el TMS soltó no pasa a "planificado" por un renglón de hoja de ruta que escribió el propio TMS.
  * Lo que Odoo anula o entrega antes de que salga el camión sale de su parada (y una parada que se queda sin
  * nada que entregar sale del recorrido); lo de un camión que ya salió queda donde está: es historia.
  *
@@ -14,12 +14,13 @@
  */
 import { and, asc, eq, inArray, isNotNull, isNull, sql } from 'drizzle-orm'
 import type { Db } from '../db/client'
-import { destinos, eventos, jornadas, paradas, pedidos, sincronizaciones, transportistas, vehiculos, type EstadoPedido } from '../db/schema'
+import { destinos, eventos, paradas, pedidos, sincronizaciones, transportistas, vehiculos, type EstadoPedido } from '../db/schema'
 import type { Logger } from '../log'
 import { normalizarClave, partirDireccion } from '../geo/geocodificador'
 import { clasificarEntrega, esRepartoPropio, fueraDeZona, RX_RETIRO } from '../../shared/alcance'
 import { fechaBA, minutoBA } from '../../shared/tiempo'
 import { leerZona } from '../zona'
+import { MARCA_RENGLON } from './escrituraRpc'
 import type { ContactoOdoo, LecturaOdoo, OdooTms, RemitoOdoo } from './tipos'
 
 export type ResumenSync = {
@@ -242,19 +243,18 @@ export async function aplicarLectura(db: Db, l: LecturaOdoo, opciones: { ahora?:
     return recordar(nuevo.id)
   }
 
-  // Las citaciones que escribió el propio TMS (jornadas del planificador, también las que se sacaron del plan y
-  // esperan que se cancele su citación). Un remito en una hoja de ruta de esas está "planificado" porque lo puso el
-  // TMS: si el TMS ya lo soltó (no tiene parada), sigue pendiente hasta que la próxima confirmación limpie Odoo.
-  const citacionesTms = new Set(
-    (await db.select({ id: jornadas.odooCitacionId }).from(jornadas).where(and(eq(jornadas.origen, 'tms'), isNotNull(jornadas.odooCitacionId)))).map((f) => f.id!),
-  )
+  // Los renglones de hoja de ruta que escribió el propio TMS (llevan "TMS" en su Etiqueta). Un remito en uno de esos
+  // está "planificado" porque lo puso el TMS: si el TMS ya lo soltó (no tiene parada), sigue pendiente hasta que la
+  // próxima escritura limpie Odoo. Uno que puso una persona (aunque sea en una citación que creó el TMS, o en una que
+  // se trajo con "Traer citaciones") está planificado de verdad: lo decidió alguien en Odoo.
+  const renglonesTms = new Set((l.lineasHojaRuta ?? []).filter((x) => x.name === MARCA_RENGLON).map((x) => x.id))
 
   let pendientes = 0
   for (const r of l.remitos) {
     const destinoId = await destinoDe(r)
     const cliente = contactos.get(r.partner_id ?? -1)
     const segunOdoo = estadoDesdeOdoo(r)
-    const deHojaDelTms = segunOdoo === 'planificado' && r.tms_citation_id != null && citacionesTms.has(r.tms_citation_id)
+    const deHojaDelTms = segunOdoo === 'planificado' && r.tms_roadmap_line_id != null && renglonesTms.has(r.tms_roadmap_line_id)
     const estado: EstadoPedido = deHojaDelTms ? 'pendiente' : segunOdoo
     if (estado === 'pendiente') pendientes++
     const valores = {
