@@ -5,7 +5,7 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import type { Hono } from 'hono'
 import { crearApp } from './app'
-import { crearUsuario, FRENO } from './auth'
+import { crearUsuario, FRENO, FRENO_GLOBAL_CODIGOS, reiniciarFrenos } from './auth'
 import { Bus } from './bus'
 import { loadConfig } from './config'
 import type { AppEnv, Contexto } from './contexto'
@@ -128,6 +128,26 @@ describe('código de la jornada del chofer', () => {
 
   it('el de pasado mañana todavía no (el código no anda dando vueltas días antes)', async () => {
     expect((await entrar('444444')).status).toBe(404)
+  })
+})
+
+describe('códigos de chofer desde muchas IPs', () => {
+  it('pasado el tope de todos los códigos equivocados juntos, cada IP tiene un solo intento; el código bueno sigue entrando', async () => {
+    reiniciarFrenos()
+    const probar = (codigo: string, ip: string) =>
+      app.request('/api/chofer/ingresar', { method: 'POST', headers: { ...json, 'x-real-ip': ip }, body: JSON.stringify({ codigo }) })
+    // Una botnet: 2 códigos equivocados por IP, muchas IPs.
+    const ips = Math.ceil(FRENO_GLOBAL_CODIGOS.maximo / 2)
+    for (let i = 0; i < ips; i++) {
+      expect((await probar(String(600000 + 2 * i), `30.0.${i >> 8}.${i & 255}`)).status).toBe(404)
+      expect((await probar(String(600001 + 2 * i), `30.0.${i >> 8}.${i & 255}`)).status).toBe(404)
+    }
+    // Una IP nueva: el primer equivocado se mira, el segundo ya no.
+    expect((await probar('700000', '31.0.0.1')).status).toBe(404)
+    expect((await probar('700001', '31.0.0.1')).status).toBe(429)
+    // El chofer que pone bien su código entra igual.
+    expect((await probar('222222', '32.0.0.1')).status).toBe(200)
+    reiniciarFrenos()
   })
 })
 

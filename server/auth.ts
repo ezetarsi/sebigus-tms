@@ -213,6 +213,25 @@ export const FRENO = { maximo: 10, ventanaMs: 15 * 60_000 }
 const intentos = new Map<string, { n: number; desde: number }>()
 let podadoEn = 0
 
+/**
+ * Tope de TODOS los códigos de chofer equivocados juntos (de cualquier IP) en la ventana. Con muchas IPs (una botnet)
+ * el freno por IP no alcanza: pasado este tope, cada IP tiene un solo intento fallido por ventana (el chofer que pone
+ * bien su código sigue entrando: lo que sale bien no gasta intentos).
+ */
+export const FRENO_GLOBAL_CODIGOS = { maximo: 200, porIp: 1 }
+let fallosCodigos = { n: 0, desde: 0, avisado: false }
+
+function codigosBajoAtaque(ahora: number): boolean {
+  if (ahora - fallosCodigos.desde > FRENO.ventanaMs) fallosCodigos = { n: 0, desde: ahora, avisado: false }
+  return fallosCodigos.n >= FRENO_GLOBAL_CODIGOS.maximo
+}
+
+/** Para los tests: arranca de cero los frenos. */
+export function reiniciarFrenos() {
+  intentos.clear()
+  fallosCodigos = { n: 0, desde: 0, avisado: false }
+}
+
 function podar(ahora: number) {
   if (ahora - podadoEn < 60_000) return
   podadoEn = ahora
@@ -220,14 +239,14 @@ function podar(ahora: number) {
 }
 
 /** Reserva un intento. false = ya se pasó del límite: contestar 429 sin mirar nada. */
-export function reservarIntento(clave: string, ahora = Date.now()): boolean {
+export function reservarIntento(clave: string, ahora = Date.now(), maximo = FRENO.maximo): boolean {
   podar(ahora)
   let r = intentos.get(clave)
   if (!r || ahora - r.desde > FRENO.ventanaMs) {
     r = { n: 0, desde: ahora }
     intentos.set(clave, r)
   }
-  if (r.n >= FRENO.maximo) return false
+  if (r.n >= maximo) return false
   r.n++
   return true
 }
@@ -343,7 +362,8 @@ export function registrarAuth(app: Hono<AppEnv>, ctx: Contexto): void {
    */
   app.post('/api/chofer/ingresar', async (c) => {
     const clave = `c:${ipDe(c)}`
-    if (!reservarIntento(clave)) return c.json({ error: DEMASIADOS }, 429)
+    const ataque = codigosBajoAtaque(Date.now())
+    if (!reservarIntento(clave, Date.now(), ataque ? FRENO_GLOBAL_CODIGOS.porIp : FRENO.maximo)) return c.json({ error: DEMASIADOS }, 429)
     const body = z.object({ codigo: z.string().regex(/^\d{6}$/), nombre: z.string().max(80).optional() }).safeParse(await c.req.json().catch(() => null))
     if (!body.success) {
       devolverIntento(clave)
@@ -365,7 +385,14 @@ export function registrarAuth(app: Hono<AppEnv>, ctx: Contexto): void {
           lte(planes.fecha, hasta),
         ),
       )
-    if (!j) return c.json({ error: 'No encontré una jornada confirmada de hoy con ese código.' }, 404)
+    if (!j) {
+      fallosCodigos.n++
+      if (fallosCodigos.n >= FRENO_GLOBAL_CODIGOS.maximo && !fallosCodigos.avisado) {
+        fallosCodigos.avisado = true
+        ctx.log.warn(`Ingreso de choferes: ${fallosCodigos.n} códigos equivocados en 15 minutos (¿están probando códigos?). Cada IP tiene un solo intento hasta que baje.`)
+      }
+      return c.json({ error: 'No encontré una jornada confirmada de hoy con ese código.' }, 404)
+    }
     devolverIntento(clave)
     const token = nuevoToken()
     await db.insert(dispositivos).values({
