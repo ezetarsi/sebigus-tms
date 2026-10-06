@@ -4,7 +4,8 @@
  * esto lo cuida sin compilar (la lógica nativa tiene sus tests en android/app/src/test).
  */
 import fs from 'node:fs'
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
+import { normalizarServidor } from '../src/pages/chofer/conexion'
 
 const leer = (ruta: string) => fs.readFileSync(new URL(`../${ruta}`, import.meta.url), 'utf8')
 /** El XML sin comentarios (los comentarios explican y nombran cosas que no están declaradas). */
@@ -32,5 +33,36 @@ describe('manifiesto de la app Android', () => {
     expect(receptor).toContain('android.intent.action.BOOT_COMPLETED')
     expect(receptor).toContain('android.intent.action.MY_PACKAGE_REPLACED')
     expect(manifiesto).toMatch(/uses-permission\s+android:name="android\.permission\.RECEIVE_BOOT_COMPLETED"/)
+  })
+})
+
+describe('servidor de desarrollo (http) desde el diálogo "Servidor"', () => {
+  afterEach(() => {
+    delete process.env.RUTAS_SEBIGUS_DEBUG
+    vi.resetModules()
+  })
+
+  it('el APK debug permite http; el de release sigue sólo con https', () => {
+    const debug = sinComentarios(leer('android/app/src/debug/AndroidManifest.xml'))
+    expect(debug).toMatch(/android:networkSecurityConfig="@xml\/red_debug"/)
+    expect(sinComentarios(leer('android/app/src/debug/res/xml/red_debug.xml'))).toMatch(/cleartextTrafficPermitted="true"/)
+    expect(manifiesto).not.toMatch(/usesCleartextTraffic="true"|networkSecurityConfig/)
+    expect(fs.existsSync(new URL('../android/app/src/main/res/xml/red_debug.xml', import.meta.url))).toBe(false)
+  })
+
+  it('contenido mixto (https://localhost → http://) sólo al sincronizar el APK debug', async () => {
+    const { default: release } = await import('../capacitor.config')
+    expect(release.android?.allowMixedContent).toBe(false)
+    vi.resetModules()
+    process.env.RUTAS_SEBIGUS_DEBUG = '1'
+    const { default: debug } = await import('../capacitor.config')
+    expect(debug.android?.allowMixedContent).toBe(true)
+    expect(leer('scripts/android-build.sh')).toMatch(/RUTAS_SEBIGUS_DEBUG="\$\(\[ "\$TIPO" = debug \] && echo 1 \|\| echo 0\)" npx cap sync android/)
+  })
+
+  it('una dirección sin esquema va con https:// (no relativa a https://localhost)', () => {
+    expect(normalizarServidor(' 192.168.0.10:8799/ ')).toBe('https://192.168.0.10:8799')
+    expect(normalizarServidor('http://192.168.0.10:8799')).toBe('http://192.168.0.10:8799')
+    expect(normalizarServidor('https://tms.sebigus.com.ar/')).toBe('https://tms.sebigus.com.ar')
   })
 })

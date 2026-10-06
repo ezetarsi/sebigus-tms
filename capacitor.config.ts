@@ -16,7 +16,13 @@ import type { CapacitorConfig } from '@capacitor/cli'
  *    consulta de IMAGE_CAPTURE (Android 11+) y NO el permiso CAMERA, que no hace falta.
  *
  * Compilar: bash scripts/android-build.sh (APK debug; release si está la keystore en C:\tms-keys).
+ *
+ * Servidor de desarrollo (http): sólo el APK debug lo permite. El build script sincroniza con
+ * RUTAS_SEBIGUS_DEBUG=1, que habilita el contenido mixto (la web corre en https://localhost y un fetch a
+ * http:// se bloquearía), y android/app/src/debug permite el http sin cifrar. El release, sólo https.
  */
+const debug = process.env.RUTAS_SEBIGUS_DEBUG === '1'
+
 const config: CapacitorConfig = {
   appId: 'ar.com.sebigus.tms',
   appName: 'Rutas Sebigus',
@@ -29,6 +35,7 @@ const config: CapacitorConfig = {
     // La web sabe que está en la app (y con qué versión) por el user agent.
     appendUserAgent: 'RutasSebigus/0.2.0',
     backgroundColor: '#f6f2ec',
+    allowMixedContent: debug,
   },
 }
 

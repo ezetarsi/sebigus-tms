@@ -30,8 +30,14 @@ export function servidorConfigurado(): string {
   return ls()?.getItem(CLAVE_API) || API_POR_DEFECTO
 }
 
+/** Lo que se escribe en el diálogo "Servidor": sin esquema va https:// (si no, quedaba relativa a https://localhost). */
+export function normalizarServidor(url: string): string {
+  const u = url.trim().replace(/\/+$/, '')
+  return /^https?:\/\//i.test(u) ? u : `https://${u}`
+}
+
 export function configurarServidor(url: string | null) {
-  if (url) ls()?.setItem(CLAVE_API, url.trim().replace(/\/$/, ''))
+  if (url?.trim()) ls()?.setItem(CLAVE_API, normalizarServidor(url))
   else ls()?.removeItem(CLAVE_API)
 }
 
