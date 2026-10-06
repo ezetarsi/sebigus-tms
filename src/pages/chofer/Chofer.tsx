@@ -2,10 +2,10 @@
  * App del chofer (/chofer, y empaquetada en la app Android "Rutas Sebigus").
  *
  * Entra con el código de 6 dígitos de su jornada. Ve la ruta del día (mapa + la parada que toca),
- * navega con Google Maps o Waze, marca Llegué / Entregué (con foto del remito) / No pude, carga
- * gastos y al final toca Terminé: la jornada termina en la última entrega. Funciona sin señal: todo
- * va a una cola guardada en el teléfono que se manda sola cuando vuelve la conexión, y la ruta queda
- * guardada para abrir sin internet.
+ * navega con Google Maps o Waze, marca Llegué / Entregué (con las fotos del remito firmado) / No
+ * pude, carga gastos y al final toca Terminé: la jornada termina en la última entrega. Funciona sin
+ * señal: todo va a una cola guardada en el teléfono que se manda sola cuando vuelve la conexión (las
+ * fotos también: la cabecera dice cómo va la subida), y la ruta queda guardada para abrir sin internet.
  */
 import { CheckCircle2, Clock, CloudOff, Flag, Loader2, Menu, Package, Play, RefreshCw, Route, TriangleAlert, Truck, WifiOff } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useState } from 'react'
@@ -21,7 +21,9 @@ import { cola, pausaDe, rechazadasDeVerdad, useCola, type EstadoCola } from './c
 import { direccionLegible, nombreLegible } from './destino'
 import { esSinConexion, esSinSesion, guardarSesion, leerSesion, nuevoId, pedir, type Sesion } from './conexion'
 import { aplicarOp, enEspera, fusionar, hastaDeJornada, numeroDe, paradaActual, progreso, rastreoActivo, todasLasParadas, vuelveACargar } from './estado'
+import type { FotoLista } from './foto'
 import { HojaEntrega, HojaGastos, HojaNoPude } from './Formularios'
+import { FotosDeParada, IndicadorFotos } from './FotosRemito'
 import { avisoDelRastreo, useGps, usePuntosSinMandar } from './gps'
 import { ChipEnvio, HojaMenu, HojaParadas, HojaPendientes } from './Listas'
 import { MapaRuta } from './MapaRuta'
@@ -247,9 +249,9 @@ function PantallaJornada({ sesion, oscuro, alternarTema, alVencer, alSalir }: { 
   }, [aviso])
 
   const hacer = useCallback(
-    async (op: OpChofer, foto: Blob | null = null) => {
+    async (op: OpChofer, adjunto: FotoLista[] | Blob | null = null) => {
       vibrar(35)
-      await cola.agregar(op, foto)
+      await cola.agregar(op, adjunto)
       const sinSenal = !navigator.onLine || cola.actual.sinConexion
       const textos: Partial<Record<OpChofer['tipo'], string>> = {
         entregada: '¡Entrega registrada!',
@@ -258,7 +260,18 @@ function PantallaJornada({ sesion, oscuro, alternarTema, alVencer, alSalir }: { 
         iniciar: '¡Buen viaje!',
       }
       const t = textos[op.tipo]
-      if (t) setAviso({ texto: t, detalle: sinSenal ? 'Sin señal: se manda solo cuando vuelva.' : undefined, n: Date.now() })
+      const fotos = Array.isArray(adjunto) ? adjunto.length : 0
+      const queFotos = fotos === 1 ? 'la foto' : `las ${fotos} fotos`
+      const detalle = sinSenal
+        ? fotos
+          ? `Sin señal: la entrega y ${queFotos} se mandan solas cuando vuelva.`
+          : 'Sin señal: se manda solo cuando vuelva.'
+        : fotos
+          ? `Subiendo ${queFotos}: podés seguir.`
+          : op.tipo === 'entregada' && op.sinFoto
+            ? 'Sin foto del remito: logística recibe el aviso.'
+            : undefined
+      if (t) setAviso({ texto: t, detalle, n: Date.now() })
     },
     [],
   )
@@ -347,6 +360,7 @@ function PantallaJornada({ sesion, oscuro, alternarTema, alVencer, alSalir }: { 
             {pr.cerradas}/{pr.total}
           </div>
         </div>
+        <IndicadorFotos c={c} jornadaId={sesion.jornadaId} alTocar={() => setHoja('pendientes')} />
         {noGuardadas > 0 && (
           <button onClick={() => setHoja('pendientes')} className="mt-2 flex w-full items-center gap-2 rounded-lg bg-rojo/15 px-3 py-1.5 text-left text-sm font-semibold text-rojo active:scale-[0.99]">
             <TriangleAlert className="size-4 shrink-0" />
@@ -436,7 +450,7 @@ function PantallaJornada({ sesion, oscuro, alternarTema, alVencer, alSalir }: { 
         }}
         puedeTerminar={j.estado === 'en_curso' && !todoCerrado && !espera}
       />
-      <HojaDetalleParada j={j} p={elegidaP} abierta={hoja === 'parada'} alCerrar={cerrar} hacer={hacer} alEntregar={() => abrir('entrega', elegidaP?.id ?? null)} alNoPude={() => abrir('nopude', elegidaP?.id ?? null)} ahora={ahora} />
+      <HojaDetalleParada j={j} p={elegidaP} c={c} token={sesion.token} abierta={hoja === 'parada'} alCerrar={cerrar} hacer={hacer} alEntregar={() => abrir('entrega', elegidaP?.id ?? null)} alNoPude={() => abrir('nopude', elegidaP?.id ?? null)} ahora={ahora} />
       <HojaTerminar j={j} abierta={hoja === 'terminar'} alCerrar={cerrar} alConfirmar={() => void hacer({ tipo: 'terminar', id: nuevoId(), ts: ahoraMs(), lat: gps.posicion?.lat, lng: gps.posicion?.lng }).then(cerrar)} />
     </div>
   )
@@ -567,6 +581,8 @@ function HojaTerminar({ j, abierta, alCerrar, alConfirmar }: { j: MiJornada; abi
 function HojaDetalleParada({
   j,
   p,
+  c,
+  token,
   abierta,
   alCerrar,
   hacer,
@@ -576,6 +592,8 @@ function HojaDetalleParada({
 }: {
   j: MiJornada
   p: ParadaChofer | null
+  c: EstadoCola
+  token: string
   abierta: boolean
   alCerrar: () => void
   hacer: (op: OpChofer) => Promise<void>
@@ -599,6 +617,7 @@ function HojaDetalleParada({
             {p.receptor && <div className="text-base text-suave">Recibió: {p.receptor}</div>}
             {p.bultosEntregados != null && p.estado !== 'no_entregada' && <div className="text-base text-suave">{fmtBultos(p.bultosEntregados)} de {fmtBultos(p.bultos)}</div>}
           </div>
+          <FotosDeParada p={p} c={c} token={token} />
           <div className="grid grid-cols-2 gap-2">
             <BotonGrande chico variante="secundario" onClick={alEntregar}>
               Fue entregada
@@ -629,11 +648,15 @@ function HojaDetalleParada({
 function PantallaFin({ j, c, alSalir, alVerPendientes, hoja }: { j: MiJornada; c: EstadoCola; alSalir: () => void; alVerPendientes: () => void; hoja: React.ReactNode }) {
   const pr = progreso(j)
   const gastos = j.gastos.reduce((s, g) => s + g.importe, 0)
-  const sinEnviar = c.items.length
+  const fotos = c.items.filter((x) => x.op.tipo === 'foto').length
+  const sinEnviar = c.items.length - fotos
   // Los puntos del recorrido que el GPS de la app todavía tiene en el teléfono (sin señal en la última entrega).
   const puntos = usePuntosSinMandar(true) ?? 0
   const noGuardadas = rechazadasDeVerdad(c).length
-  const falta = [sinEnviar ? cosas(sinEnviar) : null, puntos ? `${entero(puntos)} ${puntos === 1 ? 'punto' : 'puntos'} del recorrido` : null].filter(Boolean).join(' y ')
+  const falta = [sinEnviar ? cosas(sinEnviar) : null, fotos ? (fotos === 1 ? '1 foto del remito' : `${fotos} fotos de remitos`) : null, puntos ? `${entero(puntos)} ${puntos === 1 ? 'punto' : 'puntos'} del recorrido` : null]
+    .filter(Boolean)
+    .join(', ')
+    .replace(/, ([^,]*)$/, ' y $1')
   const ultimaEntrega = j.finModo === 'ultima_entrega'
   const pago = j.real?.pagoMin
   return (

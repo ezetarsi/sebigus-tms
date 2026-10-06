@@ -1,22 +1,35 @@
 /**
- * Los formularios cortos del chofer: Entregué (remitos, bultos, quién recibe, foto del remito
- * firmado), No pude (motivo) y Gastos (peaje, estacionamiento…). Todo va a la cola: anda sin señal.
+ * Los formularios cortos del chofer: Entregué (remitos, bultos, las fotos del remito firmado y quién
+ * recibe), No pude (motivo) y Gastos (peaje, estacionamiento…). Todo va a la cola: anda sin señal.
+ *
+ * La foto del remito firmado es obligatoria para cerrar la entrega (una por remito, o varios juntos):
+ * si no se puede sacar, "No puedo sacar la foto" pide el motivo y la entrega se cierra igual. Las
+ * fotos que va sacando quedan guardadas en el teléfono hasta confirmar (si Android cierra la app con
+ * la cámara abierta, al volver están).
  */
 import { AnimatePresence, motion } from 'motion/react'
 import { Camera, Check, CheckCircle2, CircleDollarSign, ImagePlus, Minus, Plus, RotateCcw } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { cn } from '@/lib/cn'
 import { ahoraMs } from '@/lib/reloj'
-import { MOTIVOS, TIPOS_GASTO, type GastoChofer, type MotivoNoEntrega, type OpChofer, type ParadaChofer, type TipoGastoChofer } from '@shared/chofer'
+import { MOTIVOS, TIPOS_GASTO, type GastoChofer, type MotivoNoEntrega, type OpChofer, type ParadaChofer, type SinFotoRemito, type TipoGastoChofer } from '@shared/chofer'
+import { borrar, guardar, leer } from './almacen'
 import { cola } from './cola'
 import { nuevoId } from './conexion'
 import { nombreLegible } from './destino'
-import { achicarFoto } from './foto'
+import { chequearEntrega, claveBorrador, VIGENCIA_BORRADOR_MS } from './entrega'
+import { tieneFotosDelRemito } from './estado'
+import { achicarFoto, hacerMiniatura, type FotoLista } from './foto'
+import { CampoFotosRemito, type FotoBorrador } from './FotosRemito'
 import { esEntregaParcial, leerBultos, leerImporte, pesosExactos, redondearBultos, sumaBultos, textoBultos } from './numeros'
 import { fmtBultos, horaDe } from './TarjetaParada'
 import { BotonGrande, CampoGrande, Hoja, Rotulo } from './ui'
 
-export type Hacer = (op: OpChofer, foto?: Blob | null) => Promise<void>
+/** Hace una acción (a la cola). `adjunto`: las fotos de la entrega o del "no pude", o la del ticket de un gasto. */
+export type Hacer = (op: OpChofer, adjunto?: FotoLista[] | Blob | null) => Promise<void>
+
+/** Lo que se guarda en el teléfono mientras no se confirma la entrega. */
+type BorradorEntrega = { fotos: FotoBorrador[]; sinFoto: SinFotoRemito | null; guardado: number }
 
 /** Botón grande para sacar la foto con la cámara de atrás (en la app y en el navegador del celular). */
 function CampoFoto({ foto, alCambiar, texto }: { foto: Blob | null; alCambiar: (f: Blob | null) => void; texto: string }) {
@@ -112,22 +125,52 @@ export function HojaEntrega({ p, abierta, alCerrar, hacer }: { p: ParadaChofer |
   const [tocados, setTocados] = useState(false)
   const [receptor, setReceptor] = useState('')
   const [nota, setNota] = useState('')
-  const [foto, setFoto] = useState<Blob | null>(null)
-  const [sinFotoOk, setSinFotoOk] = useState(false)
+  const [fotos, setFotos] = useState<FotoBorrador[]>([])
+  const [preparando, setPreparando] = useState(0)
+  const [sinFoto, setSinFoto] = useState<SinFotoRemito | null>(null)
+  const [recuperadas, setRecuperadas] = useState(0)
   const [guardando, setGuardando] = useState(false)
+  // El borrador de esta parada ya se leyó: recién ahí se guarda lo que cambia (si no, se pisaría con nada).
+  const borradorDe = useRef<number | null>(null)
 
   useEffect(() => {
     if (!abierta || !p) return
-    setNoEntregados(new Set())
-    setBultos(p.bultos)
-    setTocados(false)
-    setReceptor('')
-    setNota('')
-    setFoto(null)
-    setSinFotoOk(false)
+    // Corregir una entrega: arranca con lo que ya se había marcado (así no se borra quién recibió).
+    const corrige = p.estado === 'entregada' || p.estado === 'parcial'
+    setNoEntregados(new Set(corrige ? p.remitos.filter((r) => r.estado === 'no_entregado').map((r) => r.id) : []))
+    setBultos(corrige && p.bultosEntregados != null ? p.bultosEntregados : p.bultos)
+    setTocados(corrige && p.bultosEntregados != null)
+    setReceptor(corrige ? (p.receptor ?? '') : '')
+    setNota(corrige ? (p.nota ?? '') : '')
+    setFotos([])
+    setPreparando(0)
+    setSinFoto(null)
+    setRecuperadas(0)
+    borradorDe.current = null
+    // Las fotos que había sacado antes para esta entrega (la app se cerró con la cámara abierta, o cerró la hoja).
+    const id = p.id
+    void leer<BorradorEntrega>(claveBorrador(id))
+      .catch(() => undefined)
+      .then((b) => {
+        if (b && Date.now() - b.guardado < VIGENCIA_BORRADOR_MS && (b.fotos.length || b.sinFoto)) {
+          setFotos((ya) => [...b.fotos, ...ya])
+          setSinFoto((ya) => ya ?? b.sinFoto)
+          setRecuperadas(b.fotos.length)
+        }
+        borradorDe.current = id
+      })
     // Sólo al abrir (o cambiar de parada): la jornada se recalcula seguido y no hay que borrar lo que está escribiendo.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [abierta, p?.id])
+
+  // Cada foto que saca (o borra) y el motivo quedan en el teléfono hasta confirmar.
+  useEffect(() => {
+    const id = borradorDe.current
+    if (!abierta || id == null || id !== p?.id) return
+    const clave = claveBorrador(id)
+    if (fotos.length || sinFoto) void guardar(clave, { fotos, sinFoto, guardado: Date.now() } satisfies BorradorEntrega).catch(() => {})
+    else void borrar(clave).catch(() => {})
+  }, [fotos, sinFoto, abierta, p?.id])
 
   if (!p) return null
   // Con un decimal como mucho: la suma de 28,41 + 34 + 32 + 19,6 es 114 (no 114,00999999999999).
@@ -135,19 +178,31 @@ export function HojaEntrega({ p, abierta, alCerrar, hacer }: { p: ParadaChofer |
   // Lo que se ve en el campo es lo que se guarda: con el campo vacío no hay número que guardar.
   const valorBultos = tocados ? bultos : deLosEntregados
   const todosNo = p.remitos.length > 0 && noEntregados.size === p.remitos.length
+  const conFotosPrevias = tieneFotosDelRemito(p)
+  const chequeo = chequearEntrega({ bultos: valorBultos, todosNo, fotos: fotos.length, preparando, sinFoto, conFotosPrevias })
 
   const confirmar = async () => {
-    if (valorBultos == null) return
-    if (!foto && !sinFotoOk) {
-      setSinFotoOk(true)
-      return
-    }
+    if (!chequeo.puede || valorBultos == null) return
     setGuardando(true)
     try {
       await hacer(
-        { tipo: 'entregada', id: nuevoId(), ts: ahoraMs(), paradaId: p.id, bultosEntregados: valorBultos, receptor: receptor.trim() || null, nota: nota.trim() || null, remitosNoEntregados: [...noEntregados] },
-        foto,
+        {
+          tipo: 'entregada',
+          id: nuevoId(),
+          ts: ahoraMs(),
+          paradaId: p.id,
+          bultosEntregados: valorBultos,
+          receptor: receptor.trim() || null,
+          nota: nota.trim() || null,
+          remitosNoEntregados: [...noEntregados],
+          fotos: fotos.length,
+          ...(chequeo.sinFoto && sinFoto ? { sinFoto: { motivo: sinFoto.motivo, texto: sinFoto.texto?.trim() || null } } : {}),
+        },
+        fotos.map(({ foto, miniatura }) => ({ foto, miniatura })),
       )
+      // Ya está en la cola (con sus fotos): el borrador no hace falta más.
+      borradorDe.current = null
+      void borrar(claveBorrador(p.id)).catch(() => {})
       alCerrar()
     } finally {
       setGuardando(false)
@@ -161,12 +216,9 @@ export function HojaEntrega({ p, abierta, alCerrar, hacer }: { p: ParadaChofer |
       titulo="Entrega"
       subtitulo={nombreLegible(p.destino.nombre, p.destino.direccion)}
       pie={
-        <div className="space-y-2">
-          {sinFotoOk && !foto && <div className="text-center text-base font-semibold text-naranja">Falta la foto del remito firmado. Tocá de nuevo para confirmar igual.</div>}
-          <BotonGrande variante="exito" onClick={confirmar} cargando={guardando} disabled={todosNo || valorBultos == null} icono={<Check className="size-7" />}>
-            {todosNo ? 'Marcaste todo como no entregado' : valorBultos == null ? 'Escribí los bultos entregados' : 'Confirmar entrega'}
-          </BotonGrande>
-        </div>
+        <BotonGrande variante="exito" onClick={confirmar} cargando={guardando} disabled={!chequeo.puede} icono={<Check className="size-7" />} data-boton="confirmar-entrega">
+          {chequeo.boton}
+        </BotonGrande>
       }
     >
       <div className="space-y-5">
@@ -224,10 +276,17 @@ export function HojaEntrega({ p, abierta, alCerrar, hacer }: { p: ParadaChofer |
           )}
         </section>
 
-        <section>
-          <Rotulo>Foto del remito firmado</Rotulo>
-          <CampoFoto foto={foto} alCambiar={setFoto} texto="Sacar foto del remito" />
-        </section>
+        <CampoFotosRemito
+          fotos={fotos}
+          setFotos={setFotos}
+          preparando={preparando}
+          setPreparando={setPreparando}
+          remitos={p.remitos.length - noEntregados.size}
+          sinFoto={sinFoto}
+          setSinFoto={setSinFoto}
+          conFotosPrevias={conFotosPrevias}
+          recuperadas={recuperadas}
+        />
 
         <section>
           <Rotulo>¿Quién recibe?</Rotulo>
@@ -268,7 +327,9 @@ export function HojaNoPude({ p, abierta, alCerrar, hacer }: { p: ParadaChofer | 
     if (!motivo || faltaNota) return
     setGuardando(true)
     try {
-      await hacer({ tipo: 'no_entregada', id: nuevoId(), ts: ahoraMs(), paradaId: p.id, motivo, nota: nota.trim() || null }, foto)
+      // La foto del lugar (opcional) va detrás del "no pude", como las del remito.
+      const fotos = foto ? [{ foto, miniatura: await hacerMiniatura(foto) }] : []
+      await hacer({ tipo: 'no_entregada', id: nuevoId(), ts: ahoraMs(), paradaId: p.id, motivo, nota: nota.trim() || null, fotos: fotos.length }, fotos)
       alCerrar()
     } finally {
       setGuardando(false)

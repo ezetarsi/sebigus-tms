@@ -1,17 +1,18 @@
 /**
  * Hojas secundarias del chofer: todas las paradas, lo pendiente de enviar y el menú.
  */
-import { Check, CheckCircle2, CircleDollarSign, CloudOff, CloudUpload, ImageOff, List, LogOut, Moon, PauseCircle, RefreshCw, Sun, TriangleAlert, XCircle } from 'lucide-react'
+import { Camera, CameraOff, Check, CheckCircle2, CircleDollarSign, CloudOff, CloudUpload, ImageOff, List, LogOut, Moon, PauseCircle, RefreshCw, Sun, TriangleAlert, XCircle } from 'lucide-react'
 import { cn } from '@/lib/cn'
 import { entero } from '@/lib/formato'
 import { hhmm } from '@shared/tiempo'
-import { textoMotivo, type MiJornada, type OpChofer, type ParadaChofer } from '@shared/chofer'
+import { textoMotivo, textoSinFoto, type MiJornada, type OpChofer, type ParadaChofer } from '@shared/chofer'
 import type { ItemCola } from './almacen'
 import { direccionLegible, nombreLegible } from './destino'
 import { paradaActual } from './estado'
 import { CLASE_ESTADO, estadoVisible } from './puntos'
 import { cola, esperaConfirmacion, pausaDe, rechazadasDeVerdad, type EstadoCola } from './cola'
 import { pesosExactos } from './numeros'
+import { useUrlDeBlob } from './FotosRemito'
 import { fmtBultos, horaDe } from './TarjetaParada'
 import { BotonGrande, Hoja } from './ui'
 
@@ -62,6 +63,7 @@ export function HojaParadas({ j, abierta, alCerrar, alElegir }: { j: MiJornada; 
                             <span className="numeros text-suave">· llegada {hhmm(p.etaLlegada)}</span>
                           ) : null}
                           {p.estado === 'no_entregada' && p.motivo && <span className="text-rojo">· {textoMotivo(p.motivo)}</span>}
+                          <FotosDeLaLista p={p} />
                         </span>
                       </span>
                     </button>
@@ -73,6 +75,24 @@ export function HojaParadas({ j, abierta, alCerrar, alElegir }: { j: MiJornada; 
         ))}
       </div>
     </Hoja>
+  )
+}
+
+/** En la lista de paradas: cuántas fotos del remito tiene una entrega, o que se entregó sin foto. */
+function FotosDeLaLista({ p }: { p: ParadaChofer }) {
+  if (p.estado !== 'entregada' && p.estado !== 'parcial') return null
+  if (p.sinFoto)
+    return (
+      <span className="inline-flex items-center gap-1 font-semibold text-naranja" title={textoSinFoto(p.sinFoto)}>
+        · <CameraOff className="size-4" /> sin foto
+      </span>
+    )
+  const n = Math.max(p.fotosEsperadas, p.fotos.filter((f) => f.tipo === 'entrega').length)
+  if (!n) return null
+  return (
+    <span className="numeros inline-flex items-center gap-1 text-suave">
+      · <Camera className="size-4" /> {n}
+    </span>
   )
 }
 
@@ -93,8 +113,18 @@ function describir(it: ItemCola, j: MiJornada | null): string {
   const op = it.op
   const parada = 'paradaId' in op && j ? j.vueltas.flatMap((v) => v.paradas).find((p) => p.id === op.paradaId) : null
   const otra = j && it.jornadaId !== j.id ? ' · de otra jornada' : ''
+  const donde = parada ? ` · ${nombreLegible(parada.destino.nombre, parada.destino.direccion)}` : ''
   if (op.tipo === 'posiciones') return `${NOMBRE_OP.posiciones} (${entero(op.posiciones.length)} ${op.posiciones.length === 1 ? 'punto' : 'puntos'})${otra}`
-  return `${NOMBRE_OP[op.tipo]}${parada ? ` · ${nombreLegible(parada.destino.nombre, parada.destino.direccion)}` : ''}${op.tipo === 'gasto' ? ` · ${pesosExactos(op.importe)}` : ''}${it.foto ? ' · con foto' : ''}${otra}`
+  if (op.tipo === 'foto') return `${op.de === 'entregada' ? 'Foto del remito' : 'Foto del lugar'}${op.total > 1 ? ` ${op.orden + 1} de ${op.total}` : ''}${donde}${otra}`
+  const fotos = (op.tipo === 'entregada' || op.tipo === 'no_entregada') && op.fotos ? ` · ${op.fotos === 1 ? '1 foto' : `${op.fotos} fotos`}` : it.foto ? ' · con foto' : ''
+  const sinFoto = op.tipo === 'entregada' && op.sinFoto ? ' · sin foto' : ''
+  return `${NOMBRE_OP[op.tipo]}${donde}${op.tipo === 'gasto' ? ` · ${pesosExactos(op.importe)}` : ''}${fotos}${sinFoto}${otra}`
+}
+
+/** La miniatura de una foto que todavía está en el teléfono (en la lista de lo que falta enviar). */
+function MiniaturaPendiente({ it }: { it: ItemCola }) {
+  const url = useUrlDeBlob(it.miniatura ?? it.foto)
+  return url ? <img src={url} alt="" className="size-12 shrink-0 rounded-lg object-cover" /> : <Camera className="mt-0.5 size-5 shrink-0 text-tenue" />
 }
 
 /** Chip de la cabecera: lo que no se guardó / en espera / al día / enviando / sin señal. */
@@ -183,10 +213,12 @@ export function HojaPendientes({ c, j, abierta, alCerrar }: { c: EstadoCola; j: 
           const deOtra = !j || it.jornadaId !== j.id
           return (
             <li key={it.seq} className="flex items-start gap-3 rounded-2xl border-2 border-borde bg-superficie p-3">
-              {espera ? (
+              {it.op.tipo === 'foto' ? (
+                <MiniaturaPendiente it={it} />
+              ) : espera ? (
                 <PauseCircle className="mt-0.5 size-5 shrink-0 text-naranja" />
               ) : (
-                <CloudUpload className={cn('mt-0.5 size-5 shrink-0', i === 0 && c.enviando ? 'animate-pulse text-celeste' : 'text-tenue')} />
+                <CloudUpload className={cn('mt-0.5 size-5 shrink-0', c.enviando && (c.enVuelo === it.seq || (c.enVuelo == null && i === 0)) ? 'animate-pulse text-celeste' : 'text-tenue')} />
               )}
               <div className="min-w-0 flex-1">
                 <div className="text-base font-semibold">{describir(it, j)}</div>
@@ -209,7 +241,11 @@ export function HojaPendientes({ c, j, abierta, alCerrar }: { c: EstadoCola; j: 
                   <div className="text-base font-semibold">{describir(it, j)}</div>
                   <div className="text-sm text-suave">{horaDe(new Date(it.op.ts).toISOString())}</div>
                   <div className={cn('mt-1 text-sm font-semibold', sinFoto ? 'text-naranja' : 'text-rojo')}>
-                    {sinFoto ? `Se guardó, pero sin la foto (${sinPunto(it.rechazo!.error)}).` : `Logística no lo recibió: ${sinPunto(it.rechazo?.error ?? it.error ?? 'error')}. Avisale a logística.`}
+                    {sinFoto
+                      ? it.op.tipo === 'foto'
+                        ? `Esta foto no se pudo subir (${sinPunto(it.rechazo!.error)}). La entrega sí llegó.`
+                        : `Se guardó, pero sin la foto (${sinPunto(it.rechazo!.error)}).`
+                      : `Logística no lo recibió: ${sinPunto(it.rechazo?.error ?? it.error ?? 'error')}. Avisale a logística.`}
                   </div>
                 </div>
               </div>

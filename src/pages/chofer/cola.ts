@@ -12,8 +12,13 @@
  *    lo de las otras (la que el chofer abrió después) sigue saliendo. Un camión sacado del plan no se
  *    espera para siempre: si el chofer ya no está en esa jornada, o pasaron unas horas, lo que quedó
  *    se muestra como no recibido (con "Reintentar", por si logística lo vuelve a poner).
- *  - Si la foto no pasa (no parece una foto, muy grande), la entrega se manda igual sin la foto y
- *    se avisa.
+ *  - Las fotos de una entrega (o de un "no pude") van detrás de su marca, una por renglón, y se
+ *    guardan juntas con ella (todo o nada): la entrega llega con muy poca señal y cada foto se
+ *    reintenta sola. Las marcas salen antes que las fotos que esperan (una foto de 300 KB con una
+ *    raya de señal no frena el "Llegué" de la parada siguiente); entre las marcas, siempre en orden.
+ *  - Si una foto no pasa (no parece una foto, muy grande, el teléfono no la puede leer), queda el
+ *    aviso a la vista y lo demás sigue. La foto de una app vieja (adentro de la entrega) que no pasa:
+ *    la entrega se manda igual, "sin foto" con el motivo, y se avisa.
  *  - Cada acción guarda el token con el que se hizo: si el chofer sale de la jornada sin señal, lo
  *    que quedó se sigue mandando solo.
  */
@@ -21,8 +26,9 @@ import { useSyncExternalStore } from 'react'
 import { api, ErrorApi } from '@/lib/api'
 import { ahoraMs } from '@/lib/reloj'
 import { OPS_CON_FOTO, rutaDeOp, type MiJornada, type OpChofer, type PosicionChofer } from '@shared/chofer'
-import { colaActualizar, colaAgregar, colaListar, colaQuitar, type ItemCola } from './almacen'
+import { colaActualizar, colaAgregar, colaAgregarVarias, colaListar, colaQuitar, type ItemCola } from './almacen'
 import { baseApi, nuevoId } from './conexion'
+import type { FotoLista } from './foto'
 
 /** Una jornada que logística está cambiando: lo suyo espera guardado (lo de las otras jornadas sigue saliendo). */
 export type PausaCola = {
@@ -53,6 +59,10 @@ export type EstadoCola = {
    */
   pausas: PausaCola[]
   proximoIntento: number | null
+  /** El renglón que se está mandando ahora (para decir "Subiendo 2 de 5 fotos"). */
+  enVuelo: number | null
+  /** Las fotos que salieron desde que empezó esta tanda (se vuelve a 0 cuando llega una foto y no quedaba ninguna). */
+  fotosSubidas: number
 }
 
 type Oyente = () => void
@@ -68,7 +78,19 @@ export const ESPERA_MAX_SACADA = 2 * 60 * 60_000
 /** Puntos del GPS por lote (el servidor acepta hasta 2000). */
 const PUNTOS_POR_LOTE = 400
 
-const INICIAL: EstadoCola = { items: [], rechazadas: [], enviando: false, ultimoOk: null, sinConexion: false, tokenVencido: null, pausas: [], proximoIntento: null }
+const INICIAL: EstadoCola = { items: [], rechazadas: [], enviando: false, ultimoOk: null, sinConexion: false, tokenVencido: null, pausas: [], proximoIntento: null, enVuelo: null, fotosSubidas: 0 }
+
+/** El teléfono no pudo leer la foto que tenía guardada (se borró del almacenamiento): no es falta de señal. */
+class FotoIlegible extends Error {}
+
+/** La foto como bytes en memoria: si el teléfono ya no la puede leer, se sabe acá y no como un "sin señal" eterno. */
+async function legible(b: Blob): Promise<Blob> {
+  try {
+    return new Blob([await b.arrayBuffer()], { type: b.type || 'image/jpeg' })
+  } catch {
+    throw new FotoIlegible('El teléfono no pudo leer la foto que tenía guardada')
+  }
+}
 
 /** Cómo se manda un pedido (se cambia en las pruebas). */
 export type Mandar = <T>(ruta: string, opciones: Parameters<typeof api>[1]) => Promise<T>
@@ -150,13 +172,33 @@ export class Cola {
     return this.estado.tokenVencido === token
   }
 
-  /** Suma una acción a la cola y prueba mandarla ya. */
-  async agregar(op: OpChofer, foto: Blob | null = null): Promise<void> {
+  /**
+   * Suma una acción a la cola y prueba mandarla ya. `adjunto`: las fotos de una entrega o de un "no pude" (van detrás,
+   * una por renglón, guardadas junto con la marca), o la foto del ticket de un gasto.
+   */
+  async agregar(op: OpChofer, adjunto: FotoLista[] | Blob | null = null): Promise<void> {
     await this.iniciar()
     await this.enSerie(async () => {
       if (this.jornadaId == null) throw new Error('Sin jornada')
-      const item = await colaAgregar({ jornadaId: this.jornadaId, token: this.token, op, foto, creado: Date.now(), intentos: 0 })
-      this.cambiar({ items: [...this.estado.items, item] })
+      const base = { jornadaId: this.jornadaId, token: this.token, creado: Date.now(), intentos: 0 }
+      // Las marcas que llevan sus fotos aparte, detrás de ellas.
+      if (op.tipo === 'entregada' || op.tipo === 'no_entregada') {
+        const fotos = Array.isArray(adjunto) ? adjunto : adjunto ? [{ foto: adjunto, miniatura: null }] : []
+        const marca: ItemCola = { ...base, op: { ...op, fotos: fotos.length }, foto: null }
+        const sueltas: ItemCola[] = fotos.map((f, orden) => ({
+          ...base,
+          op: { tipo: 'foto', id: `${op.id}-f${orden}`, ts: op.ts, paradaId: op.paradaId, opId: op.id, de: op.tipo, orden, total: fotos.length },
+          foto: f.foto,
+          miniatura: f.miniatura,
+        }))
+        const nuevos = await colaAgregarVarias([marca, ...sueltas])
+        // Una tanda nueva de fotos: si no quedaba ninguna por subir, la cuenta de "subidas" arranca de nuevo.
+        const quedaban = this.estado.items.some((x) => x.op.tipo === 'foto')
+        this.cambiar({ items: [...this.estado.items, ...nuevos], ...(sueltas.length && !quedaban ? { fotosSubidas: 0 } : {}) })
+      } else {
+        const item = await colaAgregar({ ...base, op, foto: adjunto instanceof Blob ? adjunto : null })
+        this.cambiar({ items: [...this.estado.items, item] })
+      }
     })
     this.ahora()
   }
@@ -245,10 +287,13 @@ export class Cola {
       for (;;) {
         // Se toma dentro del turno: si se le estaban sumando puntos, se espera a que termine. Lo de una
         // jornada en espera no frena lo de las otras (el orden importa dentro de cada jornada, no entre ellas).
+        // Las marcas (chiquitas) antes que las fotos que esperan: cada foto va detrás de su marca igual.
         const it = await this.enSerie(() => {
           const ahora = Date.now()
-          const x = this.estado.items.find((i) => !this.estado.pausas.some((p) => p.jornadaId === i.jornadaId && p.hasta > ahora)) ?? null
+          const libre = (i: ItemCola) => !this.estado.pausas.some((p) => p.jornadaId === i.jornadaId && p.hasta > ahora)
+          const x = this.estado.items.find((i) => libre(i) && i.op.tipo !== 'foto') ?? this.estado.items.find(libre) ?? null
           this.enVuelo = x?.seq ?? null
+          if (this.estado.enVuelo !== this.enVuelo) this.cambiar({ enVuelo: this.enVuelo })
           return x
         })
         if (!it) {
@@ -279,13 +324,20 @@ export class Cola {
           }
           this.fallos = 0
           this.enVuelo = null
-          this.cambiar({ items: this.estado.items.filter((x) => x.seq !== it.seq), ultimoOk: Date.now(), sinConexion: false, pausas: this.sinPausa(it.jornadaId) })
+          this.cambiar({
+            items: this.estado.items.filter((x) => x.seq !== it.seq),
+            ultimoOk: Date.now(),
+            sinConexion: false,
+            pausas: this.sinPausa(it.jornadaId),
+            enVuelo: null,
+            ...(it.op.tipo === 'foto' ? { fotosSubidas: this.estado.fotosSubidas + 1 } : {}),
+          })
         })
         if (it.op.tipo !== 'posiciones' && it.jornadaId === this.jornadaId) this.alConfirmar?.(it.op)
       }
     } finally {
       this.enVuelo = null
-      this.cambiar({ enviando: false })
+      this.cambiar({ enviando: false, enVuelo: null })
     }
   }
 
@@ -293,6 +345,17 @@ export class Cola {
   private async alFallar(it: ItemCola, token: string, e: unknown): Promise<boolean> {
     const status = e instanceof ErrorApi ? e.status : 0
     const msg = (e as Error).message
+    if (it.op.tipo === 'foto' && (e instanceof FotoIlegible || status === 400 || status === 413)) {
+      // Esa foto no va a pasar nunca (no se puede leer, no parece una foto, es enorme): queda el aviso a la vista y lo
+      // demás sigue. La entrega ya está en el servidor; logística ve que esa foto no llegó.
+      await this.avisarSinFoto(it, msg)
+      return true
+    }
+    if (e instanceof FotoIlegible) {
+      // La de una app vieja (adentro de la entrega o del gasto): la marca se manda igual, sin la foto.
+      await this.sinLaFoto(it, msg)
+      return true
+    }
     if (status === 401) {
       // Con otra jornada abierta, el token de ésta ya no va a volver: se muestra. Si no, hay que volver a poner el código.
       if (this.token && it.jornadaId !== this.jornadaId) {
@@ -324,11 +387,7 @@ export class Cola {
     }
     if (it.foto && (status === 400 || status === 413)) {
       // La foto no pasó: la entrega (o el gasto) se manda igual, sin la foto, y se avisa.
-      await this.enSerie(async () => {
-        const sinFoto: ItemCola = { ...it, foto: null, sinFoto: msg }
-        await colaActualizar(sinFoto)
-        this.cambiar({ items: this.estado.items.map((x) => (x.seq === it.seq ? sinFoto : x)), pausas: this.sinPausa(it.jornadaId) })
-      })
+      await this.sinLaFoto(it, msg)
       return true
     }
     if (status >= 400 && status < 500 && status !== 408 && status !== 429) {
@@ -338,6 +397,30 @@ export class Cola {
     // Sin conexión o el servidor con problemas: esperar y reintentar.
     await this.esperar(it, msg, this.proximaEspera(), { sinConexion: status === 0 })
     return false
+  }
+
+  /**
+   * La marca se manda igual, sin la foto que traía adentro (app vieja), y queda el aviso. La entrega va "sin foto" con
+   * el motivo: logística sabe que la foto no se pudo subir.
+   */
+  private sinLaFoto(it: ItemCola, error: string): Promise<void> {
+    return this.enSerie(async () => {
+      const op: OpChofer = it.op.tipo === 'entregada' ? { ...it.op, fotos: 0, sinFoto: { motivo: 'no_subio', texto: error } } : it.op
+      const sinFoto: ItemCola = { ...it, op, foto: null, sinFoto: error }
+      await colaActualizar(sinFoto)
+      if (this.enVuelo === it.seq) this.enVuelo = null
+      this.cambiar({ items: this.estado.items.map((x) => (x.seq === it.seq ? sinFoto : x)), pausas: this.sinPausa(it.jornadaId) })
+    })
+  }
+
+  /** Una foto suelta que no va a pasar: sale de la cola y queda el aviso a la vista (sin la foto, que no sirve). */
+  private avisarSinFoto(it: ItemCola, error: string): Promise<void> {
+    return this.enSerie(async () => {
+      const aviso: ItemCola = { ...it, foto: null, miniatura: null, rechazo: { tipo: 'sin_foto', error, ts: Date.now() } }
+      await colaActualizar(aviso).catch(() => {})
+      if (this.enVuelo === it.seq) this.enVuelo = null
+      this.cambiar({ items: this.estado.items.filter((x) => x.seq !== it.seq), rechazadas: [...this.estado.rechazadas, aviso], pausas: this.sinPausa(it.jornadaId), enVuelo: null })
+    })
   }
 
   private proximaEspera(): number {
@@ -413,12 +496,16 @@ export class Cola {
   private async enviar(it: ItemCola, token: string) {
     const ruta = baseApi() + rutaDeOp(it.op)
     const { tipo: _, ...datos } = it.op as OpChofer & Record<string, unknown>
+    if (it.op.tipo === 'foto' && !it.foto) throw new FotoIlegible('La foto no quedó guardada en el teléfono')
     const conFoto = OPS_CON_FOTO.includes(it.op.tipo) && it.foto
     let cuerpo: unknown = it.op.tipo === 'posiciones' ? { posiciones: it.op.posiciones } : datos
     if (conFoto) {
       const fd = new FormData()
       fd.set('datos', JSON.stringify(datos))
-      fd.set('foto', it.foto!, 'foto.jpg')
+      fd.set('foto', await legible(it.foto!), it.op.tipo === 'foto' ? `remito-${it.op.orden + 1}.jpg` : 'foto.jpg')
+      // La miniatura es un lujo: si no se puede leer, la foto va igual.
+      const mini = it.miniatura ? await legible(it.miniatura).catch(() => null) : null
+      if (mini) fd.set('miniatura', mini, 'miniatura.jpg')
       cuerpo = fd
     }
     await this.mandar(ruta, { method: 'POST', body: cuerpo, chofer: token, credentials: 'omit', signal: AbortSignal.timeout(conFoto ? 60_000 : 20_000) })
@@ -440,3 +527,26 @@ export const pausaDe = (c: EstadoCola, jornadaId: number | null | undefined): Pa
 
 /** ¿Ese pendiente espera a que logística confirme su jornada? */
 export const esperaConfirmacion = (c: EstadoCola, it: ItemCola) => c.pausas.some((p) => p.jornadaId === it.jornadaId)
+
+export type ProgresoFotos = {
+  /** Las que faltan subir (en el teléfono). */
+  pendientes: number
+  /** Las que salieron en esta tanda. */
+  subidas: number
+  /** subidas + pendientes. */
+  total: number
+  /** La que está saliendo ahora (1..total), o null si no se está subiendo ninguna. */
+  subiendo: number | null
+}
+
+/** "Subiendo 2 de 5 fotos" / "5 fotos subidas": cómo va la tanda de fotos. */
+export function progresoFotos(c: EstadoCola): ProgresoFotos {
+  const fotos = c.items.filter((x) => x.op.tipo === 'foto')
+  const pendientes = fotos.length
+  const subidas = c.fotosSubidas
+  const enVuelo = c.enviando && c.enVuelo != null && fotos.some((x) => x.seq === c.enVuelo)
+  return { pendientes, subidas, total: pendientes + subidas, subiendo: enVuelo ? subidas + 1 : null }
+}
+
+/** Las fotos de una parada que todavía están en el teléfono (para mostrarlas y contar las que faltan subir). */
+export const fotosEnCola = (c: EstadoCola, paradaId: number): ItemCola[] => c.items.filter((x) => x.op.tipo === 'foto' && x.op.paradaId === paradaId)
