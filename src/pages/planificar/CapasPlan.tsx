@@ -525,18 +525,21 @@ function Lazo({ puntos }: { puntos: [number, number][] }) {
   )
 }
 
-/** Mientras se arrastra un punto: la línea desde donde estaba y qué pasa si se suelta. */
+/**
+ * Mientras se arrastra un punto: la línea desde donde estaba y qué pasa si se suelta. Va por encima de
+ * los paneles (z-20 contra su z-10): al soltar sobre la pastilla de un camión se tiene que ver adónde va.
+ */
 function LineaArrastre({ a }: { a: Arrastre }) {
   const [x, y] = a.hasta
   return (
     <>
-      <svg className="pointer-events-none absolute inset-0 z-[6] h-full w-full">
+      <svg className="pointer-events-none absolute inset-0 z-20 h-full w-full">
         <line x1={a.desde[0]} y1={a.desde[1]} x2={x} y2={y} stroke={a.color} strokeWidth={2.5} strokeDasharray="5 4" strokeLinecap="round" />
         <circle cx={x} cy={y} r={7} fill={a.color} stroke="#ffffff" strokeWidth={2} />
       </svg>
       {/* Cerca del borde derecho (donde está el panel de la ruta) el cartel va a la izquierda del mouse. */}
       <div
-        className="pointer-events-none absolute z-[6] rounded-lg border border-borde bg-superficie/95 px-2 py-1 text-[11px] font-medium whitespace-nowrap shadow-flota"
+        className="pointer-events-none absolute z-20 rounded-lg border border-borde bg-superficie/95 px-2 py-1 text-[11px] font-medium whitespace-nowrap shadow-flota"
         style={x > a.ancho - 700 ? { left: x - 14, top: y + 12, transform: 'translateX(-100%)' } : { left: x + 14, top: y + 12 }}
       >
         {a.texto}
