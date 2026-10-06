@@ -167,6 +167,8 @@ describe('filtros de pendientes', () => {
     cargaMasNueva: '2026-10-05T12:00:00.000Z',
     prioridad: 1,
     noEntregados: 0,
+    fueraDeZona: false,
+    tipos: ['reparto_propio'],
     ...extra,
   })
   const destinos = [

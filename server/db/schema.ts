@@ -24,6 +24,7 @@ import {
 } from 'drizzle-orm/pg-core'
 import type { FinModo, JornadaPlan, RedondeoExtra, Ventana } from '../../shared/optimizador/tipos'
 import type { DatosCitacionOdoo } from '../../shared/costos'
+import type { TipoEntrega } from '../../shared/alcance'
 
 const ts = (name: string) => timestamp(name, { withTimezone: true, mode: 'date' })
 const creado = () => ts('creado').notNull().defaultNow()
@@ -165,6 +166,8 @@ export const destinos = pgTable(
     zona: text('zona'),
     /** Es el depósito de un expreso (carga para el interior). */
     esExpreso: boolean('es_expreso').notNull().default(false),
+    /** El punto cae fuera de la zona de reparto (Configuración): no se rutea y se avisa para revisarlo. */
+    fueraDeZona: boolean('fuera_de_zona').notNull().default(false),
     ventanas: jsonb('ventanas').$type<Ventana[]>().notNull().default(sql`'[]'::jsonb`),
     /** Minutos de atención fijados a mano (manda sobre el aprendido). */
     atencionMin: doublePrecision('atencion_min'),
@@ -210,6 +213,8 @@ export const pedidos = pgTable(
     /** Expreso que lo lleva al interior (tms.transportista del remito), si va por expreso. */
     expreso: text('expreso'),
     expresoOdooId: integer('expreso_odoo_id'),
+    /** Quién lo lleva, según el transportista del remito (shared/alcance.ts): sólo algunos entran al mapa. */
+    tipoEntrega: text('tipo_entrega').$type<TipoEntrega>().notNull().default('sin_transportista'),
     venta: text('venta'),
     codigoWms: text('codigo_wms'),
     importe: doublePrecision('importe'),

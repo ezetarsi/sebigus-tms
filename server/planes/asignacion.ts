@@ -118,15 +118,16 @@ export async function escribirAsignacion(
     for (const f of filas) ids.set(clave(f.jornadaId, f.destinoId), f.id)
   }
 
-  // Los remitos de cada destino asignado van en su parada (incluidos los pendientes nuevos).
+  // Los remitos de cada destino asignado van en su parada (incluidos los pendientes nuevos), salvo los retiros:
+  // esos no van en nuestros camiones (shared/alcance.ts).
   if (deseadas.length) {
     await tx.execute(sql`
       update pedidos set parada_id = v.parada_id, estado = 'planificado', actualizado = now()
       from (values ${valores(deseadas.map((d) => sql`(${d.destinoId}::int, ${ids.get(clave(d.jornadaId, d.destinoId))}::int)`))}) as v(destino_id, parada_id)
       where pedidos.destino_id = v.destino_id
-        and ((pedidos.parada_id is null and pedidos.estado in ('pendiente', 'no_entregado'))
+        and ((pedidos.parada_id is null and pedidos.estado in ('pendiente', 'no_entregado') and pedidos.tipo_entrega <> 'retiro')
           or pedidos.parada_id = v.parada_id
-          or (pedidos.estado = 'no_entregado' and pedidos.parada_id in (${paradasAnteriores(tx, dto.plan.fecha)})))`)
+          or (pedidos.estado = 'no_entregado' and pedidos.tipo_entrega <> 'retiro' and pedidos.parada_id in (${paradasAnteriores(tx, dto.plan.fecha)})))`)
   }
 
   // ETAs y plan de cada jornada (con los id de las paradas).

@@ -6,6 +6,7 @@
  * sola parada. En la asignación, cada parada se identifica por su `destinoId`.
  */
 import type { FinModo, FranjaTrafico, JornadaOpt, JornadaPlan, RedondeoExtra, Ventana } from '../optimizador/tipos'
+import type { FueraDelMapa, TipoEntrega } from '../alcance'
 
 export type EstadoPlan = 'borrador' | 'confirmado' | 'en_curso' | 'cerrado'
 export type EstadoJornada = 'borrador' | 'confirmada' | 'en_curso' | 'terminada' | 'cancelada'
@@ -52,6 +53,31 @@ export type DestinoPlan = {
   prioridad: 1 | 2 | 3
   /** Remitos que salieron otro día y no se entregaron (vuelven a ofrecerse). */
   noEntregados: number
+  /** El punto cae fuera de la zona de reparto (sólo puede estar en el mapa si ya estaba en una parada). */
+  fueraDeZona: boolean
+  /** Tipos de entrega de sus remitos (reparto propio, expreso, sin transportista). */
+  tipos: TipoEntrega[]
+}
+
+/** Un destino con remitos que NO entran al mapa (retiros o fuera de la zona de reparto), con el motivo. */
+export type DestinoFueraDelMapa = {
+  motivo: FueraDelMapa
+  destino: {
+    id: number
+    nombre: string
+    direccion: string
+    localidad: string | null
+    lat: number | null
+    lng: number | null
+    esExpreso: boolean
+    geoRevisar: boolean
+    geoFuente: string | null
+  }
+  remitos: number
+  bultos: number
+  cargaMasVieja: string | null
+  cargaMasNueva: string | null
+  pedidos: { id: number; nombre: string; clienteNombre: string; bultos: number; tipoEntrega: TipoEntrega; transportista: string | null; fechaCarga: string | null }[]
 }
 
 export type PedidoPlan = {
@@ -72,6 +98,8 @@ export type PedidoPlan = {
   paradaId: number | null
   /** 'pendiente', 'planificado' o 'no_entregado' (salió otro día y no se pudo entregar). */
   estado: string
+  /** Quién lo lleva según el transportista del remito en Odoo. */
+  tipoEntrega: TipoEntrega
   /** Si es un reintento: cuándo salió y por qué no se entregó. */
   noEntregado: { fecha: string | null; motivo: string | null; nota: string | null } | null
 }
@@ -170,6 +198,8 @@ export type PlanDia = {
   /** Todos los destinos del plan: los asignados y los que tienen remitos pendientes. */
   destinos: DestinoPlan[]
   pedidos: PedidoPlan[]
+  /** Lo pendiente que no entra al mapa (retiros y fuera de la zona de reparto): se muestra aparte. */
+  fueraDelMapa: DestinoFueraDelMapa[]
   vehiculos: VehiculoDisponible[]
   /** Hay jornadas que ya arrancaron (no se puede volver a borrador). */
   arranco: boolean

@@ -30,5 +30,7 @@ export type EventoPedidos =
   | { tipo: 'sincronizado'; datos: unknown }
   | { tipo: 'destino-ubicado'; datos: { id: number; lat: number; lng: number; revisar: boolean } }
   | { tipo: 'destino-editado'; datos: unknown }
+  /** Cambió la zona de reparto (Configuración): cambian los destinos fuera de zona. */
+  | { tipo: 'zona-cambiada'; datos: { fuera: number } }
   /** El WMS avisó que estos pedidos están (o ya no están) listos para despachar. */
   | { tipo: 'remitos-listos'; datos: { ids: number[]; listo: boolean } }

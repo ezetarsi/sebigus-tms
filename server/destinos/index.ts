@@ -50,6 +50,7 @@ export function registrarDestinos(app: Hono<AppEnv>, ctx: Contexto): void {
         estado: pedidos.estado,
         fechaCarga: pedidos.fechaCarga,
         expreso: pedidos.expreso,
+        tipoEntrega: pedidos.tipoEntrega,
         venta: pedidos.venta,
       })
       .from(pedidos)
