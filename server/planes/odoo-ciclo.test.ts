@@ -359,6 +359,20 @@ describe('mientras se escribe el plan en Odoo', () => {
   })
 })
 
+describe('remitos viejos', () => {
+  it('uno que el TMS tiene abierto se relee aunque tenga más de 45 días', async () => {
+    odoo.sembrar('tms.stock.picking', [
+      { id: 7099, name: 'RI/7099', create_date: '2026-01-10 12:00:00', partner_id: 322, carrier_id: 293, cantidad_bultos: 2, cantidad_lineas: 1, amount_totals: 500, estado_despacho: 'void', delivery_state: 'no', direccion_entrega: 'Medrano 500, CABA', tms_roadmap_line_id: false },
+      { id: 7098, name: 'RI/7098', create_date: '2026-01-10 12:00:00', partner_id: 322, carrier_id: 293, cantidad_bultos: 2, cantidad_lineas: 1, amount_totals: 500, estado_despacho: 'pending', delivery_state: 'no', direccion_entrega: 'Medrano 500, CABA', tms_roadmap_line_id: false },
+    ])
+    await database.db.insert(pedidos).values({ odooId: 7099, nombre: 'RI/7099', destinoId: await destino(7013), bultos: 2, estado: 'pendiente' })
+    await sincronizar()
+    expect((await pedido(7099)).estado).toBe('anulado')
+    // Uno viejo que el TMS no tiene no se trae.
+    expect(await database.db.select().from(pedidos).where(eq(pedidos.odooId, 7098))).toEqual([])
+  })
+})
+
 describe('el plan en la base', () => {
   it('un plan que vuelve a borrador no se escribe en Odoo aunque alguien lo pida', async () => {
     const [p] = await database.db.select().from(planes).where(eq(planes.fecha, '2026-10-10'))

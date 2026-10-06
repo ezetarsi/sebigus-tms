@@ -57,7 +57,12 @@ export async function sincronizarOdoo(db: Db, odoo: OdooTms, log: Logger, origen
   const t0 = Date.now()
   const [reg] = await db.insert(sincronizaciones).values({ origen }).returning({ id: sincronizaciones.id })
   try {
-    const lectura = await odoo.leer()
+    // Los remitos que en el TMS siguen abiertos se releen aunque sean viejos (la lectura trae los últimos 45 días).
+    const abiertos = await db
+      .select({ odooId: pedidos.odooId })
+      .from(pedidos)
+      .where(and(isNotNull(pedidos.odooId), inArray(pedidos.estado, ['pendiente', 'planificado', 'en_ruta', 'no_entregado'])))
+    const lectura = await odoo.leer({ remitos: abiertos.map((p) => p.odooId!) })
     ultimaLectura.set(odoo, lectura)
     const resumen = await aplicarLectura(db, lectura)
     resumen.ms = Date.now() - t0

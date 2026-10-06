@@ -301,3 +301,16 @@ describe('escribir sin duplicar ni pisar', () => {
     expect(hoy.enOtraCitacion).toEqual([])
   })
 })
+
+describe('leer', () => {
+  it('relee por id los remitos que el TMS tiene abiertos aunque tengan más de 45 días', async () => {
+    const reciente = new Date().toISOString().slice(0, 19).replace('T', ' ')
+    for (const r of odoo.tabla('tms.stock.picking')) r.create_date = reciente
+    odoo.sembrar('tms.stock.picking', [{ id: 9001, name: 'RI/09001', partner_id: 312, create_date: '2025-12-01 10:00:00', estado_despacho: 'void', delivery_state: 'no', tms_roadmap_line_id: false }])
+    const c = cliente()
+    expect((await c.leer()).remitos.map((r) => r.id)).not.toContain(9001)
+    const l = await c.leer({ remitos: [9001, 13263] })
+    expect(l.remitos.filter((r) => r.id === 9001)).toMatchObject([{ estado_despacho: 'void' }])
+    expect(l.remitos.filter((r) => r.id === 13263)).toHaveLength(1)
+  })
+})

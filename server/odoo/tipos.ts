@@ -224,12 +224,20 @@ export type CierreParaOdoo = {
   completar?: boolean
 }
 
+export type OpcionesLectura = {
+  /**
+   * Remitos (tms.stock.picking) que hay que releer aunque sean más viejos que la ventana de la lectura: los que en
+   * el TMS siguen abiertos (pendientes, planificados, no entregados). Si no, un remito viejo queda congelado.
+   */
+  remitos?: number[]
+}
+
 export interface OdooTms {
   readonly modo: 'apagado' | 'snapshot' | 'jsonrpc'
   /** Puede escribir (la escritura está prendida y el modo lo permite). */
   readonly escribe: boolean
   /** Remitos pendientes de entrega y todo lo que hace falta para rutearlos. */
-  leer(): Promise<LecturaOdoo>
+  leer(opciones?: OpcionesLectura): Promise<LecturaOdoo>
   /** Crea o actualiza la citación y sus hojas de ruta. Idempotente. */
   escribirJornada(j: JornadaParaOdoo): Promise<ResultadoEscritura>
   /** Marca la entrega de un remito (delivery_state) y deja la constancia en su chatter. */

@@ -19,6 +19,7 @@ import {
   type LecturaOdoo,
   type LineaHojaRutaOdoo,
   type OdooTms,
+  type OpcionesLectura,
   type RemitoOdoo,
   type ServicioOdoo,
   type TransportistaOdoo,
@@ -83,14 +84,20 @@ export class OdooJsonRpc implements OdooTms {
     return this.ejecutar<T[]>(modelo, 'search_read', [dominio], { fields: campos, context: { active_test: false, lang: 'es_AR' } })
   }
 
-  async leer(): Promise<LecturaOdoo> {
+  async leer(opciones: OpcionesLectura = {}): Promise<LecturaOdoo> {
     const desde = new Date(Date.now() - 45 * 86400_000).toISOString().slice(0, 19).replace('T', ' ')
-    const crudos = await this.leerTodo('tms.stock.picking', [['create_date', '>=', desde]], [
+    const camposRemito = [
       'name', 'create_date', 'fecha_entrega', 'fecha_despacho', 'codigo_wms', 'doc_origen', 'partner_id', 'partner_address_id',
       'cantidad_bultos', 'cantidad_lineas', 'carrier_id', 'observaciones', 'estado_digip', 'estado_despacho', 'delivery_state',
       'direccion_entrega', 'contacto_calle', 'contacto_cp', 'contacto_ciudad', 'company_id', 'sale_id', 'amount_totals',
       'tms_roadmap_line_id', 'tms_roadmap_id', 'tms_citation_id',
-    ])
+    ]
+    const crudos = await this.leerTodo('tms.stock.picking', [['create_date', '>=', desde]], camposRemito)
+    // Los que el TMS todavía tiene abiertos y quedaron fuera de la ventana: se releen por id (si Odoo los anuló, los
+    // entregó o los puso en una hoja de ruta, el TMS se entera igual).
+    const leidos = new Set(crudos.map((r) => r.id as number))
+    const viejos = [...new Set(opciones.remitos ?? [])].filter((id) => !leidos.has(id))
+    for (let i = 0; i < viejos.length; i += 500) crudos.push(...(await this.leerTodo('tms.stock.picking', [['id', 'in', viejos.slice(i, i + 500)]], camposRemito)))
     const remitos: RemitoOdoo[] = crudos.map((r) => ({
       id: r.id as number,
       name: r.name as string,
