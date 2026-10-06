@@ -7,9 +7,9 @@
  *  - Día completo: los tres de una, desde una demo vacía.
  */
 import { and, asc, eq, inArray, isNull, ne, sql } from 'drizzle-orm'
+import { procesarOperacion, type OpServidor } from '../chofer/servicio'
 import type { Contexto, UsuarioSesion } from '../contexto'
-import { depositos, destinos, jornadas, paradas, pedidos, planes, vehiculos } from '../db/schema'
-import { OSRM_DEMO } from '../geo/motores'
+import { depositos, destinos, jornadas, paradas, pedidos, planes, posiciones, vehiculos } from '../db/schema'
 import { ubicarPendientes } from '../geo/ubicar'
 import { sincronizarOdoo } from '../odoo/sincronizar'
 import { guardarAsignacion } from '../planes/asignacion'
@@ -19,13 +19,15 @@ import { cargarDia, ErrorPlan } from '../planes/dia'
 import { dibujarPlan } from '../planes/geometria'
 import { agregarJornada, editarJornada, quitarJornada } from '../planes/jornadas'
 import { sugerir } from '../planes/sugerir'
+import { guardarParametros, leerParametros } from '../parametros'
+import { seEstaCerrando } from '../trabajos'
 import { fechaBA, instanteBA } from '../../shared/tiempo'
 import type { Ventana } from '../../shared/optimizador/tipos'
 import { crearAzar, type Azar } from './azar'
 import type { BaseDemo } from './base'
 import { CHOFERES } from './catalogo'
 import { inventarPedidos, type ResumenPedidos } from './mundo'
-import { armarCamion, type CamionSim, type EntradaCamion, type GuionIncidentes } from './simulador'
+import { armarCamion, type CamionSim, type EntradaCamion, type GuionIncidentes, type OpSim } from './simulador'
 
 /** Un error para la persona (sale por la API con su código). */
 export class ErrorDemo extends Error {
@@ -45,9 +47,12 @@ const PREFERIDOS = ['Camión FR 12', 'Camión PS 7', 'Camión DT 21', 'Camión F
 /** "Media mañana": a qué hora se ve la demo después de "Día completo" (10:40–10:52). */
 export const HORA_DEMO_MIN = 640
 
-/** El OSRM con el que se pegan las direcciones de mentira a una calle (el propio; si no hay, el público en desarrollo). */
+/**
+ * El OSRM con el que se pegan las direcciones de mentira a una calle: sólo el propio (al público de demostración no se
+ * le pide una ráfaga de consultas). Sin él, calles de respaldo con el punto como cayó.
+ */
 function osrmDe(ctx: Contexto): string | null {
-  return ctx.config.osrm.url ?? (ctx.config.osrm.demo ? OSRM_DEMO : null)
+  return ctx.config.osrm.url ?? null
 }
 
 /** Ventanas de recepción posibles para algunos comercios (de mañana: como suelen recibir). */
@@ -159,47 +164,112 @@ export async function armarDia(base: BaseDemo, usuario: UsuarioSesion, o: { fech
 // ───────────────────────────── Camiones en viaje ─────────────────────────────
 
 /**
- * Lo que le pasa a cada camión: algo ya pasó a la mañana (se ve en la historia y deja su rastro: un atraso que se
- * arrastra, un corte de señal recuperado, un "no pude") y algo pasa en los próximos minutos, con la demo andando.
+ * Lo que le pasa a cada camión. Los tres primeros (por hora de citación) tienen su guion: algo pasa temprano (si la
+ * demo arranca a media mañana, ya pasó: se ve en la historia y deja su rastro, como un atraso que se arrastra, un corte
+ * de señal recuperado o un "no pude") y algo pasa en los próximos minutos con la demo andando (detenido, desvío, corte
+ * de señal, batería baja). Si salen antes de la citación (los pasos sueltos a primera hora), lo de "ahora" pasa en
+ * cuanto están en la calle. Los demás (el de la tarde): una demora.
  */
 export function repartirIncidentes(citaciones: number[], hora: number, azar: Azar): GuionIncidentes[] {
-  const enViaje = citaciones.map((c, i) => ({ c, i })).filter((x) => x.c < hora)
-  const guiones: GuionIncidentes[] = citaciones.map(() => ({}))
-  const [A, B, C] = enViaje.map((x) => x.i)
+  const orden = citaciones.map((c, i) => ({ c, i })).sort((x, y) => x.c - y.c || x.i - y.i)
+  if (!orden.length) return []
+  const primeros = orden.filter((x) => x.c <= orden[0].c + 60 * MIN).slice(0, 3)
+  const guiones: GuionIncidentes[] = citaciones.map((c) => ({ demora: { desde: c + 100 * MIN, extraMin: azar.entre(22, 30) }, peaje: true }))
+  const [A, B, C] = primeros.map((x) => x.i)
   const cit = (i: number) => citaciones[i]
+  /** "Ahora" para un camión: lo que diga `minutos` desde la hora de la demo, pero ya en la calle (pasada su salida). */
+  const enVivo = (i: number, minutos: number, enCalle: number) => Math.max(hora + minutos * MIN, cit(i) + enCalle * MIN)
   if (A != null) {
     guiones[A] = {
       demora: { desde: cit(A) + 80 * MIN, extraMin: azar.entre(28, 36) },
-      detenido: { desde: hora + 3 * MIN, minutos: azar.entre(17, 21) },
-      noPude: { desde: hora + 35 * MIN },
+      detenido: { desde: enVivo(A, 3, 75), minutos: azar.entre(17, 21) },
+      noPude: { desde: enVivo(A, 35, 150) },
     }
   }
   if (B != null) {
     guiones[B] = {
       corte: { desde: cit(B) + 110 * MIN, minutos: azar.entre(11, 14) },
-      desvio: { desde: hora + 5 * MIN, metros: azar.entre(950, 1250) },
-      bateriaBaja: { cruza: hora + 22 * MIN },
+      desvio: { desde: enVivo(B, 5, 70), metros: azar.entre(950, 1250) },
+      bateriaBaja: { cruza: enVivo(B, 22, 95) },
       peaje: true,
     }
   }
   if (C != null) {
-    guiones[C] = { tarde: true, noPude: { desde: cit(C) + 140 * MIN }, corte: { desde: hora + 13 * MIN, minutos: azar.entre(12, 15) }, peaje: true }
+    guiones[C] = { tarde: true, noPude: { desde: cit(C) + 140 * MIN }, corte: { desde: enVivo(C, 13, 80), minutos: azar.entre(12, 15) }, peaje: true }
   } else if (A != null) {
     // Con dos en la calle, el primero carga también lo del tercero que falta.
-    guiones[A] = { ...guiones[A], corte: { desde: hora + 13 * MIN, minutos: azar.entre(12, 15) }, tarde: true }
+    guiones[A] = { ...guiones[A], corte: { desde: enVivo(A, 13, 90), minutos: azar.entre(12, 15) }, tarde: true }
   }
-  // Los que salen más tarde: una demora, ya con la demo andando.
-  citaciones.forEach((c, i) => {
-    if (c >= hora) guiones[i] = { demora: { desde: c + 100 * MIN, extraMin: azar.entre(22, 30) }, peaje: true }
-  })
   return guiones
 }
 
 export type ResultadoViaje = { camiones: number; enViaje: number; hora: number; ms: number }
 
+/** Lo que necesita el simulador de cada jornada confirmada de un plan: su plan, sus paradas en orden y sus remitos. */
+async function entradasDelPlan(ctx: Contexto, plan: typeof planes.$inferSelect, filas: { j: typeof jornadas.$inferSelect; vehiculo: string }[]): Promise<EntradaCamion[]> {
+  const db = ctx.database.db
+  const [dep] = await db.select().from(depositos).where(eq(depositos.id, plan.depositoId ?? -1))
+  const deposito = dep ?? (await db.select().from(depositos).orderBy(asc(depositos.id)).limit(1))[0]
+  const ids = filas.map((f) => f.j.id)
+  const ps = ids.length
+    ? await db
+        .select({ p: paradas, d: destinos })
+        .from(paradas)
+        .innerJoin(destinos, eq(destinos.id, paradas.destinoId))
+        .where(inArray(paradas.jornadaId, ids))
+        .orderBy(asc(paradas.vuelta), asc(paradas.orden))
+    : []
+  const rem = ps.length
+    ? await db
+        .select({ id: pedidos.id, paradaId: pedidos.paradaId, bultos: pedidos.bultos })
+        .from(pedidos)
+        .where(and(inArray(pedidos.paradaId, ps.map((x) => x.p.id)), ne(pedidos.estado, 'anulado')))
+    : []
+  return filas.map((f) => ({
+    jornadaId: f.j.id,
+    codigo: f.j.codigo ?? '',
+    vehiculo: f.vehiculo,
+    fecha: plan.fecha,
+    inicioMin: f.j.inicioMin,
+    cargaMin: f.j.cargaMin,
+    cargaMinPorBulto: f.j.cargaMinPorBulto,
+    finModo: f.j.finModo,
+    plan: f.j.plan,
+    deposito: { lat: deposito.lat, lng: deposito.lng },
+    paradas: ps
+      .filter((x) => x.p.jornadaId === f.j.id && x.d.lat != null && x.d.lng != null)
+      .map((x) => {
+        const suyos = rem.filter((r) => r.paradaId === x.p.id)
+        return {
+          id: x.p.id,
+          destinoId: x.d.id,
+          nombre: x.d.nombre,
+          vuelta: x.p.vuelta,
+          orden: x.p.orden,
+          lat: x.d.lat!,
+          lng: x.d.lng!,
+          bultos: suyos.reduce((s, r) => s + r.bultos, 0),
+          ventanas: x.d.ventanas,
+          remitos: suyos.map((r) => r.id),
+          esExpreso: x.d.esExpreso,
+        }
+      }),
+  }))
+}
+
+/** Las jornadas confirmadas de un plan (con el nombre del vehículo), por hora de citación. */
+function confirmadasDe(ctx: Contexto, planId: number) {
+  return ctx.database.db
+    .select({ j: jornadas, vehiculo: vehiculos.nombre })
+    .from(jornadas)
+    .innerJoin(vehiculos, eq(vehiculos.id, jornadas.vehiculoId))
+    .where(and(eq(jornadas.planId, planId), eq(jornadas.origen, 'tms'), eq(jornadas.estado, 'confirmada')))
+    .orderBy(asc(jornadas.inicioMin), asc(jornadas.id))
+}
+
 /**
- * Pone en la calle los camiones confirmados de hoy que todavía no tienen simulador. Si la demo está antes de media
- * mañana, el reloj salta a media mañana: lo de la mañana se pone al día de una vez y desde ahí sigue en vivo.
+ * Pone en la calle los camiones confirmados de hoy que todavía no tienen simulador. Si todavía no salió ninguno, el
+ * reloj de la demo va a media mañana: lo de la mañana se pone al día de una vez y desde ahí sigue en vivo.
  */
 export async function camionesEnViaje(base: BaseDemo, semilla: number, o: { fecha: string; hora?: number }): Promise<ResultadoViaje> {
   const t0 = Date.now()
@@ -209,38 +279,20 @@ export async function camionesEnViaje(base: BaseDemo, semilla: number, o: { fech
   const [plan] = await db.select().from(planes).where(eq(planes.fecha, o.fecha))
   if (!plan) throw new ErrorDemo(409, 'No hay un plan de hoy en la demo: tocá "Armar el día" primero.')
   const ya = new Set(simulador.camiones.map((c) => c.jornadaId))
-  const filas = await db
-    .select({ j: jornadas, vehiculo: vehiculos.nombre })
-    .from(jornadas)
-    .innerJoin(vehiculos, eq(vehiculos.id, jornadas.vehiculoId))
-    .where(and(eq(jornadas.planId, plan.id), eq(jornadas.origen, 'tms'), eq(jornadas.estado, 'confirmada')))
-    .orderBy(asc(jornadas.inicioMin), asc(jornadas.id))
-  const nuevas = filas.filter((f) => !ya.has(f.j.id) && f.j.codigo)
+  const nuevas = (await confirmadasDe(ctx, plan.id)).filter((f) => !ya.has(f.j.id) && f.j.codigo)
   if (!nuevas.length) throw new ErrorDemo(409, 'No hay camiones confirmados esperando para salir: armá el día primero.')
   await dibujarPlan(ctx, plan.id)
 
-  // La hora de la demo: si todavía no arrancó nadie, media mañana (los primeros ya hicieron un par de entregas).
-  const hora = Math.max(reloj.ahoraMs(), o.hora ?? instanteBA(o.fecha, HORA_DEMO_MIN + azar.entre(0, 12)).getTime())
+  // La hora de la demo: si todavía no salió nadie, media mañana (los primeros ya hicieron un par de entregas). Con
+  // camiones andando (del simulador, o uno que arrancó alguien desde la app del chofer), la de ahora: no se vuelve
+  // atrás, y tampoco se adelanta (lo que marcó el teléfono quedaría en el pasado de golpe).
+  const [andando] = await db.select({ id: jornadas.id }).from(jornadas).where(and(eq(jornadas.planId, plan.id), eq(jornadas.estado, 'en_curso'))).limit(1)
+  const mediaManana = instanteBA(o.fecha, HORA_DEMO_MIN + azar.entre(0, 12)).getTime()
+  const hora = o.hora ?? (ya.size || andando ? reloj.ahoraMs() : mediaManana)
   const seguia = !reloj.pausado
   reloj.pausar()
   reloj.fijar(hora)
   reloj.tope = instanteBA(o.fecha, 23 * 60 + 55).getTime()
-
-  const [dep] = await db.select().from(depositos).where(eq(depositos.id, plan.depositoId ?? -1))
-  const deposito = dep ?? (await db.select().from(depositos).orderBy(asc(depositos.id)).limit(1))[0]
-  const ids = nuevas.map((f) => f.j.id)
-  const ps = await db
-    .select({ p: paradas, d: destinos })
-    .from(paradas)
-    .innerJoin(destinos, eq(destinos.id, paradas.destinoId))
-    .where(inArray(paradas.jornadaId, ids))
-    .orderBy(asc(paradas.vuelta), asc(paradas.orden))
-  const rem = ps.length
-    ? await db
-        .select({ id: pedidos.id, paradaId: pedidos.paradaId, bultos: pedidos.bultos })
-        .from(pedidos)
-        .where(and(inArray(pedidos.paradaId, ps.map((x) => x.p.id)), ne(pedidos.estado, 'anulado')))
-    : []
 
   const guiones = repartirIncidentes(
     nuevas.map((f) => instanteBA(o.fecha, f.j.inicioMin).getTime()),
@@ -249,46 +301,153 @@ export async function camionesEnViaje(base: BaseDemo, semilla: number, o: { fech
   )
   const choferes = azar.mezclar([...CHOFERES])
   const camiones: CamionSim[] = []
-  for (const [i, f] of nuevas.entries()) {
-    const entrada: EntradaCamion = {
-      jornadaId: f.j.id,
-      codigo: f.j.codigo!,
-      vehiculo: f.vehiculo,
-      fecha: o.fecha,
-      inicioMin: f.j.inicioMin,
-      cargaMin: f.j.cargaMin,
-      cargaMinPorBulto: f.j.cargaMinPorBulto,
-      finModo: f.j.finModo,
-      plan: f.j.plan,
-      deposito: { lat: deposito.lat, lng: deposito.lng },
-      paradas: ps
-        .filter((x) => x.p.jornadaId === f.j.id && x.d.lat != null && x.d.lng != null)
-        .map((x) => {
-          const suyos = rem.filter((r) => r.paradaId === x.p.id)
-          return {
-            id: x.p.id,
-            destinoId: x.d.id,
-            nombre: x.d.nombre,
-            vuelta: x.p.vuelta,
-            orden: x.p.orden,
-            lat: x.d.lat!,
-            lng: x.d.lng!,
-            bultos: suyos.reduce((s, r) => s + r.bultos, 0),
-            ventanas: x.d.ventanas,
-            remitos: suyos.map((r) => r.id),
-            esExpreso: x.d.esExpreso,
-          }
-        }),
-    }
-    if (!entrada.paradas.length) continue
-    camiones.push(await armarCamion(entrada, guiones[i], ctx.motor, crearAzar(semilla * 31 + f.j.id), choferes[i % choferes.length]))
+  for (const [i, e] of (await entradasDelPlan(ctx, plan, nuevas)).entries()) {
+    if (!e.paradas.length) continue
+    camiones.push(await armarCamion(e, guiones[i], ctx.motor, crearAzar(semilla * 31 + e.jornadaId), choferes[i % choferes.length]))
   }
   await simulador.agregar(camiones)
   await simulador.ponerAlDia(hora)
   if (seguia) reloj.reanudar()
-  const enViaje = camiones.filter((c) => c.inicio <= hora).length
+  // En la calle: los citados antes de esta hora (el de la tarde todavía no).
+  const enViaje = nuevas.filter((f) => camiones.some((c) => c.jornadaId === f.j.id) && instanteBA(o.fecha, f.j.inicioMin).getTime() <= hora).length
   ctx.log.info(`Camiones en viaje en la demo: ${camiones.length} (${enViaje} ya en la calle), reloj a las ${new Date(hora).toISOString()}.`)
   return { camiones: camiones.length, enViaje, hora, ms: Date.now() - t0 }
+}
+
+// ───────────────────────────── La historia (para Costos) ─────────────────────────────
+
+/** Los `n` días hábiles anteriores a `fecha`, del más viejo al más nuevo. */
+export function diasHabilesAntes(fecha: string, n: number): string[] {
+  const dias: string[] = []
+  const d = new Date(`${fecha}T12:00:00Z`)
+  while (dias.length < n) {
+    d.setUTCDate(d.getUTCDate() - 1)
+    if (d.getUTCDay() !== 0 && d.getUTCDay() !== 6) dias.unshift(d.toISOString().slice(0, 10))
+  }
+  return dias
+}
+
+/** Una marca del itinerario, como la recibe el servidor de la app del chofer (procesarOperacion). */
+export function opDelChofer(o: OpSim): OpServidor | null {
+  const m = /^\/api\/chofer\/(?:paradas\/(\d+)\/)?([a-z-]+)$/.exec(o.ruta)
+  if (!m) return null
+  const tipo = m[2] === 'no-entregada' ? 'no_entregada' : m[2] === 'gastos' ? 'gasto' : m[2]
+  return { ...o.cuerpo, tipo, ...(m[1] ? { paradaId: Number(m[1]) } : {}) } as unknown as OpServidor
+}
+
+/** Lo que le pasa a un camión en un día de la historia (al azar: una demora, un "no pude", un peaje…). */
+function guionDeHistoria(azar: Azar, citacion: number): GuionIncidentes {
+  const g: GuionIncidentes = {}
+  if (azar.chance(0.35)) g.demora = { desde: citacion + azar.entre(80, 260) * MIN, extraMin: azar.entre(25, 50) }
+  if (azar.chance(0.2)) g.noPude = { desde: citacion + azar.entre(80, 320) * MIN }
+  if (azar.chance(0.45)) g.peaje = true
+  if (azar.chance(0.1)) g.tarde = true
+  if (azar.chance(0.12)) g.detenido = { desde: citacion + azar.entre(120, 300) * MIN, minutos: azar.entre(16, 25) }
+  return g
+}
+
+export type ResultadoHistoria = { dias: number; jornadas: number; ms: number }
+
+/**
+ * Los días hábiles anteriores de la demo, como si el TMS se hubiera usado (para que Costos no esté vacío): cada día,
+ * pedidos (algunos de clientes que ya compraron), el plan sugerido y confirmado con 3 o 4 camiones, y el día entero
+ * hecho (las posiciones van directo a la base; las marcas, por el mismo servicio que la app del chofer). Lo que no se
+ * entregó un día se vuelve a ofrecer al siguiente. Lo pendiente de hoy no se toca. Un día que ya tiene su plan se salta.
+ */
+export async function historia(
+  base: BaseDemo,
+  usuario: UsuarioSesion,
+  semilla: number,
+  o: { hasta: string; dias: number; alAvanzar?: (hechos: number, total: number) => void; cancelado?: () => boolean },
+): Promise<ResultadoHistoria> {
+  const t0 = Date.now()
+  const { ctx, odoo } = base
+  const db = ctx.database.db
+  await base.espejar(usuario)
+  const autor: Autor = { usuario }
+  const fechas = diasHabilesAntes(o.hasta, o.dias)
+  const azar = crearAzar(semilla)
+  const choferes = azar.mezclar([...CHOFERES])
+  const corta = () => o.cancelado?.() || seEstaCerrando(ctx)
+  // Un optimizador cortito para la historia (después vuelve a lo que estaba).
+  const antes = await leerParametros(db)
+  await guardarParametros(db, { optimizarMs: 450 }, usuario.id)
+  let dias = 0
+  let hechas = 0
+  try {
+    for (const [i, fecha] of fechas.entries()) {
+      if (corta()) break
+      const [ya] = await db.select({ id: planes.id }).from(planes).where(and(eq(planes.fecha, fecha), ne(planes.estado, 'borrador')))
+      if (ya) {
+        o.alAvanzar?.(i + 1, fechas.length)
+        continue
+      }
+      // Lo pendiente de otro día (hoy) no se mezcla: sus clientes y expresos no compran este día.
+      const pend = await db.select({ id: pedidos.id, cliente: pedidos.clienteNombre, expreso: pedidos.expreso }).from(pedidos).where(eq(pedidos.estado, 'pendiente'))
+      const evitar = new Set(pend.flatMap((p) => [p.cliente, p.expreso ?? '']).filter(Boolean))
+      const yaPendientes = new Set(pend.map((p) => p.id))
+      await inventarPedidos(odoo, azar, { fecha, cantidad: azar.entre(24, 34), osrmUrl: osrmDe(ctx), reusar: 0.55, evitar, mismoDia: true, log: ctx.log })
+      await sincronizarOdoo(db, odoo, ctx.log, 'demo-historia')
+      await ubicarPendientes(ctx)
+      // Los destinos de ese día: lo nuevo, y lo que no se pudo entregar antes (se vuelve a llevar).
+      const delDia = await db
+        .select({ id: pedidos.id, destinoId: pedidos.destinoId, estado: pedidos.estado, cliente: pedidos.clienteNombre, expreso: pedidos.expreso })
+        .from(pedidos)
+        .where(and(inArray(pedidos.estado, ['pendiente', 'no_entregado']), sql`${pedidos.destinoId} is not null`))
+      const destinoIds = [...new Set(delDia.filter((p) => (p.estado === 'pendiente' ? !yaPendientes.has(p.id) : !evitar.has(p.cliente) && !evitar.has(p.expreso ?? ''))).map((p) => p.destinoId!))]
+      if (!destinoIds.length) continue
+
+      let dia = await cargarDia(db, fecha, usuario.id)
+      const flota = await db.select({ id: vehiculos.id, nombre: vehiculos.nombre }).from(vehiculos).where(and(eq(vehiculos.activo, true), eq(vehiculos.esRetiro, false))).orderBy(asc(vehiculos.id))
+      const orden = [...PREFERIDOS.map((n) => flota.find((v) => v.nombre === n)).filter((v) => !!v), ...flota.filter((v) => !PREFERIDOS.includes(v.nombre))]
+      for (const v of orden.slice(0, 3)) await agregarJornada(ctx, fecha, v.id, autor)
+      let propuesta = await sugerir(ctx, fecha, { modo: 'completar', destinoIds }, autor)
+      dia = await cargarDia(db, fecha, usuario.id)
+      await guardarAsignacion(ctx, fecha, dia.plan.version, propuesta.asignacion, autor)
+      if (propuesta.sinAsignar.length && orden[3]) {
+        await agregarJornada(ctx, fecha, orden[3].id, autor)
+        propuesta = await sugerir(ctx, fecha, { modo: 'completar', destinoIds }, autor)
+        dia = await cargarDia(db, fecha, usuario.id)
+        await guardarAsignacion(ctx, fecha, dia.plan.version, propuesta.asignacion, autor)
+      }
+      dia = await cargarDia(db, fecha, usuario.id)
+      for (const j of dia.jornadas) if (!dia.dto.paradas.some((p) => p.jornadaId === j.id)) await quitarJornada(ctx, fecha, j.id, autor)
+      dia = await cargarDia(db, fecha, usuario.id)
+      if (!dia.jornadas.length) continue
+      await confirmarPlan(ctx, fecha, dia.plan.version, autor)
+
+      // El día entero, hecho.
+      const [plan] = await db.select().from(planes).where(eq(planes.fecha, fecha))
+      const filas = await confirmadasDe(ctx, plan.id)
+      for (const [k, e] of (await entradasDelPlan(ctx, plan, filas)).entries()) {
+        if (corta()) break
+        if (!e.paradas.length) continue
+        const chofer = choferes[(i + k) % choferes.length]
+        const c = await armarCamion(e, guionDeHistoria(azar, instanteBA(fecha, e.inicioMin).getTime()), ctx.motor, crearAzar(semilla * 7 + e.jornadaId), chofer)
+        await db.update(jornadas).set({ choferNombre: chofer }).where(eq(jornadas.id, e.jornadaId))
+        // Un punto cada ~24 s alcanza para el recorrido y los km de lo real.
+        const puntos = c.puntos.filter((_, n) => n % 2 === 0 || n === c.puntos.length - 1)
+        for (let n = 0; n < puntos.length; n += 500) {
+          await db
+            .insert(posiciones)
+            .values(puntos.slice(n, n + 500).map(([ts, lat, lng, velocidad, rumbo, precision, bateria]) => ({ jornadaId: e.jornadaId, ts: new Date(ts), lat, lng, velocidad, rumbo, precision, bateria, recibido: new Date(ts + 1_500) })))
+            .onConflictDoNothing()
+        }
+        for (const op of c.ops) {
+          const x = opDelChofer(op)
+          if (!x) continue
+          await procesarOperacion(ctx, e.jornadaId, x, null, {}).catch((err) => ctx.log.warn(`Historia de la demo: ${op.ruta} (${fecha}): ${(err as Error).message}`))
+        }
+        hechas++
+      }
+      dias++
+      o.alAvanzar?.(i + 1, fechas.length)
+    }
+  } finally {
+    await guardarParametros(db, { optimizarMs: antes.optimizarMs }, usuario.id).catch(() => {})
+  }
+  ctx.log.info(`Historia de la demo: ${dias} días, ${hechas} jornadas (${Math.round((Date.now() - t0) / 1000)} s).`)
+  return { dias, jornadas: hechas, ms: Date.now() - t0 }
 }
 
 // ───────────────────────────── Día completo ─────────────────────────────

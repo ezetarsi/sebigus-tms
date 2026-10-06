@@ -19,6 +19,7 @@ import type { Logger } from '../log'
 import { sincronizarOdoo } from '../odoo/sincronizar'
 import { cortarVivo } from '../rutas/vivo'
 import { Trabajos } from '../trabajos'
+import { fechaBA, instanteBA } from '../../shared/tiempo'
 import { crearAzar } from './azar'
 import { FLOTA } from './catalogo'
 import { GeocodificadorDemo } from './geocodificador'
@@ -28,6 +29,8 @@ import { RelojDemo, type RelojGuardado } from './reloj'
 import { Simulador } from './simulador'
 
 export const CLAVE_RELOJ = 'demo.reloj'
+/** A qué hora del día arranca una demo nueva (6:30, antes de la citación de los camiones). */
+export const HORA_INICIO_DEMO_MIN = 6 * 60 + 30
 
 /** Lo que se copia de la configuración real al crear la demo (así se ve como el TMS de todos los días). */
 const CLAVES_COPIADAS = ['parametros', 'seguimiento', 'zona']
@@ -79,6 +82,13 @@ export async function abrirBaseDemo(o: OpcionesBase): Promise<BaseDemo> {
     const [filaReloj] = await db.select().from(tablaConfig).where(eq(tablaConfig.clave, CLAVE_RELOJ))
     const real = o.ahoraReal ?? Date.now
     const reloj = filaReloj ? RelojDemo.desde(filaReloj.valor as RelojGuardado, real) : new RelojDemo(0, real)
+    if (!filaReloj) {
+      // Una demo nueva arranca hoy a las 6:30 (antes de la citación): Planificar abre hoy, el día de la demo, y los
+      // pasos sueltos (pedidos, armar el día, camiones en viaje) van en orden. "Día completo" la lleva a media mañana.
+      const hoy = fechaBA(new Date(real()))
+      reloj.fijar(instanteBA(hoy, HORA_INICIO_DEMO_MIN).getTime())
+      reloj.tope = instanteBA(hoy, 23 * 60 + 55).getTime()
+    }
 
     const rc = o.real.config
     const ctx: Contexto = {
@@ -102,6 +112,10 @@ export async function abrirBaseDemo(o: OpcionesBase): Promise<BaseDemo> {
       identidad: o.identidad,
       reloj: () => reloj.ahora(),
       ahora: () => reloj.ahora(),
+      relojDemo: () => {
+        const e = reloj.estado()
+        return { ahora: e.ahora, velocidad: e.velocidad, pausado: e.pausado }
+      },
     }
 
     await sembrar(ctx, o.real, odoo)
@@ -118,7 +132,8 @@ export async function abrirBaseDemo(o: OpcionesBase): Promise<BaseDemo> {
       odoo,
       reloj,
       simulador,
-      pausadoPorInactividad: !!filaReloj,
+      // Restaurado de la base, el reloj arranca congelado: lo destraba la primera actividad (salvo una pausa pedida).
+      pausadoPorInactividad: !!filaReloj && !reloj.pausaManual,
       async espejar(u) {
         if (espejados.has(u.id)) return
         // Mismo id que en la base real (las filas que lo nombran). Sin contraseña que sirva: en la demo nadie ingresa.
@@ -153,6 +168,7 @@ export async function abrirBaseDemo(o: OpcionesBase): Promise<BaseDemo> {
         return cerrada
       },
     }
+    if (!filaReloj) await base.guardarReloj()
     log.info(`Base de la demo abierta en ${database.location} (${Date.now() - t0} ms).`)
     return base
   } catch (err) {

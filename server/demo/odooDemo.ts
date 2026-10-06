@@ -21,6 +21,7 @@ import type {
   LecturaOdoo,
   LineaHojaRutaOdoo,
   OdooTms,
+  OpcionesLectura,
   RemitoOdoo,
   ResultadoEscritura,
   ServicioOdoo,
@@ -113,11 +114,16 @@ export class OdooDemo implements OdooTms {
     return m.proximoId++
   }
 
-  async leer(): Promise<LecturaOdoo> {
+  /**
+   * Como el de verdad: lo abierto (sin entregar) y lo que el TMS pide releer. Lo entregado o devuelto ya no cambia y no
+   * se vuelve a mandar (con la historia de la demo, el mundo junta cientos de remitos).
+   */
+  async leer(opciones: OpcionesLectura = {}): Promise<LecturaOdoo> {
     const m = this.m
+    const releer = new Set(opciones.remitos ?? [])
     return {
       momento: new Date().toISOString(),
-      remitos: m.remitos.map((r) => ({ ...r })),
+      remitos: m.remitos.filter((r) => r.delivery_state === 'no' || releer.has(r.id)).map((r) => ({ ...r })),
       contactos: m.contactos.map((c) => ({ ...c })),
       transportistas: m.transportistas.map((t) => ({ ...t })),
       vehiculos: m.vehiculos.map((v) => ({ ...v })),

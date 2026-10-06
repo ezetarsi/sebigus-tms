@@ -22,7 +22,7 @@ import { cortarVivoDeSesion } from '../rutas/vivo'
 import { fechaBA } from '../../shared/tiempo'
 import { crearAzar } from './azar'
 import { abrirBaseDemo, type BaseDemo } from './base'
-import { armarDia, camionesEnViaje, diaCompleto, ErrorDemo, pedidosNuevos } from './escenarios'
+import { armarDia, camionesEnViaje, diaCompleto, ErrorDemo, historia, pedidosNuevos } from './escenarios'
 import type { Velocidad } from './reloj'
 import type { ResumenSimulador } from './simulador'
 
@@ -33,6 +33,8 @@ export const HEADER_IDENTIDAD = 'x-tms-demo-identidad'
 export const PAUSA_SIN_MIRAR_MS = 3 * 60_000
 /** Sin uso este rato (o un minuto después de que la apague el último), la base de la demo se cierra (queda en disco). */
 export const CIERRE_SIN_USO_MS = 20 * 60_000
+/** Días hábiles de historia que arma "Día completo" (para que Costos no quede vacío). */
+export const DIAS_HISTORIA = 10
 
 /**
  * La identidad firmada que viaja de la app real a la de la demo. La firma es con una clave al azar de este proceso
@@ -90,6 +92,8 @@ export type EstadoDemo = {
   puede: boolean
   /** Qué escenario se está armando ahora. */
   ocupado?: string | null
+  /** La historia para Costos que se arma de fondo (días hechos de cuántos). */
+  historia?: { hechos: number; total: number } | null
   reloj?: { ahora: number; real: number; velocidad: Velocidad; pausado: boolean; pausaManual: boolean }
   resumen?: ResumenDemo
 }
@@ -255,7 +259,7 @@ export class ModoDemo {
   /** Cada tanto: si nadie la mira, se congela el reloj; si nadie la usa, se cierra la base (queda en disco). */
   private revisar(): void {
     const b = this.base
-    if (!b || this.ocupado) return
+    if (!b || this.ocupado || this.historia) return
     const quieto = Date.now() - this.ultimaActividad
     if (quieto > PAUSA_SIN_MIRAR_MS && !b.reloj.pausado) {
       b.reloj.pausar()
@@ -266,7 +270,7 @@ export class ModoDemo {
     const sinNadie = !this.sesiones.size && Date.now() - this.ultimaSesion > 60_000 && quieto > 60_000
     if (quieto > CIERRE_SIN_USO_MS || sinNadie) {
       void this.exclusivo(async () => {
-        if (this.base !== b || this.ocupado) return
+        if (this.base !== b || this.ocupado || this.historia) return
         this.base = null
         await b.cerrar()
         this.log.info('Modo demo: nadie la está usando, cerré su base (queda guardada).')
@@ -305,7 +309,8 @@ export class ModoDemo {
     const b = await this.asegurar()
     this.actividad()
     const { ahora, real, velocidad, pausado, pausaManual } = b.reloj.estado()
-    return { prendida, puede, ocupado: this.ocupado, reloj: { ahora, real, velocidad, pausado, pausaManual }, resumen: await this.resumen(b) }
+    const historia = this.historia ? { hechos: this.historia.hechos, total: this.historia.total } : null
+    return { prendida, puede, ocupado: this.ocupado, historia, reloj: { ahora, real, velocidad, pausado, pausaManual }, resumen: await this.resumen(b) }
   }
 
   private async resumen(b: BaseDemo): Promise<ResumenDemo> {
@@ -343,8 +348,12 @@ export class ModoDemo {
 
   // ───────────────────────────── Escenarios ─────────────────────────────
 
-  private async correr<T>(que: string, fn: () => Promise<T>): Promise<T> {
+  private async correr<T>(que: string, fn: () => Promise<T>, o: { cortaLaHistoria?: boolean } = {}): Promise<T> {
     if (this.ocupado) throw new ErrorDemo(409, `Ya estoy ${this.ocupado}: esperá a que termine.`)
+    if (this.historia) {
+      if (!o.cortaLaHistoria) throw new ErrorDemo(409, `Estoy armando la historia para Costos (${this.historia.hechos} de ${this.historia.total} días): esperá unos segundos.`)
+      await this.cortarHistoria()
+    }
     this.ocupado = que
     try {
       return await fn()
@@ -352,6 +361,30 @@ export class ModoDemo {
       this.ocupado = null
       this.actividad()
     }
+  }
+
+  /** La historia de Costos que se arma de fondo después de "Día completo" (null = no se está armando). */
+  private historia: { hechos: number; total: number; cortar: boolean; tarea: Promise<unknown> } | null = null
+
+  private lanzarHistoria(b: BaseDemo, u: UsuarioSesion): void {
+    const estado = { hechos: 0, total: DIAS_HISTORIA, cortar: false, tarea: Promise.resolve() as Promise<unknown> }
+    estado.tarea = historia(b, u, semilla(), {
+      hasta: fechaBA(b.reloj.ahora()),
+      dias: DIAS_HISTORIA,
+      alAvanzar: (hechos, total) => Object.assign(estado, { hechos, total }),
+      cancelado: () => estado.cortar,
+    }).finally(() => {
+      if (this.historia === estado) this.historia = null
+    })
+    this.historia = estado
+    b.ctx.trabajos!.lanzar('Historia de la demo', estado.tarea)
+  }
+
+  private async cortarHistoria(): Promise<void> {
+    const h = this.historia
+    if (!h) return
+    h.cortar = true
+    await h.tarea.catch(() => undefined)
   }
 
   /** Borra la base de la demo y vuelve a la demo vacía (el depósito real y la flota de la demo). */
@@ -368,24 +401,42 @@ export class ModoDemo {
   }
 
   reiniciarDemo(): Promise<void> {
-    return this.correr('reiniciando la demo', async () => {
-      await this.reiniciar()
-    })
+    return this.correr(
+      'reiniciando la demo',
+      async () => {
+        await this.reiniciar()
+      },
+      { cortaLaHistoria: true },
+    )
   }
 
-  diaCompleto(u: UsuarioSesion) {
-    return this.correr('armando el día completo', async () => {
-      const b = await this.reiniciar()
-      await b.espejar(u)
-      return diaCompleto(b, u, semilla())
-    })
+  /** Todo de una sobre una demo nueva; después, de fondo, los 10 días hábiles anteriores (para Costos). */
+  diaCompleto(u: UsuarioSesion, opciones: { historia?: boolean } = {}) {
+    return this.correr(
+      'armando el día completo',
+      async () => {
+        const b = await this.reiniciar()
+        await b.espejar(u)
+        const r = await diaCompleto(b, u, semilla())
+        if (opciones.historia !== false) this.lanzarHistoria(b, u)
+        return r
+      },
+      { cortaLaHistoria: true },
+    )
+  }
+
+  /** Para los tests: espera la historia que se esté armando. */
+  async esperarHistoria(): Promise<void> {
+    await this.historia?.tarea.catch(() => undefined)
   }
 
   pedidosNuevos() {
     return this.correr('sumando pedidos nuevos', async () => {
       const b = await this.asegurar()
       const azar = crearAzar(semilla())
-      return pedidosNuevos(b, azar, { fecha: fechaBA(b.reloj.ahora()), cantidad: azar.entre(8, 14) })
+      // Sin nada pendiente, los de un día entero; si ya había, una tanda más ("llegaron más pedidos").
+      const [{ n }] = await b.ctx.database.db.select({ n: sql<number>`count(*)::int` }).from(pedidos).where(eq(pedidos.estado, 'pendiente'))
+      return pedidosNuevos(b, azar, { fecha: fechaBA(b.reloj.ahora()), cantidad: Number(n) ? azar.entre(8, 14) : azar.entre(28, 36) })
     })
   }
 
@@ -427,6 +478,7 @@ export class ModoDemo {
   async cerrar(): Promise<void> {
     this.cerrado = true
     if (this.timer) clearInterval(this.timer)
+    if (this.historia) this.historia.cortar = true
     await this.exclusivo(async () => {
       const b = this.base
       this.base = null

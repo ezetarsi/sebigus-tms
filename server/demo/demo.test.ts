@@ -16,7 +16,7 @@ import type { Contexto } from '../contexto'
 import { openDatabase } from '../db/client'
 import { depositos, jornadas, paradas, pedidos, planes, posiciones, sesiones, transportistas, vehiculos } from '../db/schema'
 import { MotorDistancia } from '../geo/motores'
-import { silentLogger } from '../log'
+import { consoleLogger, silentLogger } from '../log'
 import { OdooApagado } from '../odoo/snapshot'
 import { guardarParametros } from '../parametros'
 import { Trabajos } from '../trabajos'
@@ -31,7 +31,8 @@ async function crearServidor() {
   const database = await openDatabase({ pgliteDir: null })
   const db = database.db
   const config = loadConfig({ ODOO_MODO: 'apagado', ARCHIVOS_DIR: archivosDir })
-  const ctx: Contexto = { database, config, log: silentLogger, bus: new Bus(), odoo: new OdooApagado(), geocodificador: { geocodificar: async () => null }, motor: new MotorDistancia(), trabajos: new Trabajos(silentLogger) }
+  const log = process.env.DEPURAR ? consoleLogger : silentLogger
+  const ctx: Contexto = { database, config, log, bus: new Bus(), odoo: new OdooApagado(), geocodificador: { geocodificar: async () => null }, motor: new MotorDistancia(), trabajos: new Trabajos(log) }
   await db.insert(depositos).values({ nombre: 'PLS', direccion: 'Carlos Pellegrini 1101, Dock Sud', lat: -34.6383, lng: -58.3547, principal: true })
   // El optimizador, cortito (la demo copia los parámetros de lo real).
   await guardarParametros(db, { optimizarMs: 700 }, null)
@@ -138,6 +139,9 @@ describe('modo demo', () => {
     expect(res.viaje.enViaje).toBeGreaterThanOrEqual(2)
     expect(res.viaje.enViaje).toBeLessThanOrEqual(3)
     expect(r.json.estado.reloj.velocidad).toBe(5)
+    // De fondo arma la historia (los 10 días hábiles anteriores, para Costos): se la espera para seguir sin carreras.
+    expect(r.json.estado).toHaveProperty('historia')
+    await s.demo.esperarHistoria()
 
     const base = s.demo.baseAbierta!
     const dbDemo = base.ctx.database.db
@@ -159,6 +163,28 @@ describe('modo demo', () => {
     const [real] = await dbDemo.select({ id: pedidos.id }).from(pedidos).where(eq(pedidos.nombre, 'R-REAL-1'))
     expect(real).toBeUndefined()
   }, 90_000)
+
+  it('la historia: 10 días hábiles anteriores, terminados y en Costos, sin tocar lo real', async () => {
+    const dbDemo = s.demo.baseAbierta!.ctx.database.db
+    const hoy = fechaBA(s.demo.baseAbierta!.reloj.ahora())
+    const pasados = await dbDemo.select({ fecha: planes.fecha, estado: planes.estado }).from(planes).where(sql`${planes.fecha} < ${hoy}::date`)
+    expect(pasados.length).toBe(10)
+    expect(pasados.every((p) => p.estado === 'cerrado')).toBe(true)
+    const js = await dbDemo
+      .select({ estado: jornadas.estado, real: jornadas.real })
+      .from(jornadas)
+      .innerJoin(planes, eq(planes.id, jornadas.planId))
+      .where(sql`${planes.fecha} < ${hoy}::date`)
+    expect(js.length).toBeGreaterThanOrEqual(20)
+    expect(js.every((j) => j.estado === 'terminada' && j.real)).toBe(true)
+    const desde = pasados.map((p) => p.fecha).sort()[0]
+    const c = await s.pedir<{ totales: { jornadas: number; costo?: number } }>(`/api/costos?desde=${desde}&hasta=${hoy}`, { cookie: ana })
+    expect(c.status).toBe(200)
+    expect(c.json.totales.jornadas).toBeGreaterThanOrEqual(20)
+    // Lo real, igual que antes.
+    const [{ n }] = await s.db.select({ n: sql<number>`count(*)::int` }).from(planes)
+    expect(n).toBe(1)
+  }, 120_000)
 
   it('aislamiento por persona: Ana ve la demo, Beto lo real; al apagarla Ana vuelve a lo real', async () => {
     const deAna = await s.pedir<{ nombre: string }[]>('/api/pedidos?estados=pendiente,planificado,en_ruta,entregado,no_entregado', { cookie: ana })
@@ -201,14 +227,23 @@ describe('modo demo', () => {
 
   it('la app del chofer va a la demo por el código (9xxxxx) y por el token; los códigos reales, a lo real', async () => {
     const dbDemo = s.demo.baseAbierta!.ctx.database.db
-    const [j] = await dbDemo.select({ id: jornadas.id, codigo: jornadas.codigo }).from(jornadas).where(eq(jornadas.estado, 'confirmada'))
-    const codigo = j?.codigo ?? (await dbDemo.select({ codigo: jornadas.codigo }).from(jornadas))[0].codigo!
+    // Una jornada de hoy (las de la historia ya terminaron y sus códigos no sirven).
+    const [j] = await dbDemo
+      .select({ codigo: jornadas.codigo })
+      .from(jornadas)
+      .innerJoin(planes, eq(planes.id, jornadas.planId))
+      .where(and(eq(planes.fecha, fechaBA(s.demo.baseAbierta!.reloj.ahora())), inArray(jornadas.estado, ['confirmada', 'en_curso'])))
+    const codigo = j.codigo!
     const r = await s.pedir<{ token: string; jornadaId: number }>('/api/chofer/ingresar', { cuerpo: { codigo, nombre: 'Prueba' } })
     expect(r.status).toBe(200)
     expect(r.json.token.startsWith(PREFIJO_TOKEN_DEMO)).toBe(true)
     const mia = await s.pedir<{ id: number; vehiculo: { nombre: string } }>('/api/chofer/jornada', { headers: { authorization: `Chofer ${r.json.token}` } })
     expect(mia.status).toBe(200)
     expect(mia.json.id).toBe(r.json.jornadaId)
+    // La app del chofer de la demo sigue el reloj de la demo (lo pide con su token); la real no tiene eso.
+    const reloj = await s.pedir<{ ahora: number; velocidad: number; pausado: boolean }>('/api/chofer/reloj', { headers: { authorization: `Chofer ${r.json.token}` } })
+    expect(reloj.status).toBe(200)
+    expect(Math.abs(reloj.json.ahora - s.demo.baseAbierta!.reloj.ahoraMs())).toBeLessThan(60_000)
     // El código real entra a lo real (y su token no es de la demo).
     const real = await s.pedir<{ token: string }>('/api/chofer/ingresar', { cuerpo: { codigo: '123456' } })
     expect(real.status).toBe(200)

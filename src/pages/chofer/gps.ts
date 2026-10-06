@@ -10,6 +10,7 @@
 import { useEffect, useRef, useState } from 'react'
 import type { PosicionChofer } from '@shared/chofer'
 import { metrosEntre } from '@shared/chofer'
+import { ahoraMs } from '@/lib/reloj'
 import { cola } from './cola'
 import { baseApi, pedir } from './conexion'
 import { hastaDeJornada } from './estado'
@@ -170,7 +171,8 @@ export function useGps(activo: boolean | null, sesion: { token: string; jornadaI
     const id = navigator.geolocation.watchPosition(
       (pos) => {
         const p: PosicionChofer = {
-          ts: pos.timestamp || Date.now(),
+          // La hora del punto (con una jornada de la demo, en el reloj de la demo: relojDemo.ts).
+          ts: ahoraMs(pos.timestamp || Date.now()),
           lat: pos.coords.latitude,
           lng: pos.coords.longitude,
           precision: Math.round(pos.coords.accuracy),
@@ -220,7 +222,7 @@ export function useGps(activo: boolean | null, sesion: { token: string; jornadaI
         token,
         ms: 8_000,
         cuerpo: {
-          ts: Date.now(),
+          ts: ahoraMs(),
           bateria: bateria ? Math.round(bateria.level * 100) : null,
           cargando: bateria?.charging ?? null,
           red: nav.connection?.effectiveType ?? (navigator.onLine ? 'si' : 'ninguna'),

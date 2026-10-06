@@ -33,7 +33,15 @@ export type ResumenDemo = {
     proximos: IncidenteProximo[]
   }
 }
-export type EstadoDemo = { prendida: boolean; puede: boolean; ocupado?: string | null; reloj?: RelojDemo; resumen?: ResumenDemo }
+export type EstadoDemo = {
+  prendida: boolean
+  puede: boolean
+  ocupado?: string | null
+  /** La historia para Costos que se arma de fondo después de "Día completo". */
+  historia?: { hechos: number; total: number } | null
+  reloj?: RelojDemo
+  resumen?: ResumenDemo
+}
 export type Escenario = 'dia-completo' | 'pedidos-nuevos' | 'armar-dia' | 'camiones-en-viaje'
 
 type ValorDemo = {

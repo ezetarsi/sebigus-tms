@@ -126,6 +126,12 @@ export type OpcionesPedidos = {
   osrmUrl: string | null
   /** Parte que va por expreso (el resto, reparto propio a comercios del AMBA). */
   expresos?: number
+  /** Probabilidad de que el pedido sea de un cliente que ya compró (la historia: los mismos clientes vuelven a pedir). */
+  reusar?: number
+  /** Clientes y expresos que no hay que usar (los que tienen algo pendiente de otro día). */
+  evitar?: Set<string>
+  /** Todos con la fecha de carga de ese día (la historia); si no, alguno de ayer o de antes de ayer. */
+  mismoDia?: boolean
   log?: Logger
 }
 
@@ -139,21 +145,34 @@ export async function inventarPedidos(odoo: OdooDemo, azar: Azar, o: OpcionesPed
   await asegurarExpresos(odoo, azar, o.osrmUrl, o.log)
   const m0 = odoo.mundo
   const usados = new Set(m0.contactos.map((c) => c.name))
+  const evitar = o.evitar ?? new Set<string>()
   const expresos = m0.transportistas
     .map((t) => ({ t, c: m0.contactos.find((c) => c.id === t.partner_id)! }))
-    .filter((x) => x.c && EXPRESOS.includes(x.c.name ?? ''))
+    .filter((x) => x.c && EXPRESOS.includes(x.c.name ?? '') && !evitar.has(x.c.name ?? ''))
   const reparto = m0.transportistas.find((t) => m0.contactos.find((c) => c.id === t.partner_id)?.name === NOMBRE_REPARTO_PROPIO)
   if (!reparto) throw new Error('El mundo de la demo no tiene el transportista "Reparto Propio".')
+  // Los clientes que ya compraron (con el transportista de su último remito), para volver a pedir.
+  const ultimoCarrier = new Map<number, number>()
+  for (const r of m0.remitos) if (r.partner_id != null && r.carrier_id != null) ultimoCarrier.set(r.partner_id, r.carrier_id)
+  const conocidos = m0.contactos.filter((c) => ultimoCarrier.has(c.id) && !evitar.has(c.name ?? '') && (c.lat != null || expresos.some((x) => x.t.id === ultimoCarrier.get(c.id))))
 
   // Los clientes del AMBA, con su dirección pegada a una calle (lo único que tarda: se pide de a uno al OSRM).
-  type Nuevo = { tipo: 'amba'; nombre: string; d: DireccionDemo; remitos: number } | { tipo: 'interior'; nombre: string; ciudad: string; cp: string; remitos: number; expreso: number }
+  type Nuevo =
+    | { tipo: 'amba'; nombre: string; d: DireccionDemo; remitos: number }
+    | { tipo: 'interior'; nombre: string; ciudad: string; cp: string; remitos: number; expreso: number }
+    | { tipo: 'conocido'; contactoId: number; carrier: number; remitos: number; expreso: boolean }
   const nuevos: Nuevo[] = []
   let faltan = o.cantidad
   const parteExpreso = o.expresos ?? 0.3
   let intentos = 0
   while (faltan > 0 && intentos++ < o.cantidad * 4) {
     const remitos = Math.min(faltan, azar.chance(0.18) ? 2 : 1)
-    if (azar() < parteExpreso && expresos.length) {
+    const libresConocidos = conocidos.filter((c) => !nuevos.some((x) => x.tipo === 'conocido' && x.contactoId === c.id))
+    if (o.reusar && libresConocidos.length && azar.chance(o.reusar)) {
+      const c = azar.elegir(libresConocidos)
+      const carrier = ultimoCarrier.get(c.id)!
+      nuevos.push({ tipo: 'conocido', contactoId: c.id, carrier, remitos, expreso: carrier !== reparto.id })
+    } else if (azar() < parteExpreso && expresos.length) {
       const libres = CLIENTES_INTERIOR.filter((c) => !usados.has(c.nombre))
       const cli = libres.length ? azar.elegir(libres) : azar.elegir(CLIENTES_INTERIOR)
       const nombre = libres.length ? cli.nombre : `${cli.nombre} (${cli.ciudad})`
@@ -181,7 +200,12 @@ export async function inventarPedidos(odoo: OdooDemo, azar: Azar, o: OpcionesPed
       let cliente: ContactoOdoo
       let entrega: ContactoOdoo
       let carrier: number
-      if (x.tipo === 'amba') {
+      if (x.tipo === 'conocido') {
+        cliente = m.contactos.find((c) => c.id === x.contactoId)!
+        carrier = x.carrier
+        entrega = x.expreso ? m.contactos.find((c) => c.id === m.transportistas.find((t) => t.id === carrier)?.partner_id)! : cliente
+        if (x.expreso) porExpreso += x.remitos
+      } else if (x.tipo === 'amba') {
         cliente = contacto(m, { name: x.nombre, street: `${x.d.calle} ${x.d.altura}`, zip: x.d.cp, city: x.d.localidad, lat: x.d.lat, lng: x.d.lng, phone: telefono(azar), vat: cuit(azar) })
         m.puntos[normalizarClave(direccionDe(cliente))] = { lat: x.d.lat, lng: x.d.lng }
         entrega = cliente
@@ -198,12 +222,13 @@ export async function inventarPedidos(odoo: OdooDemo, azar: Azar, o: OpcionesPed
         const bultos = bultosAlAzar(azar)
         bultosTotal += bultos
         n++
-        // La fecha de carga: casi todo de hoy; algo de ayer o de antes de ayer (más urgente).
-        const diasAntes = azar.pesado([
+        // La fecha de carga: casi todo de hoy; algo de ayer o de antes de ayer (más urgente). En la historia, ese día.
+        const DIAS_ANTES = [
           [0, 7],
           [1, 2],
           [2, 1],
-        ] as const)
+        ] as const
+        const diasAntes = o.mismoDia ? 0 : azar.pesado(DIAS_ANTES)
         const carga = new Date(Date.UTC(y, mo - 1, d - diasAntes, 11 + azar.entre(0, 8), azar.entre(0, 59)))
         const remito: RemitoOdoo = {
           id: m.proximoId++,

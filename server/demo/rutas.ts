@@ -13,7 +13,7 @@
 import type { Context, Hono, MiddlewareHandler } from 'hono'
 import { getCookie } from 'hono/cookie'
 import { z } from 'zod'
-import { COOKIE, requiereRol, requiereUsuario } from '../auth'
+import { COOKIE, requiereChofer, requiereRol, requiereUsuario } from '../auth'
 import type { AppEnv, Contexto } from '../contexto'
 import { ErrorDemo } from './escenarios'
 import type { ModoDemo } from './modo'
@@ -21,9 +21,15 @@ import type { ModoDemo } from './modo'
 const esquemaReloj = z.object({ velocidad: z.union([z.literal(1), z.literal(5), z.literal(20)]).optional(), pausado: z.boolean().optional() })
 
 export function registrarDemo(app: Hono<AppEnv>, ctx: Contexto): void {
-  // Sólo en la app real (la de la demo no tiene modo demo propio).
+  // En la app de la demo, sólo la hora de la demo para la app del chofer (sus marcas y su GPS van con ese reloj).
+  if (ctx.esDemo) {
+    const relojDemo = ctx.relojDemo
+    if (relojDemo) app.get('/api/chofer/reloj', requiereChofer(), (c) => c.json(relojDemo()))
+    return
+  }
+  // El resto, sólo en la app real (la de la demo no tiene modo demo propio).
   const modo = ctx.demo
-  if (!modo || ctx.esDemo) return
+  if (!modo) return
 
   const token = (c: Context<AppEnv>) => getCookie(c, COOKIE)
   const responder = (fn: (c: Context<AppEnv>, m: ModoDemo) => Promise<Response>) => async (c: Context<AppEnv>) => {

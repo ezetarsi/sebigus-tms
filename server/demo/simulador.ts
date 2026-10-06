@@ -231,11 +231,6 @@ class Constructor {
   }
 }
 
-/** Un punto en la calle alrededor de otro (para el camino de llegada al depósito). */
-function alrededor(p: LatLng, metros: number, azar: Azar): LatLng {
-  return correr(p, metros, azar() * 2 * Math.PI)
-}
-
 /** Manejo estimado (min) si el plan no lo dice: línea recta × 1,4 a 22 km/h. */
 const manejoEstimado = (a: LatLng, b: LatLng) => Math.max(4, (metrosEntre(a, b) * 1.4) / (22_000 / 60))
 
@@ -248,18 +243,16 @@ export async function armarCamion(e: EntradaCamion, guion: GuionIncidentes, moto
   const citacion = instanteBA(e.fecha, e.inicioMin).getTime()
   const g = { ...guion }
 
-  // ── Llega al depósito (algunos minutos antes; el del guion, tarde).
+  // ── Llega al depósito (algunos minutos antes; el del guion, tarde) y ahí prende la app: el GPS arranca en el
+  // depósito (lo de antes no es de la jornada, y el seguimiento lo tomaría por un desvío).
   let t = citacion + (g.tarde ? azar.entre(13, 19) : -azar.entre(4, 14)) * MIN
-  const desde = alrededor(e.deposito, azar.entre(1300, 2300), azar)
-  const llegada = linea(await motor.geometria([desde, e.deposito]))
-  const durLlegada = Math.max(4 * MIN, (llegada.largo / (24_000 / 60)) * MIN * azar.real(0.9, 1.15))
-  const inicio = t - durLlegada
+  const inicio = t - azar.real(0.5, 1.5) * MIN
   // La batería: arranca casi llena y baja con el GPS prendido; la del teléfono viejo del guion cruza el 20 % a la hora
   // que dice el guion.
   const gasto = g.bateriaBaja ? 0.16 : azar.real(0.09, 0.13)
   const bat0 = g.bateriaBaja ? Math.min(96, 20 + (gasto * Math.max(0, g.bateriaBaja.cruza - inicio)) / MIN) : azar.entre(88, 100)
   b.bateria = (ts) => Math.max(4, bat0 - (gasto * (ts - inicio)) / MIN)
-  b.manejar(llegada, inicio, durLlegada)
+  b.quieto(e.deposito, inicio - PASO_QUIETO, t)
 
   /**
    * Maneja de `a` a `hasta` desde la hora t, con lo que el guion le haga pasar en el camino (un rodeo, un rato

@@ -274,6 +274,23 @@ export function PanelDemo() {
               </div>
             )}
 
+            {d.estado?.historia && (
+              <div className="rounded-xl border border-celeste/30 bg-celeste/10 p-2.5">
+                <div className="flex items-center gap-2 text-xs">
+                  <Loader2 className="size-3.5 shrink-0 animate-spin text-celeste" />
+                  <span className="flex-1">
+                    Armando los {d.estado.historia.total} días hábiles anteriores para <b>Costos</b>
+                  </span>
+                  <span className="numeros font-semibold">
+                    {d.estado.historia.hechos}/{d.estado.historia.total}
+                  </span>
+                </div>
+                <div className="mt-1.5 h-1 overflow-hidden rounded-full bg-superficie-2">
+                  <div className="h-full rounded-full bg-celeste transition-all duration-500" style={{ width: `${(d.estado.historia.hechos / Math.max(1, d.estado.historia.total)) * 100}%` }} />
+                </div>
+              </div>
+            )}
+
             {!!r?.simulador.proximos.length && (
               <div>
                 <div className="mb-1 text-[11px] font-medium tracking-wide text-tenue uppercase">Lo que se viene (para quien presenta)</div>

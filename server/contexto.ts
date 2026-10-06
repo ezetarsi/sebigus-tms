@@ -54,6 +54,8 @@ export type Contexto = {
    * la app del chofer (posiciones, latidos, marcas, el seguimiento y sus alertas); si no, la hora de verdad. Ver ahoraDe.
    */
   reloj?: () => Date
+  /** En la base de la demo: su reloj con la velocidad y si está en pausa (la app del chofer de la demo lo sigue). */
+  relojDemo?: () => { ahora: number; velocidad: number; pausado: boolean }
   /** Pedidos y trabajos en segundo plano en curso: el servidor los espera al apagarse (ver trabajos.ts). */
   trabajos?: Trabajos
   /**
