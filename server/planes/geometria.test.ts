@@ -182,9 +182,14 @@ describe('dibujo guardado de las vueltas', () => {
     throw new Error('no se guardó el dibujo con el punto nuevo')
   })
 
-  it('al mover el depósito, las vueltas no salen más desde el punto viejo', async () => {
+  it('al mover el depósito, se avisa a Planificar abierto y las vueltas no salen más desde el punto viejo', async () => {
     const nuevo = { lat: -34.7, lng: -58.45 }
-    await database.db.update(depositos).set(nuevo).where(eq(depositos.id, ids.deposito))
+    // Desde Configuración: Planificar abierto se entera por el canal 'pedidos' (y rehace matriz y dibujo).
+    const bus = new Bus()
+    const avisos: string[] = []
+    bus.escuchar(['pedidos'], (e) => avisos.push(e.tipo))
+    await api(servidor(motor, bus), 'PATCH', `/api/depositos/${ids.deposito}`, nuevo)
+    expect(avisos).toContain('deposito-editado')
     const app = servidor()
     const inmediato = await api<GeometriaVuelta[]>(app, 'GET', `/api/planes/${FECHA}/geometria`)
     for (const g of inmediato) expect(g.coords[0]).toEqual(enLng(nuevo))

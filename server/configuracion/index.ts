@@ -47,6 +47,8 @@ export function registrarConfiguracion(app: Hono<AppEnv>, ctx: Contexto): void {
     const [d] = await db.update(depositos).set(body.data).where(eq(depositos.id, id)).returning()
     if (!d) return c.json({ error: 'No existe ese depósito' }, 404)
     await db.insert(eventos).values({ usuarioId: c.get('usuario')!.id, tipo: 'deposito.editado', entidad: 'deposito', entidadId: String(id), datos: body.data })
+    // Planificar abierto se pone al día: con el depósito en otro lado se rehacen la matriz y el dibujo.
+    ctx.bus.publicar({ canal: 'pedidos', tipo: 'deposito-editado', datos: d })
     // Con el depósito en otro lado cambian los regresos estimados.
     if (body.data.lat != null) void estimarRegresos(ctx).catch((err) => ctx.log.error('Costos: regresos después de mover el depósito', err))
     return c.json(d)
