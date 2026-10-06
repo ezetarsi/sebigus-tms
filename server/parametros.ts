@@ -66,20 +66,65 @@ export const PARAMETROS_POR_DEFECTO: Parametros = {
   optimizarMs: 3000,
 }
 
-export async function leerParametros(db: Executor): Promise<Parametros> {
-  const [fila] = await db.select().from(config).where(eq(config.clave, 'parametros'))
-  const guardado = (fila?.valor ?? {}) as Partial<Parametros>
-  return { ...PARAMETROS_POR_DEFECTO, ...guardado }
+/**
+ * En la base se guarda SÓLO lo que el analista cambió (`{ formato: 2, valores: {...} }`): lo demás
+ * sigue al valor de este archivo, así un valor recalibrado en un deploy llega a todas las
+ * instalaciones. Las versiones anteriores guardaban el objeto entero (lo cambiado más todos los
+ * valores por defecto de ese momento) y con eso congelaban todo.
+ */
+type Guardado = { formato: 2; valores: Partial<Parametros> }
+
+/** Valores por defecto de versiones anteriores (docs/benchmark.md los recalibró). */
+const POR_DEFECTO_ANTES: Partial<Record<keyof Parametros, unknown[]>> = {
+  cargaMinPorBulto: [0],
+  capacidadBultos: [400],
 }
 
+const igual = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b)
+
+/** Sin las claves que valen lo mismo que el valor por defecto (ésas no son del analista). */
+function sinLosDeFabrica(valores: Partial<Parametros>, tambienLosDeAntes = false): Partial<Parametros> {
+  const propios: Record<string, unknown> = {}
+  for (const [clave, v] of Object.entries(valores)) {
+    if (v === undefined || !(clave in PARAMETROS_POR_DEFECTO)) continue
+    const k = clave as keyof Parametros
+    if (igual(v, PARAMETROS_POR_DEFECTO[k])) continue
+    if (tambienLosDeAntes && POR_DEFECTO_ANTES[k]?.some((x) => igual(x, v))) continue
+    propios[clave] = v
+  }
+  return propios as Partial<Parametros>
+}
+
+/** Lo que cambió el analista, a partir de lo guardado (de este formato o del anterior). */
+function propiosDe(valor: unknown): Partial<Parametros> {
+  if (!valor || typeof valor !== 'object') return {}
+  const v = valor as Partial<Guardado>
+  if (v.formato === 2 && v.valores && typeof v.valores === 'object') return v.valores
+  // Formato anterior: el objeto entero. Lo que coincide con un valor de fábrica (de ahora o de antes)
+  // lo había guardado el sistema, no el analista.
+  return sinLosDeFabrica(valor as Partial<Parametros>, true)
+}
+
+export async function leerParametros(db: Executor): Promise<Parametros> {
+  const [fila] = await db.select().from(config).where(eq(config.clave, 'parametros'))
+  return { ...PARAMETROS_POR_DEFECTO, ...propiosDe(fila?.valor) }
+}
+
+/**
+ * Suma los cambios a lo que ya había cambiado el analista. En una transacción con la fila
+ * bloqueada: si dos analistas guardan a la vez, no se pisan (cada uno suma lo suyo).
+ */
 export async function guardarParametros(db: Executor, cambios: Partial<Parametros>, usuarioId: number | null): Promise<Parametros> {
-  const actual = await leerParametros(db)
-  const nuevo = { ...actual, ...cambios }
-  await db
-    .insert(config)
-    .values({ clave: 'parametros', valor: nuevo, por: usuarioId })
-    .onConflictDoUpdate({ target: config.clave, set: { valor: nuevo, actualizado: new Date(), por: usuarioId } })
-  return nuevo
+  return db.transaction(async (tx) => {
+    await tx.insert(config).values({ clave: 'parametros', valor: { formato: 2, valores: {} } satisfies Guardado, por: usuarioId }).onConflictDoNothing()
+    const [fila] = await tx.select().from(config).where(eq(config.clave, 'parametros')).for('update')
+    const valores = sinLosDeFabrica({ ...propiosDe(fila?.valor), ...cambios })
+    await tx
+      .update(config)
+      .set({ valor: { formato: 2, valores } satisfies Guardado, actualizado: new Date(), por: usuarioId })
+      .where(eq(config.clave, 'parametros'))
+    return { ...PARAMETROS_POR_DEFECTO, ...valores }
+  })
 }
 
 /** Minutos de atención de una parada según los parámetros (si el destino no tiene los suyos). */
