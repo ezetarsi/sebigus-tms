@@ -58,7 +58,14 @@ export async function cargarMiJornada(db: Db, jornadaId: number): Promise<MiJorn
     .where(eq(paradas.jornadaId, jornadaId))
     .orderBy(asc(paradas.vuelta), asc(paradas.orden))
   const ids = filasParadas.map((f) => f.p.id)
-  const remitos = ids.length ? await db.select().from(pedidos).where(inArray(pedidos.paradaId, ids)).orderBy(asc(pedidos.nombre)) : []
+  // Lo que Odoo anuló no se entrega: no se lista ni suma bultos (tampoco va en la hoja de carga).
+  const remitos = ids.length
+    ? await db
+        .select()
+        .from(pedidos)
+        .where(and(inArray(pedidos.paradaId, ids), ne(pedidos.estado, 'anulado')))
+        .orderBy(asc(pedidos.nombre))
+    : []
 
   const lista: ParadaChofer[] = filasParadas.map(({ p, d }) => {
     const r = remitos.filter((x) => x.paradaId === p.id)
@@ -247,7 +254,11 @@ export async function procesarOperacion(ctx: Contexto, jornadaId: number, op: Op
       case 'entregada': {
         j = await iniciarSiHaceFalta(tx, j, ts, ef)
         const p = await paradaDeJornada(tx, jornadaId, op.paradaId)
-        const remitos = await tx.select({ id: pedidos.id, bultos: pedidos.bultos }).from(pedidos).where(eq(pedidos.paradaId, p.id))
+        // Lo que Odoo anuló no se entrega ni cuenta: queda anulado.
+        const remitos = await tx
+          .select({ id: pedidos.id, bultos: pedidos.bultos })
+          .from(pedidos)
+          .where(and(eq(pedidos.paradaId, p.id), ne(pedidos.estado, 'anulado')))
         const noEntregados = new Set((op.remitosNoEntregados ?? []).filter((id) => remitos.some((r) => r.id === id)))
         if (remitos.length && noEntregados.size === remitos.length) throw new ErrorChofer(422, 'Marcaste todos los remitos como no entregados: usá "No pude entregar".')
         const total = remitos.reduce((s, r) => s + r.bultos, 0)
@@ -304,7 +315,10 @@ export async function procesarOperacion(ctx: Contexto, jornadaId: number, op: Op
             ...coords(op),
           })
           .where(eq(paradas.id, p.id))
-        await tx.update(pedidos).set({ estado: 'no_entregado', actualizado: new Date() }).where(eq(pedidos.paradaId, p.id))
+        await tx
+          .update(pedidos)
+          .set({ estado: 'no_entregado', actualizado: new Date() })
+          .where(and(eq(pedidos.paradaId, p.id), ne(pedidos.estado, 'anulado')))
         await marcarProxima(tx, jornadaId)
         await bitacora(tx, jornadaId, 'chofer.no_entregada', 'parada', p.id, { ts, motivo: op.motivo, nota: op.nota, foto: archivo })
         ef.paradas.push({ paradaId: p.id, estado: 'no_entregada', ts, nombre: p.nombre, motivo: op.motivo })
@@ -339,7 +353,11 @@ export async function procesarOperacion(ctx: Contexto, jornadaId: number, op: Op
               .update(paradas)
               .set({ estado: 'no_entregada', motivo: 'sin_tiempo', nota: sql`coalesce(${paradas.nota}, 'Quedó sin visitar: la jornada terminó antes.')`, bultosEntregados: 0 })
               .where(inArray(paradas.id, ids))
-            await tx.update(pedidos).set({ estado: 'no_entregado', actualizado: new Date() }).where(inArray(pedidos.paradaId, ids))
+            // Lo que Odoo anuló o ya entregó no se toca.
+            await tx
+              .update(pedidos)
+              .set({ estado: 'no_entregado', actualizado: new Date() })
+              .where(and(inArray(pedidos.paradaId, ids), notInArray(pedidos.estado, ['anulado', 'entregado'])))
             for (const a of abiertas) {
               ef.paradas.push({ paradaId: a.id, estado: 'no_entregada', ts, nombre: a.nombre, motivo: 'sin_tiempo' })
               ef.odooParadas.push(a.id)
