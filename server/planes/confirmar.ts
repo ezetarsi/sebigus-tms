@@ -11,7 +11,7 @@ import type { AsignacionJornada, PlanDia, ResultadoConfirmar, Validacion } from 
 import { nuevoCodigoJornada } from '../auth'
 import type { Contexto } from '../contexto'
 import { jornadas, paradas, pedidos, planes } from '../db/schema'
-import { escribirPlanEnOdoo } from '../odoo/escribir'
+import { escribiendoEnOdoo, escribirPlanEnOdoo } from '../odoo/escribir'
 import { escribirAsignacion, prepararAsignacion } from './asignacion'
 import { evaluar, matrizDelPlan } from './calculo'
 import { anotar, ESTADOS_MOVIBLES, publicarPlan, subirVersion, type Autor } from './comun'
@@ -132,6 +132,7 @@ export async function volverABorrador(ctx: Contexto, fecha: string, autor: Autor
   const { dto, plan, jornadas: filas } = await cargarDia(db, fecha, autor.usuario.id)
   if (plan.estado === 'borrador') return plan.version
   if (dto.arranco || plan.estado !== 'confirmado') throw new ErrorPlan(409, 'Ya arrancó alguna jornada: el plan no puede volver a borrador.')
+  if (escribiendoEnOdoo(plan.id)) throw new ErrorPlan(409, 'Todavía se está escribiendo este plan en Odoo: esperá unos segundos y volvé a intentar.')
   const asignacion = prepararAsignacion(dto, asignacionGuardada(dto)).asignacion
   // En borrador, las jornadas que no vinieron de una citación vuelven a costar sólo si se usan.
   const matriz = await matrizDelPlan(ctx, dto)
@@ -141,6 +142,13 @@ export async function volverABorrador(ctx: Contexto, fecha: string, autor: Autor
   })
   const planesJ = evaluar(dto, matriz, asignacion, enBorrador)
   const nueva = await db.transaction(async (tx) => {
+    // Con el plan tomado, de nuevo: un chofer pudo arrancar (o alguien volvió a borrador) mientras se calculaba.
+    const [ahora] = await tx.select({ estado: planes.estado }).from(planes).where(eq(planes.id, plan.id)).for('update')
+    const arrancadas = await tx
+      .select({ id: jornadas.id })
+      .from(jornadas)
+      .where(and(eq(jornadas.planId, plan.id), eq(jornadas.origen, 'tms'), inArray(jornadas.estado, ['en_curso', 'terminada'])))
+    if (ahora?.estado !== 'confirmado' || arrancadas.length) throw new ErrorPlan(409, 'Ya arrancó alguna jornada: el plan no puede volver a borrador.')
     const nv = await subirVersion(tx, plan.id)
     for (const j of filas) await tx.update(jornadas).set({ estado: 'borrador' }).where(eq(jornadas.id, j.id))
     await tx.update(planes).set({ estado: 'borrador', confirmado: null, confirmadoPor: null }).where(eq(planes.id, plan.id))

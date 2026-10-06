@@ -6,6 +6,7 @@
  *  - Lo que Odoo anula o entrega no vuelve a planificado ni entra en hojas de ruta.
  *  - La sincronización no esconde un remito que el TMS soltó y que sigue en una hoja que escribió el propio TMS.
  *  - Si Odoo cambia la dirección de un remito planificado: en borrador se suelta; confirmado, sigue donde está.
+ *  - Mientras se escribe en Odoo el plan no vuelve a borrador.
  */
 import { eq } from 'drizzle-orm'
 import type { Hono } from 'hono'
@@ -17,9 +18,10 @@ import { Bus } from '../bus'
 import { loadConfig } from '../config'
 import type { AppEnv, Contexto } from '../contexto'
 import { openDatabase, type Database } from '../db/client'
-import { depositos, jornadas, pedidos, vehiculos } from '../db/schema'
+import { depositos, jornadas, pedidos, planes, vehiculos } from '../db/schema'
 import { MotorDistancia } from '../geo/motores'
 import { silentLogger } from '../log'
+import { escribiendoEnOdoo } from '../odoo/escribir'
 import { MARCA_RENGLON } from '../odoo/escrituraRpc'
 import { OdooJsonRpc } from '../odoo/jsonrpc'
 import { iniciarOdooFalso, type OdooFalso } from '../odoo/odooFalso'
@@ -331,5 +333,38 @@ describe('Odoo cambia la dirección de un remito planificado', () => {
     odoo.registro('tms.stock.picking', 7011)!.direccion_entrega = 'Florida 200, CABA'
     await sincronizar()
     expect(await pedido(7011)).toMatchObject({ paradaId: antes.paradaId, destinoId: dK, estado: 'planificado' })
+  })
+})
+
+describe('mientras se escribe el plan en Odoo', () => {
+  const FECHA = '2026-10-10'
+
+  it('no vuelve a borrador hasta que termine (lo que se cambie en el medio no llegaría a Odoo)', async () => {
+    expect((await api('POST', `/api/planes/${FECHA}/jornadas`, { vehiculoId: v.a })).status).toBe(200)
+    await asignar(FECHA, [[v.a, [await destino(7012)]]])
+    const d = await plan(FECHA)
+    demora = 40
+    try {
+      const confirmando = api<ResultadoConfirmar>('POST', `/api/planes/${FECHA}/confirmar`, { version: d.plan.version })
+      for (let i = 0; i < 200 && !escribiendoEnOdoo(d.plan.id); i++) await new Promise((ok) => setTimeout(ok, 5))
+      expect(escribiendoEnOdoo(d.plan.id)).toBe(true)
+      const r = await api<{ error: string }>('POST', `/api/planes/${FECHA}/borrador`, {})
+      expect(r.status).toBe(409)
+      expect(r.json.error).toMatch(/escribiendo/)
+      expect((await confirmando).json.odoo.escrito).toBe(true)
+    } finally {
+      demora = 0
+    }
+    expect((await api('POST', `/api/planes/${FECHA}/borrador`, {})).status).toBe(200)
+  })
+})
+
+describe('el plan en la base', () => {
+  it('un plan que vuelve a borrador no se escribe en Odoo aunque alguien lo pida', async () => {
+    const [p] = await database.db.select().from(planes).where(eq(planes.fecha, '2026-10-10'))
+    expect(p.estado).toBe('borrador')
+    const { escribirPlanEnOdoo } = await import('../odoo/escribir')
+    const r = await escribirPlanEnOdoo(ctx, p.id)
+    expect(r).toMatchObject({ escrito: false, motivo: expect.stringMatching(/borrador/) })
   })
 })

@@ -42,6 +42,14 @@ const mensaje = (err: unknown) => String((err as Error)?.message ?? err)
 /** Un plan a la vez (dos clics seguidos en "Confirmar" no tienen que crear dos citaciones). */
 const enCurso = new Map<number, Promise<ResultadoOdoo>>()
 
+/**
+ * ¿Se está escribiendo ese plan en Odoo? Mientras tanto el plan no vuelve a borrador (planes/confirmar.ts): la
+ * escritura en curso leyó el plan al empezar, y lo que se cambie en el medio no le llegaría a Odoo.
+ */
+export function escribiendoEnOdoo(planId: number): boolean {
+  return enCurso.has(planId)
+}
+
 /** Al confirmar el plan: una citación por jornada y su hoja de ruta. */
 export async function escribirPlanEnOdoo(ctx: Contexto, planId: number): Promise<ResultadoOdoo> {
   const motivo = apagada(ctx)
@@ -57,6 +65,7 @@ async function escribirPlan(ctx: Contexto, planId: number): Promise<ResultadoOdo
   const db = ctx.database.db
   const [plan] = await db.select().from(planes).where(eq(planes.id, planId))
   if (!plan) return { escrito: false, motivo: 'No existe ese plan.' }
+  if (plan.estado === 'borrador') return { escrito: false, motivo: 'El plan volvió a borrador: se escribe en Odoo cuando se confirme.' }
 
   const filas = await db
     .select({ jornada: jornadas, vehiculo: vehiculos, transportista: transportistas })
