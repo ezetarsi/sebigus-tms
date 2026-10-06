@@ -11,6 +11,7 @@ import { TEXTO_ESTADO } from '@shared/seguimiento'
 import { useAhora } from './datos'
 import { colorGrupo, grupoDe } from './filtros'
 import { fotoEn } from './repetir'
+import { fuenteDe, IconoFuente } from './fuente'
 
 /** 754 s → "12:34"; 3725 s → "1:02:05". */
 export function reloj(seg: number): string {
@@ -51,6 +52,7 @@ export function ChipCamion({
   const vel = s?.velocidadKmh ?? (j.ultimaPosicion?.velocidad != null ? Math.round(j.ultimaPosicion.velocidad * 3.6) : null)
   const atraso = j.atrasoMin
   const tarde = (j.proximaVivo?.atrasoMin ?? 0) > 10 || j.proximaVivo?.fueraDeVentana
+  const fuente = fuenteDe(j)
 
   let linea: React.ReactNode
   let rojo = false
@@ -113,6 +115,12 @@ export function ChipCamion({
       <span className="flex items-center gap-1.5 text-[11px] leading-tight font-semibold">
         <span className="size-2 shrink-0 rounded-full" style={{ background: colorGrupo(g) }} />
         <span className="truncate">{nombreCorto(j.vehiculo, 16)}</span>
+        {/* De dónde sale la posición: el rastreador GPS o el teléfono del operario. */}
+        {fuente && g !== 'termino' && repetir == null && (
+          <span className={cn('shrink-0', fuente === 'rastreador' ? 'text-celeste' : 'opacity-70')} title={fuente === 'rastreador' ? `Posición del rastreador ${j.rastreador?.nombre ?? ''}` : 'Posición del teléfono'}>
+            <IconoFuente fuente={fuente} />
+          </span>
+        )}
         {/* Sin señal o con el GPS apagado, la última velocidad ya no es la de ahora. */}
         {vel != null && g !== 'termino' && g !== 'sin_senal' && repetir == null && <span className="numeros shrink-0 font-normal opacity-80">{vel} km/h</span>}
         {atraso != null && Math.abs(atraso) > 5 && g !== 'termino' && repetir == null && (

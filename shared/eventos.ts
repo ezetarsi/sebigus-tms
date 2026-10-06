@@ -16,7 +16,8 @@ export type EventoPlan =
   | { tipo: 'plan-geometria'; datos: { planId: number; fecha: string; version: number } }
 
 export type EventoVivo =
-  | { tipo: 'posicion'; datos: { jornadaId: number; lat: number; lng: number; ts: string; velocidad: number | null; rumbo: number | null; precision: number | null } }
+  /** La posición nueva del camión: la del rastreador GPS (`fuente: 'rastreador'`, con su nombre) o la del teléfono (sin `fuente`). */
+  | { tipo: 'posicion'; datos: { jornadaId: number; lat: number; lng: number; ts: string; velocidad: number | null; rumbo: number | null; precision: number | null; bateria?: number | null; fuente?: 'rastreador' | 'telefono'; rastreador?: string } }
   | { tipo: 'parada'; datos: { jornadaId: number; paradaId: number; estado: string; ts: string } }
   | { tipo: 'jornada'; datos: { jornadaId: number; estado: string; ts: string } }
   | { tipo: 'alerta'; datos: { jornadaId: number; nivel: 'info' | 'atencion' | 'grave'; texto: string; ts: string } }

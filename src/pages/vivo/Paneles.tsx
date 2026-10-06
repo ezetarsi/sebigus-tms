@@ -26,16 +26,21 @@ import {
   Radio,
   Receipt,
   Route,
+  Satellite,
   Search,
   Signal,
   SignalZero,
   Siren,
+  Smartphone,
   Timer,
   Truck,
   X,
 } from 'lucide-react'
 import { useMemo, useState } from 'react'
+import { put } from '@/lib/api'
 import { cn } from '@/lib/cn'
+import { ElegirRastreador } from '../flota/rastreo'
+import { bateriaTelefono, COLOR_ESTADO_RASTREADOR, estadoRastreador, fuenteDe, IconoFuente, rastreadorVigente } from './fuente'
 import { contraPlan, duracion, hhmm, minutos, pesosCorto, plural } from '@/lib/formato'
 import { pesosExactos } from '../chofer/numeros'
 import { Insignia } from '@/ui/Insignia'
@@ -254,7 +259,10 @@ export function TarjetaCamion({ j, elegida, alElegir, compacta = false, apretada
   const terminada = g === 'termino'
   const senal = s?.ultimaSenal ?? (j.ultimaPosicion ? Date.parse(j.ultimaPosicion.ts) : null)
   const viejo = senal ? ahora - senal > 90_000 : false
-  const bateria = s?.ultimoLatido?.bateria ?? j.ultimaPosicion?.bateria ?? null
+  // La del teléfono; la del rastreador (si lleva uno) va aparte, con su ícono.
+  const bateria = bateriaTelefono(j)
+  const fuente = fuenteDe(j)
+  const rastreador = rastreadorVigente(j)
   const atraso = j.atrasoMin
   const pagado = Math.min(1.4, j.pagoConsumidoMin / j.pagasMin)
   const fin = j.finProyectado != null ? Math.min(1.4, (j.finProyectado - j.inicioMin) / j.pagasMin) : null
@@ -313,6 +321,11 @@ export function TarjetaCamion({ j, elegida, alElegir, compacta = false, apretada
         <span className="absolute inset-y-0 left-0 w-1.5" style={{ background: j.color }} />
         <div className="flex items-center gap-2">
           <div className="min-w-0 flex-1 truncate font-display text-[15px] leading-tight font-semibold">{j.vehiculo}</div>
+          {rastreador && !terminada && (
+            <span title={`Lleva el rastreador ${rastreador.nombre}${fuente === 'rastreador' ? ' (la posición sale de él)' : ''}`} className={cn('shrink-0', fuente === 'rastreador' ? 'text-celeste' : 'text-tenue')}>
+              <Satellite className="size-3.5" />
+            </span>
+          )}
           {apretada === 2 && (
             <span className="numeros shrink-0 text-[11px] font-semibold">
               {conteo.cerradas}/{conteo.total}
@@ -403,15 +416,35 @@ export function TarjetaCamion({ j, elegida, alElegir, compacta = false, apretada
               <BandaPagas pagado={pagado} fin={terminada ? null : fin} />
             </div>
             <div className="flex flex-col items-end gap-0.5">
-              <span className={cn('flex items-center gap-1', viejo && !terminada ? 'font-semibold text-rojo' : '')}>
-                {viejo && !terminada ? <SignalZero className="size-3" /> : <Signal className="size-3" />}
+              <span
+                className={cn('flex items-center gap-1', viejo && !terminada ? 'font-semibold text-rojo' : '')}
+                title={fuente === 'rastreador' ? `Posición del rastreador ${rastreador?.nombre ?? ''}` : fuente ? 'Posición del teléfono (app del chofer)' : undefined}
+              >
+                {viejo && !terminada ? <SignalZero className="size-3" /> : fuente ? <IconoFuente fuente={fuente} /> : <Signal className="size-3" />}
                 <span className="numeros">{senal ? hace(senal, ahora) : 'sin GPS'}</span>
               </span>
-              {bateria != null && (
-                <span className={cn('flex items-center gap-1', bateria <= 20 && 'font-semibold text-rojo')}>
-                  {bateria <= 20 ? <BatteryLow className="size-3" /> : <BatteryMedium className="size-3" />}
-                  <span className="numeros">{Math.round(bateria)} %</span>
+              {rastreador ? (
+                <span className="flex items-center gap-2">
+                  {rastreador.bateria != null && (
+                    <span className={cn('flex items-center gap-0.5', rastreador.bateria <= 20 && !rastreador.cargando && 'font-semibold text-rojo')} title={`Batería del rastreador ${rastreador.nombre}`}>
+                      <Satellite className="size-3" />
+                      <span className="numeros">{Math.round(rastreador.bateria)} %</span>
+                    </span>
+                  )}
+                  {bateria != null && (
+                    <span className={cn('flex items-center gap-0.5', bateria <= 20 && 'font-semibold text-rojo')} title="Batería del teléfono">
+                      <Smartphone className="size-3" />
+                      <span className="numeros">{Math.round(bateria)} %</span>
+                    </span>
+                  )}
                 </span>
+              ) : (
+                bateria != null && (
+                  <span className={cn('flex items-center gap-1', bateria <= 20 && 'font-semibold text-rojo')}>
+                    {bateria <= 20 ? <BatteryLow className="size-3" /> : <BatteryMedium className="size-3" />}
+                    <span className="numeros">{Math.round(bateria)} %</span>
+                  </span>
+                )
               )}
             </div>
           </div>
@@ -529,6 +562,7 @@ export function PanelCamion({
   seguir,
   alSeguir,
   alCerrar,
+  rastreadorEditable = false,
 }: {
   j: JornadaVivo
   d: DetalleJornada | undefined
@@ -536,6 +570,8 @@ export function PanelCamion({
   seguir: boolean
   alSeguir: () => void
   alCerrar: () => void
+  /** Se puede cambiar el rastreador: quien puede editar, el día de la jornada (al cargar se entrega). */
+  rastreadorEditable?: boolean
 }) {
   const ahora = useAhora(1000)
   const [pestana, setPestana] = useState<'tiempo' | 'hitos'>('tiempo')
@@ -543,6 +579,9 @@ export function PanelCamion({
   const g = grupoDe(j)
   const senal = s?.ultimaSenal ?? (j.ultimaPosicion ? Date.parse(j.ultimaPosicion.ts) : null)
   const l = s?.ultimoLatido
+  const fuente = fuenteDe(j)
+  const er = estadoRastreador(j, ahora)
+  const cambiaRastreador = rastreadorEditable && j.estado !== 'terminada'
   const v1 = s?.vueltas[0]
   const hitos = (d?.hitos ?? []).filter((h) => h.tipo !== 'tramo').slice().reverse()
   const nombreParada = (id: number | null) => (id != null ? d?.paradas.find((p) => p.id === id)?.nombre : null)
@@ -585,18 +624,43 @@ export function PanelCamion({
               {s?.velocidadKmh ?? '—'} km/h <span className="text-suave">· máx {s?.velMaxKmh ?? 0} · prom {s?.velPromKmh ?? 0}</span>
             </span>
           </Dato>
-          <Dato icono={senal && ahora - senal > 90_000 ? <SignalZero className="size-3.5 text-rojo" /> : <Signal className="size-3.5" />} etiqueta="Señal">
+          <Dato
+            icono={senal && ahora - senal > 90_000 ? <SignalZero className="size-3.5 text-rojo" /> : fuente ? <IconoFuente fuente={fuente} className="size-3.5" /> : <Signal className="size-3.5" />}
+            etiqueta={fuente === 'rastreador' ? `Señal · del rastreador ${j.rastreador?.nombre ?? ''}` : fuente ? 'Señal · del teléfono' : 'Señal'}
+          >
             <span className="numeros">{hace(senal, ahora)}</span>
             {l && (
               <span className="text-suave">
                 {' '}
-                · {l.red ?? '—'} · {l.bateria != null ? `${Math.round(l.bateria)} %` : 'batería ?'}
+                · {fuente === 'rastreador' ? 'teléfono: ' : ''}
+                {l.red ?? '—'} · {l.bateria != null ? `${Math.round(l.bateria)} %` : 'batería ?'}
                 {l.cargando ? ' (cargando)' : ''}
                 {l.gps === false ? ' · GPS apagado' : ''}
                 {l.primerPlano === false ? ' · app atrás' : ''}
               </span>
             )}
           </Dato>
+          {(j.rastreador || cambiaRastreador) && (
+            <Dato icono={<Satellite className={cn('size-3.5', er && COLOR_ESTADO_RASTREADOR[er.tono])} />} etiqueta="Rastreador GPS">
+              {j.rastreador ? (
+                <span>
+                  <span className="font-semibold">{j.rastreador.nombre}</span>
+                  {er && <span className={cn('font-medium', COLOR_ESTADO_RASTREADOR[er.tono])}> · {er.texto}</span>}
+                  <span className="text-suave numeros">
+                    {j.rastreador.bateria != null && ` · ${Math.round(j.rastreador.bateria)} %${j.rastreador.cargando ? ' (cargando)' : ''}`}
+                    {j.rastreador.ultimaSenal && ` · mandó ${hace(Date.parse(j.rastreador.ultimaSenal), ahora)}`}
+                  </span>
+                </span>
+              ) : (
+                <span className="text-suave">No lleva</span>
+              )}
+              {cambiaRastreador && (
+                <div className="mt-1">
+                  <ElegirRastreador actual={rastreadorVigente(j)} vehiculo={j.vehiculo} cambiar={(c) => put(`/api/rastreo/jornadas/${j.id}`, c)} />
+                </div>
+              )}
+            </Dato>
+          )}
           <Dato icono={<MapPin className="size-3.5" />} etiqueta="Ahora en">
             {j.actual ? <span className="font-medium text-naranja">{j.actual.nombre}</span> : <span className="text-suave">{g === 'cargando' ? 'Depósito' : '—'}</span>}
           </Dato>

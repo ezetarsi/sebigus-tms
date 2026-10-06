@@ -130,6 +130,14 @@ function Hoja({ h }: { h: HojaJornada }) {
             {paradas} paradas · {entero(totalBultos)} bultos · {h.vueltas.length} vuelta{h.vueltas.length > 1 ? 's' : ''} · Sale de {h.deposito.nombre}
             {h.plan.estado === 'borrador' && <b className="ml-2 text-[#df1484]">BORRADOR</b>}
           </div>
+          {/* El rastreador GPS se entrega al cargar y vuelve al final del día: si todavía no se eligió, se anota a mano. */}
+          {(h.jornada.rastreador || h.conRastreadores) && (
+            <div className="mt-1.5 inline-flex items-center gap-1.5 rounded border border-[#d8d2ca] px-1.5 py-0.5 text-[11px]">
+              <span className="text-[9px] font-semibold tracking-wide text-[#8a8193] uppercase">Rastreador GPS</span>
+              {h.jornada.rastreador ? <b>{h.jornada.rastreador}</b> : <span className="inline-block w-24 border-b border-[#8a8193]" />}
+              {!carga && <span className="text-[#5d5466]">· devolverlo al terminar</span>}
+            </div>
+          )}
         </div>
         {!carga && h.jornada.codigo && (
           <div className="flex shrink-0 items-center gap-2">

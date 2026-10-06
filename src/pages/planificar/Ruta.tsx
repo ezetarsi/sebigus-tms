@@ -18,7 +18,7 @@ import {
 import { arrayMove, SortableContext, sortableKeyboardCoordinates, useSortable, verticalListSortingStrategy } from '@dnd-kit/sortable'
 import { CSS } from '@dnd-kit/utilities'
 import { AlertTriangle, Ellipsis, GripVertical, Lock, Plus, Settings2, Trash2, Truck, WandSparkles, X } from 'lucide-react'
-import { memo, useMemo, type CSSProperties } from 'react'
+import { memo, useMemo, type CSSProperties, type ReactNode } from 'react'
 import type { JornadaPlan, ParadaPlan, VueltaPlan } from '@shared/optimizador/tipos'
 import type { DestinoPlan, ItemAsignacion, JornadaDia, PedidoPlan } from '@shared/planes/tipos'
 import { cn } from '@/lib/cn'
@@ -56,6 +56,7 @@ export function Ruta({
   hover,
   optimizando,
   acciones,
+  rastreador,
   className,
   style,
 }: {
@@ -69,6 +70,8 @@ export function Ruta({
   hover: number | null
   optimizando: boolean
   acciones: AccionesRuta
+  /** El selector del rastreador GPS que lleva (si hay rastreadores). */
+  rastreador?: ReactNode
   className?: string
   style?: CSSProperties
 }) {
@@ -144,6 +147,12 @@ export function Ruta({
           <Dato etiqueta="Productivo" valor={usada ? pct(plan!.productividad) : '—'} />
           <Dato etiqueta="Recorrido" valor={usada ? km(plan!.metros) : '—'} />
         </div>
+        {rastreador && (
+          <div className="mt-2.5 flex items-center justify-between gap-2 rounded-lg bg-superficie-2/50 py-1 pr-1 pl-2.5">
+            <span className="text-[10px] font-medium tracking-wide text-tenue uppercase">Rastreador GPS</span>
+            {rastreador}
+          </div>
+        )}
 
         {editable && usada && (
           <div className="mt-3 flex gap-1.5">

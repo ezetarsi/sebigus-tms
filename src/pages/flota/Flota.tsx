@@ -2,10 +2,11 @@
  * Flota: los transportistas que reparten y sus vehículos. Vienen de Odoo, pero la capacidad, los
  * costos propios, las habilidades, el color y si está activo o es un retiro se editan acá (la
  * sincronización no los pisa). Cada vehículo muestra su historia: jornadas, extra, costo por bulto.
+ * La otra pestaña son los rastreadores GPS de Sebigus (Rastreadores.tsx): /flota?ver=rastreadores.
  */
-import { AlertTriangle, Building2, Check, Clock, Gauge, Pencil, Phone, Plus, Search, Sparkles, Truck, Wallet, X } from 'lucide-react'
+import { AlertTriangle, Building2, Check, Clock, Gauge, Pencil, Phone, Plus, Satellite, Search, Sparkles, Truck, Wallet, X } from 'lucide-react'
 import { motion } from 'motion/react'
-import { useMemo, useState, type ReactNode } from 'react'
+import { useEffect, useMemo, useState, type ReactNode } from 'react'
 import { toast } from 'sonner'
 import { patch } from '@/lib/api'
 import { useSesion } from '@/lib/auth'
@@ -20,8 +21,10 @@ import { Insignia } from '@/ui/Insignia'
 import { Pista } from '@/ui/Pista'
 import type { FilaCosto, Totales } from '@shared/costos'
 import { habilidadesDeducidas } from '@shared/requisitos'
-import { ChipsAvisos, FondoMarca, horas } from '../costos/comun'
+import { ChipsAvisos, FondoMarca, horas, Segmentado } from '../costos/comun'
 import { Chispa } from '../costos/Graficos'
+import { useRecordado } from '../planificar/piezas'
+import { Rastreadores } from './Rastreadores'
 
 type Historia = {
   jornadas: number
@@ -89,7 +92,67 @@ const NOMBRES_HABILIDAD: Record<string, string> = {
 }
 export const nombreHabilidad = (h: string) => NOMBRES_HABILIDAD[h] ?? h.replace(/_/g, ' ').replace(/^./, (c) => c.toUpperCase())
 
+type Pestana = 'vehiculos' | 'rastreadores'
+
 export function Flota() {
+  const [pestana, setPestana] = useRecordado<Pestana>('tms:flota:pestana', 'vehiculos')
+  // Un enlace a /flota?ver=rastreadores (desde Planificar o En vivo) abre esa pestaña aunque la última vez se miró la otra.
+  useEffect(() => {
+    const ver = new URLSearchParams(window.location.search).get('ver')
+    if (ver === 'rastreadores' || ver === 'vehiculos') setPestana(ver)
+  }, [setPestana])
+  return (
+    <div className="relative h-full overflow-auto">
+      <FondoMarca />
+      <div className="relative mx-auto max-w-[1480px] space-y-5 p-5 lg:p-7">
+        {pestana === 'rastreadores' ? (
+          <>
+            <header className="flex flex-wrap items-end justify-between gap-4">
+              <div>
+                <h1 className="font-display text-2xl font-semibold tracking-tight">Flota</h1>
+                <p className="text-sm text-suave">Los rastreadores GPS que llevan los camiones</p>
+              </div>
+              <Pestanas pestana={pestana} alCambiar={setPestana} />
+            </header>
+            <Rastreadores />
+          </>
+        ) : (
+          <Vehiculos pestanas={<Pestanas pestana={pestana} alCambiar={setPestana} />} />
+        )}
+      </div>
+    </div>
+  )
+}
+
+function Pestanas({ pestana, alCambiar }: { pestana: Pestana; alCambiar: (p: Pestana) => void }) {
+  return (
+    <Segmentado
+      etiqueta="Qué ver de la flota"
+      valor={pestana}
+      alCambiar={alCambiar}
+      opciones={[
+        {
+          id: 'vehiculos',
+          etiqueta: (
+            <span className="flex items-center gap-1.5">
+              <Truck className="size-3.5" /> Transportistas y vehículos
+            </span>
+          ),
+        },
+        {
+          id: 'rastreadores',
+          etiqueta: (
+            <span className="flex items-center gap-1.5">
+              <Satellite className="size-3.5" /> Rastreadores GPS
+            </span>
+          ),
+        },
+      ]}
+    />
+  )
+}
+
+function Vehiculos({ pestanas }: { pestanas: ReactNode }) {
   const { datos, cargando, error, recargar } = useDatos<RespuestaFlota>('/api/flota')
   const [buscar, setBuscar] = useState('')
   const [verTodos, setVerTodos] = useState(false)
@@ -111,100 +174,98 @@ export function Flota() {
   const cuantos = grupos.reduce((s, g) => s + g.vs.length, 0)
 
   return (
-    <div className="relative h-full overflow-auto">
-      <FondoMarca />
-      <div className="relative mx-auto max-w-[1480px] space-y-5 p-5 lg:p-7">
-        <header className="flex flex-wrap items-end justify-between gap-4">
-          <div>
-            <h1 className="font-display text-2xl font-semibold tracking-tight">Flota</h1>
-            <p className="text-sm text-suave">
-              {datos ? `${plural(grupos.filter((g) => g.t).length, 'transportista')} · ${plural(cuantos, 'vehículo')}` : 'Transportistas y vehículos'} · la historia es del último año
-            </p>
+    <>
+      <header className="flex flex-wrap items-end justify-between gap-4">
+        <div>
+          <h1 className="font-display text-2xl font-semibold tracking-tight">Flota</h1>
+          <p className="text-sm text-suave">
+            {datos ? `${plural(grupos.filter((g) => g.t).length, 'transportista')} · ${plural(cuantos, 'vehículo')}` : 'Transportistas y vehículos'} · la historia es del último año
+          </p>
+        </div>
+        <div className="flex flex-wrap items-center gap-3">
+          <div className="w-64">
+            <Campo icono={<Search className="size-4" />} placeholder="Buscar vehículo, patente, habilidad…" value={buscar} onChange={(e) => setBuscar(e.target.value)} />
           </div>
-          <div className="flex flex-wrap items-center gap-3">
-            <div className="w-64">
-              <Campo icono={<Search className="size-4" />} placeholder="Buscar vehículo, patente, habilidad…" value={buscar} onChange={(e) => setBuscar(e.target.value)} />
-            </div>
-            <label className="flex cursor-pointer items-center gap-2 text-xs text-suave">
-              <input type="checkbox" className="size-4 accent-[#df1484]" checked={verTodos} onChange={(e) => setVerTodos(e.target.checked)} />
-              Ver también inactivos y retiros
-            </label>
-          </div>
-        </header>
+          <label className="flex cursor-pointer items-center gap-2 text-xs text-suave">
+            <input type="checkbox" className="size-4 accent-[#df1484]" checked={verTodos} onChange={(e) => setVerTodos(e.target.checked)} />
+            Ver también inactivos y retiros
+          </label>
+          {pestanas}
+        </div>
+      </header>
 
-        {datos && datos.requisitosSinEfecto.length > 0 && <RequisitosSinEfecto lista={datos.requisitosSinEfecto} />}
-        {error && <MensajeError alReintentar={() => void recargar()}>{error}</MensajeError>}
-        {!datos ? (
-          !error && <Cargando className="h-64" />
-        ) : !grupos.length ? (
-          <div className="vidrio rounded-xl2">
-            <Vacio icono={<Truck className="size-8" />} titulo="No hay vehículos para mostrar">
-              {buscar ? 'Probá con otra búsqueda.' : 'Los vehículos vienen de Odoo: leé Odoo desde Configuración.'}
-            </Vacio>
-          </div>
-        ) : (
-          <div className={cn('space-y-5 transition-opacity', cargando && 'opacity-60')}>
-            {grupos.map(({ t, vs }, gi) => (
-              <motion.section key={t?.id ?? 'sueltos'} initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: gi * 0.04 }} className="vidrio rounded-xl2 p-4">
-                <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
-                  <div className="flex min-w-0 items-center gap-3">
-                    <div className="flex size-10 items-center justify-center rounded-2xl bg-magenta/12 text-magenta">
-                      <Building2 className="size-5" />
-                    </div>
-                    <div className="min-w-0">
-                      <h2 className="truncate font-display text-base font-semibold">
-                        {t?.nombre ?? 'Sin transportista'}
-                        {t && !t.activo && <Insignia className="ml-2">inactivo</Insignia>}
-                      </h2>
-                      {t && (
-                        <p className="truncate text-xs text-suave">
-                          {[t.cuit && `CUIT ${t.cuit}`, t.telefono, t.email].filter(Boolean).join(' · ') || 'Sin datos de contacto'}
-                          {t.notas && <span className="text-tenue"> · {t.notas}</span>}
-                        </p>
-                      )}
-                    </div>
+      {datos && datos.requisitosSinEfecto.length > 0 && <RequisitosSinEfecto lista={datos.requisitosSinEfecto} />}
+      {error && <MensajeError alReintentar={() => void recargar()}>{error}</MensajeError>}
+      {!datos ? (
+        !error && <Cargando className="h-64" />
+      ) : !grupos.length ? (
+        <div className="vidrio rounded-xl2">
+          <Vacio icono={<Truck className="size-8" />} titulo="No hay vehículos para mostrar">
+            {buscar ? 'Probá con otra búsqueda.' : 'Los vehículos vienen de Odoo: leé Odoo desde Configuración.'}
+          </Vacio>
+        </div>
+      ) : (
+        <div className={cn('space-y-5 transition-opacity', cargando && 'opacity-60')}>
+          {grupos.map(({ t, vs }, gi) => (
+            <motion.section key={t?.id ?? 'sueltos'} initial={{ opacity: 0, y: 8 }} animate={{ opacity: 1, y: 0 }} transition={{ delay: gi * 0.04 }} className="vidrio rounded-xl2 p-4">
+              <div className="mb-4 flex flex-wrap items-center justify-between gap-3">
+                <div className="flex min-w-0 items-center gap-3">
+                  <div className="flex size-10 items-center justify-center rounded-2xl bg-magenta/12 text-magenta">
+                    <Building2 className="size-5" />
                   </div>
-                  <div className="flex items-center gap-2">
-                    <ResumenTransportista t={t} vs={vs} />
+                  <div className="min-w-0">
+                    <h2 className="truncate font-display text-base font-semibold">
+                      {t?.nombre ?? 'Sin transportista'}
+                      {t && !t.activo && <Insignia className="ml-2">inactivo</Insignia>}
+                    </h2>
                     {t && (
-                      <Boton tamano="sm" variante="fantasma" icono={<Pencil className="size-3.5" />} onClick={() => setEditandoT(t)}>
-                        Contacto
-                      </Boton>
+                      <p className="truncate text-xs text-suave">
+                        {[t.cuit && `CUIT ${t.cuit}`, t.telefono, t.email].filter(Boolean).join(' · ') || 'Sin datos de contacto'}
+                        {t.notas && <span className="text-tenue"> · {t.notas}</span>}
+                      </p>
                     )}
                   </div>
                 </div>
-                <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4">
-                  {vs.map((v) => (
-                    <TarjetaVehiculo key={v.id} v={v} generales={datos.generales} alAbrir={() => setEditando(v)} />
-                  ))}
+                <div className="flex items-center gap-2">
+                  <ResumenTransportista t={t} vs={vs} />
+                  {t && (
+                    <Boton tamano="sm" variante="fantasma" icono={<Pencil className="size-3.5" />} onClick={() => setEditandoT(t)}>
+                      Contacto
+                    </Boton>
+                  )}
                 </div>
-              </motion.section>
-            ))}
-          </div>
-        )}
-      </div>
-      {datos && editando && (
-        <EditarVehiculo
-          v={editando}
-          datos={datos}
-          alCerrar={() => setEditando(null)}
-          alGuardar={() => {
-            setEditando(null)
-            void recargar()
-          }}
-        />
+              </div>
+              <div className="grid gap-3 sm:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4">
+                {vs.map((v) => (
+                  <TarjetaVehiculo key={v.id} v={v} generales={datos.generales} alAbrir={() => setEditando(v)} />
+                ))}
+              </div>
+            </motion.section>
+          ))}
+        </div>
       )}
-      {editandoT && (
-        <EditarTransportista
-          t={editandoT}
-          alCerrar={() => setEditandoT(null)}
-          alGuardar={() => {
-            setEditandoT(null)
-            void recargar()
-          }}
-        />
-      )}
-    </div>
+    {datos && editando && (
+      <EditarVehiculo
+        v={editando}
+        datos={datos}
+        alCerrar={() => setEditando(null)}
+        alGuardar={() => {
+          setEditando(null)
+          void recargar()
+        }}
+      />
+    )}
+    {editandoT && (
+      <EditarTransportista
+        t={editandoT}
+        alCerrar={() => setEditandoT(null)}
+        alGuardar={() => {
+          setEditandoT(null)
+          void recargar()
+        }}
+      />
+    )}
+    </>
   )
 }
 

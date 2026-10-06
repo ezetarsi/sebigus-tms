@@ -4,7 +4,7 @@
  * citaciones de Odoo).
  */
 import * as Popover from '@radix-ui/react-popover'
-import { AlertTriangle, CalendarArrowDown, ChevronRight, History, Loader2, Plus, Truck } from 'lucide-react'
+import { AlertTriangle, CalendarArrowDown, ChevronRight, History, Loader2, Plus, Satellite, Truck } from 'lucide-react'
 import { memo, useState, type ReactNode } from 'react'
 import { toast } from 'sonner'
 import type { JornadaPlan } from '@shared/optimizador/tipos'
@@ -122,6 +122,12 @@ const Tarjeta = memo(function Tarjeta({
             {indice < 9 && <Tecla>{indice + 1}</Tecla>}
             <span className="truncate text-sm font-semibold">{j.vehiculo.nombre}</span>
             {j.estado !== 'borrador' && <span className="rounded-full bg-verde/15 px-1.5 text-[10px] font-medium text-verde">{j.estado === 'confirmada' ? 'confirmada' : j.estado.replace('_', ' ')}</span>}
+            {j.rastreador && (
+              <span className="inline-flex shrink-0 items-center gap-0.5 rounded-full bg-celeste/15 px-1.5 text-[10px] font-medium text-celeste" title={`Lleva el rastreador ${j.rastreador.nombre}`}>
+                <Satellite className="size-2.5" />
+                {j.rastreador.nombre}
+              </span>
+            )}
           </div>
           <div className="truncate text-[11px] text-tenue">
             {[j.transportista?.nombre, j.vehiculo.patente, j.choferNombre].filter(Boolean).join(' · ') || 'Sin transportista'}

@@ -26,7 +26,20 @@ export function enDirecto(ultimaSenal: number | null, caida: boolean, ahora: num
   return !caida && ultimaSenal != null && ahora - ultimaSenal < SIN_SENAL_VIVO_MS
 }
 
-type EventoPosicion = { jornadaId: number; lat: number; lng: number; ts: string; velocidad: number | null; rumbo: number | null; precision: number | null; bateria?: number | null }
+type EventoPosicion = {
+  jornadaId: number
+  lat: number
+  lng: number
+  ts: string
+  velocidad: number | null
+  rumbo: number | null
+  precision: number | null
+  bateria?: number | null
+  /** De dónde viene (las del teléfono no lo dicen). */
+  fuente?: 'rastreador' | 'telefono'
+  /** Cuándo llegó al servidor. */
+  recibido?: string
+}
 
 /** Un hito que llegó por el SSE (nuevo o que empezó/terminó), metido en el detalle de su jornada. */
 export function conHito(d: DetalleJornada, h: HitoSeguimiento): DetalleJornada {
@@ -174,7 +187,15 @@ export function useEnVivo(fecha: string) {
         if (!d) return m
         return new Map(m).set(id, { ...d, recorrido: [...d.recorrido, [p.lng, p.lat, ts]] })
       })
-      cambiarJornada(id, (j) => ({ ...j, ultimaPosicion: { lat: p.lat, lng: p.lng, ts: p.ts, velocidad: p.velocidad, rumbo: p.rumbo, precision: p.precision, bateria: p.bateria ?? null } }))
+      cambiarJornada(id, (j) => ({
+        ...j,
+        ultimaPosicion: { lat: p.lat, lng: p.lng, ts: p.ts, velocidad: p.velocidad, rumbo: p.rumbo, precision: p.precision, bateria: p.bateria ?? null, fuente: p.fuente ?? 'telefono' },
+        // Del rastreador: su señal y su batería, al día (sin esperar el estado de cada 20 s).
+        rastreador:
+          p.fuente === 'rastreador' && j.rastreador && !j.rastreador.hasta
+            ? { ...j.rastreador, ultimaSenal: p.recibido ?? p.ts, ultimaPosicion: p.ts, bateria: p.bateria ?? j.rastreador.bateria, quieto: (p.velocidad ?? 0) < 1 }
+            : j.rastreador,
+      }))
     } else if (e.tipo === 'seguimiento') {
       const { resumen } = e.datos as { resumen: ResumenLiviano }
       cambiarJornada(id, (j) => conSeguimiento(j, resumen))
