@@ -620,6 +620,9 @@ const fmtMin = (m: number) => {
   return mm ? `${h} h ${mm} min` : `${h} h`
 }
 
+/** "hace 3 min"; antes del primer minuto, "hace menos de 1 min" (el GPS apagado se avisa a los ~20 s: no "hace 0 min"). */
+const haceMin = (m: number) => (m < 1 ? 'hace menos de 1 min' : `hace ${fmtMin(m)}`)
+
 export function calcularAlertas(d: DatosAlertas, ahora: Date): AlertaVivo[] {
   const out: AlertaVivo[] = []
   const add = (tipo: TipoAlerta, nivel: NivelAlerta, texto: string, desde: Date | null = null) =>
@@ -669,6 +672,9 @@ export function calcularAlertas(d: DatosAlertas, ahora: Date): AlertaVivo[] {
 
 type Agregar = (tipo: TipoAlerta, nivel: NivelAlerta, texto: string, desde?: Date | null) => void
 
+/** Lo que se espera el primer punto del GPS después de "Iniciar" antes de avisar que no llegó a la citación. */
+const ESPERA_PRIMER_PUNTO_MS = 5 * 60_000
+
 function alertasConSeguimiento(d: DatosAlertas, s: ResumenLiviano, ahora: Date, add: Agregar) {
   const aj = d.ajustes ?? AJUSTES_SEGUIMIENTO
   const t = ahora.getTime()
@@ -677,8 +683,11 @@ function alertasConSeguimiento(d: DatosAlertas, s: ResumenLiviano, ahora: Date, 
   const v1 = s.vueltas[0]
 
   // Citación: no llegó, o llegó tarde (se avisa hasta media hora después de salir). Si el GPS arrancó
-  // tarde (el chofer tocó "Iniciar" al salir, o ya estaba entregando) no se sabe: no se avisa.
-  const noLlego = s.citacion.llegada == null && !s.vueltas.length && t - citacion > aj.toleranciaCitacionMin * 60_000 && s.estado !== 'manejando' && s.estado !== 'en_cliente' && !d.paradas.some((x) => estaCerrada(x.estado))
+  // tarde (el chofer tocó "Iniciar" al salir, o ya estaba entregando) no se sabe: no se avisa. Recién
+  // tocó "Iniciar" y el GPS todavía no mandó nada: tampoco se sabe dónde está (si en unos minutos sigue
+  // sin mandar, sí se avisa).
+  const esperandoGps = !s.ultimaPosicion && d.inicioReal != null && t - d.inicioReal.getTime() < ESPERA_PRIMER_PUNTO_MS
+  const noLlego = !esperandoGps && s.citacion.llegada == null && !s.vueltas.length && t - citacion > aj.toleranciaCitacionMin * 60_000 && s.estado !== 'manejando' && s.estado !== 'en_cliente' && !d.paradas.some((x) => estaCerrada(x.estado))
   const llegoTarde = s.citacion.puntualidadMin != null && s.citacion.puntualidadMin > aj.toleranciaCitacionMin && (!v1?.salida || t - v1.salida < 30 * 60_000)
   if (s.citacion.sinDato) {
     // No se puede saber.
@@ -708,7 +717,7 @@ function alertasConSeguimiento(d: DatosAlertas, s: ResumenLiviano, ahora: Date, 
   if (s.estado === 'sin_senal' || s.estado === 'gps_apagado' || s.estado === 'app_cerrada') {
     const min = s.estadoDesde ? (t - s.estadoDesde) / 60_000 : 0
     const textos = { sin_senal: 'Sin señal', gps_apagado: 'GPS apagado', app_cerrada: 'App cerrada o celular apagado' }
-    add(s.estado, min > 30 ? 'grave' : 'atencion', `${textos[s.estado]} hace ${fmtMin(min)}`, desde(s.estadoDesde))
+    add(s.estado, min > 30 ? 'grave' : 'atencion', `${textos[s.estado]} ${haceMin(min)}`, desde(s.estadoDesde))
   } else if (!s.ultimaPosicion) {
     const contacto = Math.max(s.ultimaSenal ?? 0, d.ultimoContacto?.getTime() ?? 0, d.inicioReal?.getTime() ?? 0, d.posiciones.at(-1)?.ts ?? 0)
     const sinSenal = contacto > 0 ? (t - contacto) / 60_000 : 0
@@ -718,9 +727,9 @@ function alertasConSeguimiento(d: DatosAlertas, s: ResumenLiviano, ahora: Date, 
   // Detenido fuera de una parada (parada no planificada).
   if (s.detenido) {
     if (s.detenido.minutos >= 15) add('detenido', s.detenido.minutos > 40 ? 'grave' : 'atencion', `Detenido hace ${fmtMin(s.detenido.minutos)} fuera de una parada`, desde(s.detenido.desde))
-    else add('parada_no_planificada', 'info', `Parada no planificada (hace ${fmtMin(s.detenido.minutos)})`, desde(s.detenido.desde))
+    else add('parada_no_planificada', 'info', `Parada no planificada (${haceMin(s.detenido.minutos)})`, desde(s.detenido.desde))
   }
-  if (s.desvio) add('desvio', 'atencion', `Se desvió de la ruta planificada (a ${Math.round(s.desvio.metros)} m) hace ${fmtMin(s.desvio.minutos)}`, desde(s.desvio.desde))
+  if (s.desvio) add('desvio', 'atencion', `Se desvió de la ruta planificada (a ${Math.round(s.desvio.metros)} m) ${haceMin(s.desvio.minutos)}`, desde(s.desvio.desde))
   if (s.exceso) add('exceso_velocidad', s.exceso.maxKmh > aj.velocidadMaximaKmh + 20 ? 'grave' : 'atencion', `Exceso de velocidad: ${s.exceso.maxKmh} km/h`, desde(s.exceso.desde))
 
   const bateria = s.ultimoLatido?.bateria ?? s.ultimaPosicion?.bateria ?? null
