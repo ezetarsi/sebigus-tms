@@ -379,7 +379,8 @@ function mediana(xs: number[]): number {
 export function analizarRecorrido(e: EntradaAnalisis): ResultadoAnalisis {
   const aj = e.ajustes
   const citacion = instanteBA(e.fecha, e.inicioMin).getTime()
-  const { metros, validos: ps } = kmLimpios([...e.puntos].sort((a, b) => a.ts - b.ts))
+  const crudos = [...e.puntos].sort((a, b) => a.ts - b.ts)
+  const { metros, validos: ps } = kmLimpios(crudos)
   const vel = velocidades(ps)
   const hitos: HitoSeguimiento[] = []
   const paradasGeo = e.paradas.filter((p) => p.lat != null && p.lng != null) as (ParadaSeguimiento & { lat: number; lng: number })[]
@@ -685,30 +686,34 @@ export function analizarRecorrido(e: EntradaAnalisis): ResultadoAnalisis {
     }
   }
 
-  // ── Huecos sin datos: ¿GPS apagado, app cerrada o sin señal?
-  const clasificarHueco = (desde: number, hasta: number): EstadoSeguimiento => {
-    const ls = latidos.filter((l) => l.ts > desde && l.ts <= hasta)
-    if (!ls.length) return hasta >= e.ahora - 1000 ? 'sin_senal' : 'app_cerrada'
+  // ── Huecos sin datos: ¿GPS apagado, app cerrada o sin señal? Cuenta todo lo que mandó el teléfono,
+  // también los puntos imprecisos que no sirven para el recorrido (bajo un techo, en la playa de un
+  // expreso): mientras lleguen, el teléfono y el GPS siguen andando.
+  const clasificar = (ls: LatidoGps[], vacio: EstadoSeguimiento): EstadoSeguimiento => {
+    if (!ls.length) return vacio
     if (ls.some((l) => l.gps === false)) return 'gps_apagado'
     if (ls.some((l) => l.primerPlano === false && l.app === 'web')) return 'app_cerrada'
-    return 'gps_apagado'
+    // Late y dice que el GPS está prendido: no consigue posición (no es que lo apagó).
+    return 'sin_senal'
   }
+  const senal = crudos.map((p) => p.ts)
   const huecos: { desde: number; hasta: number; estado: EstadoSeguimiento; enCurso: boolean }[] = []
-  for (let i = 1; i < ps.length; i++) {
-    if (ps[i].ts - ps[i - 1].ts > aj.huecoSeg * 1000) huecos.push({ desde: ps[i - 1].ts, hasta: ps[i].ts, estado: clasificarHueco(ps[i - 1].ts, ps[i].ts), enCurso: false })
+  for (let i = 1; i < senal.length; i++) {
+    const [desde, hasta] = [senal[i - 1], senal[i]]
+    if (hasta - desde > aj.huecoSeg * 1000) huecos.push({ desde, hasta, estado: clasificar(latidos.filter((l) => l.ts > desde && l.ts <= hasta), hasta >= e.ahora - 1000 ? 'sin_senal' : 'app_cerrada'), enCurso: false })
   }
   const ultimo = ps.at(-1) ?? null
+  const ultimaSenal = senal.at(-1) ?? null
   if (!e.finReal) {
-    const desde = ultimo?.ts ?? Math.max(citacion, latidos[0]?.ts ?? citacion)
-    if (e.ahora - desde > aj.huecoSeg * 1000 && (ultimo || latidos.length)) {
+    const desde = ultimaSenal ?? Math.max(citacion, latidos[0]?.ts ?? citacion)
+    if (e.ahora - desde > aj.huecoSeg * 1000 && (ultimaSenal != null || latidos.length)) {
       // En curso: lo dice el último latido (si es reciente).
       const reciente = latidos.filter((l) => l.ts > desde && e.ahora - l.ts <= aj.huecoSeg * 1000).at(-1)
-      const estado: EstadoSeguimiento = !reciente ? 'sin_senal' : reciente.gps === false ? 'gps_apagado' : reciente.primerPlano === false && reciente.app === 'web' ? 'app_cerrada' : 'gps_apagado'
-      huecos.push({ desde, hasta: e.ahora, estado, enCurso: true })
+      huecos.push({ desde, hasta: e.ahora, estado: clasificar(reciente ? [reciente] : [], 'sin_senal'), enCurso: true })
     }
   }
   for (const h of huecos) {
-    const p = ps.find((x) => x.ts === h.desde) ?? null
+    const p = crudos.find((x) => x.ts === h.desde) ?? null
     hitos.push({ clave: `hueco:${h.desde}`, tipo: h.estado === 'sin_senal' ? 'sin_senal' : h.estado === 'gps_apagado' ? 'gps_apagado' : 'app_cerrada', ts: h.desde, hasta: h.enCurso ? null : h.hasta, paradaId: null, vuelta: null, lat: p?.lat ?? null, lng: p?.lng ?? null, datos: { minutos: r1(minutos(h.hasta - h.desde)), sinDatos: true } })
   }
 
@@ -725,19 +730,20 @@ export function analizarRecorrido(e: EntradaAnalisis): ResultadoAnalisis {
     if (u && u.estado === s.estado && (u.paradaId ?? null) === (s.paradaId ?? null) && Math.abs(u.hasta - s.desde) < 1000) u.hasta = s.hasta
     else if (s.hasta > s.desde) segmentos.push(s)
   }
+  // Los huecos de antes del primer punto preciso (sólo llegaban imprecisos).
+  for (const h of huecos) if (h.desde < (ps[0]?.ts ?? Infinity)) agregar({ estado: h.estado, desde: h.desde, hasta: h.hasta })
   for (let i = 0; i < ps.length; i++) {
-    const hasta = i + 1 < ps.length ? ps[i + 1].ts : e.finReal ?? Math.min(e.ahora, ps[i].ts + aj.huecoSeg * 1000)
-    const hueco = huecos.find((h) => h.desde === ps[i].ts)
-    if (hueco) {
-      agregar({ ...estadoPunto(i), desde: ps[i].ts, hasta: ps[i].ts + 1000 })
-      agregar({ estado: hueco.estado, desde: hueco.desde, hasta: hueco.hasta })
-      continue
+    // Cada punto preciso vale hasta el siguiente (los imprecisos del medio no lo mueven); el último,
+    // mientras el teléfono siga mandando algo.
+    const finTramo = i + 1 < ps.length ? ps[i + 1].ts : (e.finReal ?? Math.min(e.ahora, Math.max(ps[i].ts, ultimaSenal ?? ps[i].ts) + aj.huecoSeg * 1000))
+    let desde = ps[i].ts
+    for (const h of huecos) {
+      if (h.desde < desde || h.desde >= finTramo) continue
+      agregar({ ...estadoPunto(i), desde, hasta: Math.max(h.desde, desde + 1000) })
+      agregar({ estado: h.estado, desde: h.desde, hasta: h.hasta })
+      desde = h.hasta
     }
-    agregar({ ...estadoPunto(i), desde: ps[i].ts, hasta: Math.max(hasta, ps[i].ts) })
-  }
-  if (!ultimo) {
-    const hueco = huecos.find((h) => h.enCurso)
-    if (hueco) agregar({ estado: hueco.estado, desde: hueco.desde, hasta: hueco.hasta })
+    if (finTramo > desde) agregar({ ...estadoPunto(i), desde, hasta: finTramo })
   }
   if (e.finReal && segmentos.length) agregar({ estado: 'terminada', desde: e.finReal, hasta: Math.max(e.finReal + 1000, e.ahora) })
 
@@ -761,7 +767,9 @@ export function analizarRecorrido(e: EntradaAnalisis): ResultadoAnalisis {
   let paradaActualId: number | null = null
   let paradaActualDesde: number | null = null
   const ultimaCorrida = corridas.at(-1)
-  if (estado === 'en_cliente' && ultimaCorrida?.zona.tipo === 'parada') {
+  // En un cliente; o se quedó sin datos estando en uno (sigue ahí hasta que se sepa otra cosa).
+  const sinDatosEnCliente = huecos.some((h) => h.enCurso) && ultimaCorrida != null && enVisita.has(ultimaCorrida.i1)
+  if ((estado === 'en_cliente' || sinDatosEnCliente) && ultimaCorrida?.zona.tipo === 'parada') {
     paradaActualId = ultimaCorrida.zona.id
     paradaActualDesde = ps[ultimaCorrida.i0].ts
   }

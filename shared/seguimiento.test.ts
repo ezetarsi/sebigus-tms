@@ -291,6 +291,28 @@ describe('sin señal, GPS apagado y app cerrada', () => {
     expect(conLatido.estado).toBe('gps_apagado')
   })
 
+  it('bajo techo con fijos imprecisos y el latido diciendo GPS prendido: sigue en el cliente, no "GPS apagado"', () => {
+    // Llega a A y entra a una playa techada: un punto cada 30 s con precisión 80 m y latidos con GPS prendido.
+    const v = new Viaje(T(600), DEP).ir(A).quieto(2)
+    const llegoA = v.t
+    const lat: LatidoGps[] = []
+    for (let k = 1; k <= 20; k++) {
+      v.puntos.push({ ts: llegoA + k * 30_000, lat: A.lat + 0.0005, lng: A.lng, velocidad: 0, precision: 80 })
+      if (k % 2 === 0) lat.push({ ts: llegoA + k * 30_000 + 1000, gps: true, primerPlano: false, bateria: 70, red: '4g', app: 'android' })
+    }
+    const ahora = llegoA + 10 * 60_000 + 2000
+    const r = analizarRecorrido(entrada(v.puntos, { latidos: lat, ahora }))
+    expect(r.estado).toBe('en_cliente')
+    expect(r.paradaActualId).toBe(1)
+    expect(r.hitos.some((h) => h.tipo === 'gps_apagado')).toBe(false)
+    // Y si directamente no consigue posición pero el latido dice GPS prendido: sin señal (no "GPS
+    // apagado"), y para la ETA sigue en A.
+    const sinFijos = analizarRecorrido(entrada(v.puntos.filter((p) => p.precision !== 80), { latidos: lat, ahora }))
+    expect(sinFijos.estado).toBe('sin_senal')
+    expect(sinFijos.paradaActualId).toBe(1)
+    expect(sinFijos.hitos.some((h) => h.tipo === 'gps_apagado')).toBe(false)
+  })
+
   it('reprocesar con los puntos en otro orden da lo mismo', () => {
     const mezclados = [...puntos].reverse()
     const r2 = analizarRecorrido(entrada(mezclados, { latidos, deposito: null }))
