@@ -100,7 +100,9 @@ describe('si OSRM no responde', () => {
       const tabla = (v: number) => Array.from({ length: s }, () => new Array<number>(d).fill(v))
       return new Response(JSON.stringify({ code: 'Ok', durations: tabla(3600), distances: tabla(30_000) }))
     }) as typeof fetch
-    ctx.motor = new MotorOsrm('http://osrm.prueba', silentLogger, { fetch: fetchOsrm })
+    // Sin pausa después de la caída: "cuando OSRM vuelve" es la pasada siguiente (con la pausa de 30 s
+    // sería la primera pasada después de la pausa; eso lo prueban server/planes/matriz.test.ts y geometria.test.ts).
+    ctx.motor = new MotorOsrm('http://osrm.prueba', silentLogger, { fetch: fetchOsrm, pausaTrasFalloMs: 0 })
     try {
       await estimarRegresos(ctx)
       const r1 = await regresoDe(101)

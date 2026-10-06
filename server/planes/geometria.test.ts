@@ -15,10 +15,10 @@ import type { AppEnv, Contexto } from '../contexto'
 import { openDatabase, type Database } from '../db/client'
 import { depositos, destinos, jornadas, pedidos, vehiculos } from '../db/schema'
 import { MotorOsrm } from '../geo/motores'
+import { PAUSA_MS } from '../geo/salud'
 import type { LatLng, MotorRuteo } from '../geo/tipos'
 import { silentLogger } from '../log'
 import type { LecturaOdoo, OdooTms } from '../odoo/tipos'
-import { PAUSA_MS, saludDe } from './matriz'
 
 const FECHA = '2026-10-07'
 
@@ -219,7 +219,7 @@ describe('dibujo guardado de las vueltas', () => {
       expect(g?.coords).toHaveLength(5)
     } finally {
       reloj.mockRestore()
-      await saludDe(motor).esperarPrueba()
+      await motor.salud.esperarPrueba()
     }
   })
 })

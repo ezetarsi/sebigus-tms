@@ -5,16 +5,17 @@
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { MotorDistancia, MotorOsrm } from '../geo/motores'
+import { PAUSA_MS } from '../geo/salud'
 import type { LatLng } from '../geo/tipos'
 import { silentLogger } from '../log'
-import { CacheMatriz, PAUSA_MS, SaludMotor, saludDe } from './matriz'
+import { CacheMatriz } from './matriz'
 
 /** Tiempo que da el OSRM de mentira entre dos puntos distintos (la estimación por distancia da otra cosa). */
 const SEG = 999
 const METROS = 5000
 
 /** Un OSRM de mentira que se puede "caer" (responde error al toque) o "colgar" (no responde hasta que se lo suelta). */
-function osrmFalso() {
+function osrmFalso(opciones: { esperaPruebaMs?: number } = {}) {
   const estado = { caido: false, colgado: false, pedidos: 0 }
   const colgados: (() => void)[] = []
   const fetchFalso = (async (url: string | URL) => {
@@ -35,7 +36,7 @@ function osrmFalso() {
   }) as typeof fetch
   /** Lo que estaba colgado termina por el timeout. */
   const vencer = () => colgados.splice(0).forEach((f) => f())
-  return { estado, vencer, motor: new MotorOsrm('http://osrm.test', silentLogger, { fetch: fetchFalso }) }
+  return { estado, vencer, motor: new MotorOsrm('http://osrm.test', silentLogger, { fetch: fetchFalso, ...opciones }) }
 }
 
 const p = (i: number): LatLng => ({ lat: -34.6 - i * 0.01, lng: -58.4 + i * 0.013 })
@@ -54,7 +55,7 @@ afterEach(() => {
 describe('matriz con OSRM que se corta un rato', () => {
   it('lo estimado mientras OSRM no respondía sale marcado y no queda en la caché: cuando vuelve, se pide de nuevo', async () => {
     const { estado, motor } = osrmFalso()
-    const cache = new CacheMatriz(motor, new SaludMotor(motor))
+    const cache = new CacheMatriz(motor)
     estado.caido = true
     const caida = await cache.matriz([p(0), p(1), p(2)])
     // Sirve igual para este pedido: la estimación por distancia, marcada.
@@ -73,7 +74,7 @@ describe('matriz con OSRM que se corta un rato', () => {
 
   it('un punto nuevo durante el corte no mezcla para siempre tiempos estimados con los de OSRM', async () => {
     const { estado, motor } = osrmFalso()
-    const cache = new CacheMatriz(motor, new SaludMotor(motor))
+    const cache = new CacheMatriz(motor)
     await cache.matriz([p(0), p(1)])
     expect(cache.tamano).toBe(2)
 
@@ -100,9 +101,8 @@ describe('matriz con OSRM que se corta un rato', () => {
   })
 
   it('con OSRM colgado no se espera su timeout en cada pedido: se estima al toque y se lo prueba de fondo', async () => {
-    const { estado, vencer, motor } = osrmFalso()
-    const salud = new SaludMotor(motor, { esperaPruebaMs: 20 })
-    const cache = new CacheMatriz(motor, salud)
+    const { estado, vencer, motor } = osrmFalso({ esperaPruebaMs: 20 })
+    const cache = new CacheMatriz(motor)
     estado.caido = true
     expect((await cache.matriz([p(0), p(1)])).estimada).toBe(true)
     estado.caido = false
@@ -123,7 +123,7 @@ describe('matriz con OSRM que se corta un rato', () => {
 
     // La prueba vence: otra pausa. Cuando OSRM vuelve y pasa la pausa, se usa de nuevo.
     vencer()
-    await salud.esperarPrueba()
+    await motor.salud.esperarPrueba()
     estado.colgado = false
     expect((await cache.matriz([p(0), p(7)])).estimada).toBe(true)
     pasaLaPausa()
@@ -133,8 +133,13 @@ describe('matriz con OSRM que se corta un rato', () => {
   })
 
   it('el dibujo y la matriz comparten la pausa del mismo motor', async () => {
-    const { motor } = osrmFalso()
-    expect(saludDe(motor)).toBe(saludDe(motor))
-    expect(new CacheMatriz(motor).salud).toBe(saludDe(motor))
+    const { estado, motor } = osrmFalso()
+    estado.caido = true
+    expect((await new CacheMatriz(motor).matriz([p(0), p(1)])).estimada).toBe(true)
+    // OSRM volvió, pero todavía no pasó la pausa: el dibujo tampoco le pregunta (sale en línea recta, marcado).
+    estado.caido = false
+    const pedidos = estado.pedidos
+    expect((await motor.geometria([p(0), p(1)])).estimada).toBe(true)
+    expect(estado.pedidos).toBe(pedidos)
   })
 })

@@ -50,8 +50,9 @@ export interface Geocodificador {
 }
 
 /**
- * Lo que devuelve un motor. `estimada`: OSRM no respondió y es la estimación por distancia (o la
- * línea recta): sirve para seguir trabajando, pero no se guarda como si fuera de OSRM.
+ * Lo que devuelve un motor. `estimada`: no es la respuesta de OSRM (no respondió o rechazó el pedido)
+ * sino la estimación por distancia (o la línea recta): sirve para seguir trabajando, pero nadie la
+ * guarda como si fuera de OSRM (ver esEstimada en motores.ts).
  */
 export type MatrizMotor = Matriz & { estimada?: boolean }
 export type GeometriaMotor = [number, number][] & { estimada?: boolean }

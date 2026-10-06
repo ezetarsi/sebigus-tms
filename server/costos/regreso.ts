@@ -7,23 +7,23 @@
  * la más lejana). Si no se pueden ubicar las paradas en el mapa: "sin dato", no se inventa.
  *
  * Corre en segundo plano (geocodifica, pide la matriz) y sólo recalcula lo que cambió: la firma
- * guarda dónde estaba cada parada, el depósito, el tráfico y el motor con los que se calculó (el que se
- * usó de verdad: si OSRM no respondió y se estimó en línea recta, se recalcula cuando vuelva).
+ * guarda dónde estaba cada parada, el depósito, el tráfico y el motor con los que se calculó. Si OSRM
+ * no respondió, la matriz es la estimación en línea recta (ver esEstimada): se guarda como tal (motor
+ * 'distancia') y se recalcula cuando OSRM vuelva; si ya había una de estos mismos datos, queda ésa.
  */
 import { and, desc, eq, inArray, sql } from 'drizzle-orm'
 import type { Contexto } from '../contexto'
 import type { Executor } from '../db/client'
 import { depositos, destinos, geocache, jornadas, odooHojasRuta, odooHojasRutaLineas, pedidos, vehiculos } from '../db/schema'
 import { dentroDeAmba, normalizarClave } from '../geo/geocodificador'
-import { MotorDistancia, usoRespaldo } from '../geo/motores'
-import type { LatLng, MotorRuteo } from '../geo/tipos'
+import { esEstimada } from '../geo/motores'
+import type { LatLng } from '../geo/tipos'
 import { leerParametros } from '../parametros'
 import { seEstaCerrando } from '../trabajos'
 import { factorTrafico } from '../../shared/optimizador/evaluar'
 import { deHoraOdoo } from '../../shared/tiempo'
 import type { PuntoParada, RegresoEstimado } from '../../shared/costos'
 import { claveDireccion } from './consultas'
-
 
 let corriendo: Promise<number> | null = null
 
@@ -98,9 +98,6 @@ async function estimar(ctx: Contexto, geocodificar: boolean): Promise<number> {
   const geocodificadas = new Set<string>()
   let calculadas = 0
   let avisoGeo = false
-  // Si OSRM no responde, la matriz sale en línea recta: se firma con el motor que se usó de verdad (así
-  // se recalcula cuando OSRM vuelva) y, por el resto de esta pasada, no se lo vuelve a esperar.
-  let motor: MotorRuteo = ctx.motor
   const claveDe = (l: { direccion: string | null; partnerOdooId: number | null }) => claveDireccion(l.direccion) || `p${l.partnerOdooId}`
 
   for (const j of js) {
@@ -120,39 +117,32 @@ async function estimar(ctx: Contexto, geocodificar: boolean): Promise<number> {
     const llegada = j.odoo.llegadaPorDefecto ? null : deHoraOdoo(j.odoo.horaLlegada)
     const factor = factorTrafico(p.trafico, (llegada ?? 16 * 60) - 30)
 
-    // Los puntos que ya se conocen (el pin de Destinos, que corrige el analista, o el caché).
+    // Dónde está cada parada: el pin de Destinos (que corrige el analista) o el caché de direcciones; si
+    // no se sabe, se geocodifica (una vez por pasada). Antes de comparar la firma, así se compara lo mismo
+    // con que se firmó.
     for (const l of paradas) {
       const k = claveDe(l)
       if (!cache.has(k)) cache.set(k, await puntoConocido(db, l))
+      if (cache.get(k) || !geocodificar || !l.direccion || geocodificadas.has(k)) continue
+      geocodificadas.add(k)
+      try {
+        const r = await ctx.geocodificador.geocodificar({ texto: l.direccion })
+        cache.set(k, r ? { lat: r.lat, lng: r.lng } : null)
+      } catch (err) {
+        if (!avisoGeo) ctx.log.warn('Regresos: no pude geocodificar', (err as Error).message)
+        avisoGeo = true
+      }
     }
     // La firma es todo lo que cambia el resultado: el motor, el depósito, el tráfico de la hora en que
     // volvía y dónde está cada parada. Si cambia algo (se corrige un pin, se cambian las franjas), se recalcula.
-    const datos = () =>
-      [dep.lat.toFixed(5), dep.lng.toFixed(5), `x${factor.toFixed(3)}`, ...[...unicas.entries()].map(([k, l]) => `${k}@${punto5(cache.get(claveDe(l)))}`).sort()].join(';')
+    const datos = [dep.lat.toFixed(5), dep.lng.toFixed(5), `x${factor.toFixed(3)}`, ...[...unicas.entries()].map(([k, l]) => `${k}@${punto5(cache.get(claveDe(l)))}`).sort()].join(';')
+    const firma = (motor: string) => `${motor};${datos}`
     const previo = j.odoo.regreso as RegresoEstimado | undefined
-    const antes = datos()
-    if (previo?.firma === `${ctx.motor.nombre};${antes}` && 'medioMin' in previo) continue
-    // OSRM se cayó en esta pasada: lo ya calculado con los mismos datos queda hasta que vuelva.
-    if (motor !== ctx.motor && previo && 'medioMin' in previo && previo.firma?.endsWith(`;${antes}`)) continue
-    // Un "sin dato" se reintenta si ahora se puede geocodificar (o si cambió algo).
-    if (previo?.firma === `${ctx.motor.nombre};${antes}` && !geocodificar) continue
+    if (previo?.firma === firma(ctx.motor.nombre)) continue
 
     const puntos: PuntoParada[] = []
     for (const l of paradas) {
-      const k = claveDe(l)
-      let punto = cache.get(k) ?? null
-      if (!punto && geocodificar && l.direccion && !geocodificadas.has(k)) {
-        geocodificadas.add(k)
-        try {
-          const r = await ctx.geocodificador.geocodificar({ texto: l.direccion })
-          punto = r ? { lat: r.lat, lng: r.lng } : null
-        } catch (err) {
-          if (!avisoGeo) ctx.log.warn('Regresos: no pude geocodificar', (err as Error).message)
-          avisoGeo = true
-          punto = null
-        }
-        cache.set(k, punto)
-      }
+      const punto = cache.get(claveDe(l))
       if (punto && dentroDeAmba(punto.lat, punto.lng)) puntos.push({ vuelta: l.vuelta, direccion: l.direccion ?? '', lat: punto.lat, lng: punto.lng })
     }
 
@@ -161,14 +151,16 @@ async function estimar(ctx: Contexto, geocodificar: boolean): Promise<number> {
     const calculado = new Date().toISOString()
     let regreso: RegresoEstimado
     if (!paradas.length) {
-      regreso = { sinDato: 'La citación no tiene renglones en su hoja de ruta.', deposito: dep, calculado, firma: `${ctx.motor.nombre};${datos()}` }
+      regreso = { sinDato: 'La citación no tiene renglones en su hoja de ruta.', deposito: dep, calculado, firma: firma(ctx.motor.nombre) }
     } else if (!ultimas.length) {
-      regreso = { sinDato: 'No se pudieron ubicar en el mapa las paradas de la última vuelta.', deposito: dep, calculado, firma: `${ctx.motor.nombre};${datos()}`, paradas: puntos }
+      regreso = { sinDato: 'No se pudieron ubicar en el mapa las paradas de la última vuelta.', deposito: dep, calculado, firma: firma(ctx.motor.nombre), paradas: puntos }
     } else {
-      const m = await motor.matriz([dep, ...ultimas])
-      // OSRM no respondió: la matriz es la de línea recta (el respaldo). Se firma con ese motor.
-      if (usoRespaldo(m)) motor = new MotorDistancia()
-      const usado = motor.nombre
+      const m = await ctx.motor.matriz([dep, ...ultimas])
+      // OSRM no respondió: es la estimación en línea recta. Si ya hay un regreso de estos mismos datos
+      // (estimado o de OSRM), queda ése; si no, se guarda éste firmado 'distancia' (se recalcula cuando vuelva).
+      const estimado = esEstimada(m)
+      if (estimado && previo && 'medioMin' in previo && previo.firma?.endsWith(`;${datos}`)) continue
+      const usado = estimado ? 'distancia' : ctx.motor.nombre
       const libres = ultimas.map((_, i) => m.duracion[i + 1][0] / 60)
       const mins = libres.map((x) => x * factor)
       regreso = {
@@ -180,7 +172,7 @@ async function estimar(ctx: Contexto, geocodificar: boolean): Promise<number> {
         motor: usado,
         deposito: dep,
         calculado,
-        firma: `${usado};${datos()}`,
+        firma: firma(usado),
         paradas: puntos,
       }
     }

@@ -2,18 +2,22 @@
  * Motores de ruteo:
  *  - MotorDistancia: línea recta × factor de rodeo a velocidad urbana. Siempre anda, sin red.
  *  - MotorOsrm: OSRM por HTTP (el propio del server, o el público de demostración en desarrollo).
- *    Si no responde (red, timeout, 5xx, 429), cae al de distancia, lo avisa (una vez por caída) y
- *    marca el resultado como `estimada`: quien guarda (la matriz en memoria, el dibujo, el regreso)
- *    no lo guarda como si fuera de OSRM y lo vuelve a pedir. Después de una caída estima un rato sin
- *    esperar a OSRM.
- *    Si responde pero rechaza un pedido (400 o code ≠ Ok: NoRoute, NoSegment, TooBig…), OSRM anda:
- *    sólo ese pedido va estimado y, en el dibujo, sólo el tramo sin camino va en línea recta.
+ *
+ * Lo que no es la respuesta de OSRM sale marcado `estimada` (ver esEstimada): sirve para seguir
+ * trabajando, pero quien guarda (la matriz en memoria del planificador, el dibujo por calle, el
+ * regreso de Costos) no lo guarda como si fuera de OSRM y lo vuelve a pedir cuando OSRM vuelve.
+ *  - Si OSRM no responde (red, timeout, 5xx, 429), estima por distancia, lo avisa (una vez por caída)
+ *    y por un rato no le pregunta: lo dice su SaludMotor, que lo vuelve a probar de fondo.
+ *  - Si responde pero rechaza un pedido (400 o code ≠ Ok: NoRoute, NoSegment, TooBig…), OSRM anda:
+ *    sólo ese pedido va estimado y, en el dibujo, sólo el tramo sin camino va en línea recta (eso sí
+ *    es la respuesta de OSRM: no se marca).
  */
 import type { Matriz } from '../../shared/optimizador/tipos'
 import type { Logger } from '../log'
+import { SaludMotor } from './salud'
 import type { GeometriaMotor, LatLng, MatrizMotor, MotorRuteo } from './tipos'
 
-/** ¿Es la estimación de cuando OSRM no respondió? */
+/** ¿Es una estimación (OSRM no respondió o rechazó el pedido) y no la respuesta de OSRM? */
 export function esEstimada(r: { estimada?: boolean }): boolean {
   return r.estimada === true
 }
@@ -22,20 +26,12 @@ const estimada = <T extends object>(r: T): T & { estimada: true } => Object.assi
 
 const R = 6_371_000
 
-/** La matriz salió del respaldo en línea recta porque OSRM no respondió (no es la del motor que se pidió). */
-export const usoRespaldo = (m: Matriz): boolean => (m as Matriz & { respaldo?: boolean }).respaldo === true || esEstimada(m as Matriz & { estimada?: boolean })
-
 export function metrosEntre(a: LatLng, b: LatLng): number {
   const rad = Math.PI / 180
   const dLat = (b.lat - a.lat) * rad
   const dLng = (b.lng - a.lng) * rad
   const s = Math.sin(dLat / 2) ** 2 + Math.cos(a.lat * rad) * Math.cos(b.lat * rad) * Math.sin(dLng / 2) ** 2
   return 2 * R * Math.asin(Math.sqrt(s))
-}
-
-/** Lo mismo que esEstimada (el nombre que usa el planificador): la estimación de cuando OSRM no respondió. */
-export function esEstimado(resultado: object): boolean {
-  return esEstimada(resultado as { estimada?: boolean })
 }
 
 export class MotorDistancia implements MotorRuteo {
@@ -94,18 +90,22 @@ export class MotorOsrm implements MotorRuteo {
   readonly nombre: string
   private respaldo = new MotorDistancia()
   private avisado = false
-  /** Hasta cuándo se estima sin probar OSRM (después de una caída, para no esperar su timeout en cada pedido). */
-  private caidoHasta = 0
   /** Lo que ya se avisó de pedidos rechazados y tramos sin camino (para no repetirlo en el log). */
   private yaAvisados = new Set<string>()
+  /** Si se le puede preguntar a OSRM: después de una caída, por un rato no (y se lo prueba de fondo). */
+  readonly salud: SaludMotor
 
   constructor(
     private base: string,
     private log: Logger,
-    /** pausaTrasFalloMs: cuánto se estima sin volver a probar después de una falla (30 s). */
-    private opciones: { demo?: boolean; fetch?: typeof fetch; pausaTrasFalloMs?: number } = {},
+    /**
+     * pausaTrasFalloMs: cuánto se estima sin volver a probar después de una caída (30 s).
+     * esperaPruebaMs: cuánto espera un pedido la prueba de si OSRM volvió (1,5 s).
+     */
+    private opciones: { demo?: boolean; fetch?: typeof fetch; pausaTrasFalloMs?: number; esperaPruebaMs?: number } = {},
   ) {
     this.nombre = opciones.demo ? 'osrm-demo' : 'osrm'
+    this.salud = new SaludMotor((ps) => this.probar(ps), { pausaTrasFalloMs: opciones.pausaTrasFalloMs, esperaPruebaMs: opciones.esperaPruebaMs })
   }
 
   /** El público acepta tablas chicas; el propio, lo que le configuremos (max-table-size). */
@@ -135,13 +135,25 @@ export class MotorOsrm implements MotorRuteo {
     return ps.map((p) => `${p.lng.toFixed(6)},${p.lat.toFixed(6)}`).join(';')
   }
 
-  private get caido(): boolean {
-    return Date.now() < this.caidoHasta
+  /**
+   * ¿Responde? Una tabla chica con estos puntos (la lanza SaludMotor después de una caída). Si
+   * rechaza esos puntos igual respondió: anda.
+   */
+  private async probar(ps: LatLng[]): Promise<void> {
+    try {
+      await this.pedir<OsrmTabla>(`${this.base}/table/v1/driving/${this.coords(ps)}?annotations=duration`)
+    } catch (err) {
+      if (!(err instanceof RechazoOsrm)) {
+        this.avisar(err)
+        throw err
+      }
+    }
+    this.respondio()
   }
 
   /**
-   * Una falla. Si OSRM no respondió: se avisa una vez por caída y se estima un rato sin volver a
-   * probar. Si respondió y rechazó sólo ese pedido, no está caído: se avisa una vez por motivo.
+   * Una falla. Si OSRM no respondió: se avisa una vez por caída y por un rato no se le pregunta
+   * (SaludMotor). Si respondió y rechazó sólo ese pedido, no está caído: se avisa una vez por motivo.
    */
   private avisar(err: unknown) {
     if (err instanceof RechazoOsrm) {
@@ -149,7 +161,7 @@ export class MotorOsrm implements MotorRuteo {
       this.avisarUnaVez(`rechazo:${err.message}`, `OSRM (${this.base}) no pudo con un pedido (${err.message}); ese pedido va estimado por distancia.`)
       return
     }
-    this.caidoHasta = Date.now() + (this.opciones.pausaTrasFalloMs ?? 30_000)
+    this.salud.fallo()
     if (this.avisado) return
     this.avisado = true
     this.log.warn(`OSRM (${this.base}) no respondió; estimo por distancia mientras tanto.`, (err as Error)?.message ?? err)
@@ -162,8 +174,9 @@ export class MotorOsrm implements MotorRuteo {
     this.log.warn(mensaje)
   }
 
-  /** Respondió bien: si venía caído, se avisa que volvió (y la próxima caída se vuelve a avisar). */
+  /** Respondió: si venía caído, se avisa que volvió (y la próxima caída se vuelve a avisar). */
   private respondio() {
+    this.salud.respondio()
     if (!this.avisado) return
     this.avisado = false
     this.log.info(`OSRM (${this.base}) volvió a responder.`)
@@ -172,7 +185,7 @@ export class MotorOsrm implements MotorRuteo {
   async matriz(puntos: LatLng[]): Promise<MatrizMotor> {
     const n = puntos.length
     if (n < 2) return this.respaldo.matriz(puntos)
-    if (this.caido) return estimada(await this.respaldo.matriz(puntos))
+    if (!(await this.salud.disponible(puntos))) return estimada(await this.respaldo.matriz(puntos))
     try {
       const duracion: number[][] = Array.from({ length: n }, () => new Array<number>(n).fill(0))
       const distancia: number[][] = Array.from({ length: n }, () => new Array<number>(n).fill(0))
@@ -209,7 +222,7 @@ export class MotorOsrm implements MotorRuteo {
 
   async tabla(origenes: LatLng[], destinos: LatLng[]): Promise<MatrizMotor> {
     if (!origenes.length || !destinos.length) return { duracion: origenes.map(() => []), distancia: origenes.map(() => []) }
-    if (this.caido) return estimada(await this.respaldo.tabla(origenes, destinos))
+    if (!(await this.salud.disponible([origenes[0], destinos[0]]))) return estimada(await this.respaldo.tabla(origenes, destinos))
     try {
       const duracion = origenes.map(() => new Array<number>(destinos.length).fill(0))
       const distancia = origenes.map(() => new Array<number>(destinos.length).fill(0))
@@ -243,7 +256,7 @@ export class MotorOsrm implements MotorRuteo {
 
   async geometria(puntos: LatLng[]): Promise<GeometriaMotor> {
     if (puntos.length < 2) return puntos.map((p) => [p.lng, p.lat])
-    if (this.caido) return estimada(await this.respaldo.geometria(puntos))
+    if (!(await this.salud.disponible(puntos))) return estimada(await this.respaldo.geometria(puntos))
     try {
       const salida: [number, number][] = []
       // El público acepta hasta ~100 puntos por ruta: se parte con solapamiento de 1.

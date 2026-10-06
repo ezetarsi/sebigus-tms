@@ -6,25 +6,24 @@
  *
  * Todo dibujo vale para sus PUNTOS (depósito y paradas, con sus coordenadas), no para los destinos:
  * si se corrige el pin de un destino o se mueve el depósito, el dibujo viejo deja de servir y se
- * rehace. La línea recta que el motor devuelve cuando OSRM no responde tampoco se guarda, y mientras
- * OSRM está en pausa (no respondió hace poco, ver SaludMotor) no se lo espera: queda sin dibujar y se
- * vuelve a pedir.
+ * rehace. La línea recta que el motor devuelve cuando OSRM no responde (marcada: ver esEstimada) no se
+ * guarda: queda sin dibujar y se vuelve a pedir. Mientras OSRM está caído el motor la devuelve sin
+ * esperarlo (su SaludMotor). Un tramo sin camino por calle (NoRoute) sí es la respuesta de OSRM: se
+ * guarda con ese tramo en línea recta.
  */
 import { and, asc, eq, inArray, ne } from 'drizzle-orm'
 import { claveVuelta, vuelveAlDeposito } from '../../shared/planes/armar'
 import type { GeometriaVuelta, PedidoGeometria } from '../../shared/planes/tipos'
 import type { Contexto } from '../contexto'
 import { depositos, destinos, jornadas, paradas, planes } from '../db/schema'
-import { esEstimado } from '../geo/motores'
+import { esEstimada } from '../geo/motores'
 import type { LatLng } from '../geo/tipos'
 import { enSegundoPlano, seEstaCerrando } from '../trabajos'
-import { saludDe } from './matriz'
 
 type Coords = [number, number][]
 
 /** Los puntos por los que pasa una vuelta, en orden: lo que identifica a su dibujo. */
 export const clavePuntos = (ps: LatLng[]) => ps.map((p) => `${p.lat.toFixed(6)},${p.lng.toFixed(6)}`).join(';')
-
 
 /** Una vuelta para dibujar: su clave para la web y los puntos por los que pasa. */
 export type VueltaADibujar = { clave: string; puntos: LatLng[] }
@@ -54,19 +53,15 @@ class Dibujante {
     })
     if (!faltan.length) return this.cola.then(() => undefined)
     for (const ps of faltan) this.pendientes.add(clavePuntos(ps))
-    const salud = saludDe(this.ctx.motor)
     const tarea = this.cola.then(async () => {
       for (const ps of faltan) {
         const k = clavePuntos(ps)
         try {
           // Al apagarse el servidor no pide más: lo que falte se dibuja la próxima vez que se abra el plan.
           if (seEstaCerrando(this.ctx)) continue
-          // OSRM no respondió hace poco: no se lo espera (la web lo vuelve a pedir en un rato).
-          if (!(await salud.disponible(ps))) continue
           const coords = await this.ctx.motor.geometria(ps)
-          // La línea recta del respaldo (OSRM no respondió) no se guarda: se vuelve a pedir.
-          if (esEstimado(coords)) salud.fallo()
-          else this.cache.set(k, coords)
+          // La línea recta de cuando OSRM no responde no se guarda: se vuelve a pedir (la web, en un rato).
+          if (!esEstimada(coords)) this.cache.set(k, coords)
         } catch (err) {
           this.ctx.log.warn('No pude dibujar una vuelta por calle', (err as Error)?.message ?? err)
         } finally {
