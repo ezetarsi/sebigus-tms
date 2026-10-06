@@ -676,3 +676,69 @@ describe('ETA en vivo y tráfico', () => {
     expect(f[1]).toMatchObject({ factorSugerido: null, observaciones: 1 })
   })
 })
+
+describe('lo que parece y no es: pasar cerca del depósito, un corte de señal, el GPS apagado', () => {
+  const alNorte = (p: LL, m: number): LL => ({ lat: p.lat + m / 110_540, lng: p.lng })
+  const alEste = (p: LL, m: number): LL => ({ lat: p.lat, lng: p.lng + m / (111_320 * Math.cos((p.lat * Math.PI) / 180)) })
+  const ahoraDe = (v: Viaje, ms = 1000) => v.t + ms
+
+  it('salir y volver a pasar a 75 km/h a 200 m del depósito no es volver: ni "Cargando" ni la salida borrada', () => {
+    // Carga, sale al norte, dobla y vuelve por la avenida que pasa a 200 m del depósito (en menos de 2 min).
+    const v = new Viaje(T(415), DEP).quieto(45).ir(alNorte(DEP, 500), 40).ir(alEste(alNorte(DEP, 500), 200), 40).ir(alEste(DEP, 200), 75)
+    const r = analizarRecorrido(entrada(v.puntos, { ahora: ahoraDe(v) }))
+    expect(r.estado).toBe('manejando')
+    expect(r.vueltas).toHaveLength(1)
+    expect(r.vueltas[0].salida).not.toBeNull()
+    expect(r.vueltas[0].cargaMin).toBeLessThan(47)
+    // Y la ETA no vuelve a sumar la carga del plan: no hay depósito pendiente.
+    expect(pendientesEta({ paradas: entrada([]).paradas, analisis: r, deposito: DEP, finModo: 'ultima_entrega', cargaMin: 45, cargaMinPorBulto: 0, citacion: T(420), ahora: ahoraDe(v) }).nodos[0]).toMatchObject({ tipo: 'parada', id: 1 })
+  })
+
+  it('pasar despacio por al lado después de haber manejado de verdad tampoco (y la vuelta a la manzana sigue siendo la misma estadía)', () => {
+    const v = new Viaje(T(415), DEP).quieto(45).ir(alNorte(DEP, 900), 50).ir(alNorte(DEP, 230), 50).ir(alNorte(DEP, 100), 12)
+    const r = analizarRecorrido(entrada(v.puntos, { ahora: ahoraDe(v) }))
+    expect(r.estado).toBe('manejando')
+    expect(r.vueltas[0].salida).not.toBeNull()
+    expect(r.vueltas[0].cargaMin).toBeLessThan(47)
+  })
+
+  it('un corte de señal andando no es una parada no planificada (ni mientras dura ni cuando llegan los puntos)', () => {
+    const v = new Viaje(T(600), DEP).ir(A).quieto(5).ir(alEste(A, 900), 30)
+    const durante = analizarRecorrido(entrada(v.puntos, { ahora: ahoraDe(v, 4 * 60_000) }))
+    expect(durante.estado).toBe('sin_senal')
+    expect(durante.hitos.some((h) => h.tipo === 'parada_no_planificada')).toBe(false)
+    // Volvió la señal: los puntos del corte llegan juntos (siguió andando) y tampoco hay parada.
+    const corte = new Viaje(v.t, alEste(A, 900)).ir(alEste(A, 2500), 30).puntos
+    for (const p of corte) p.recibido = corte.at(-1)!.ts + 5000
+    const despues = analizarRecorrido(entrada([...v.puntos, ...corte], { ahora: corte.at(-1)!.ts + 6000 }))
+    expect(despues.hitos.some((h) => h.tipo === 'parada_no_planificada')).toBe(false)
+    expect(despues.hitos.some((h) => h.tipo === 'sin_senal' && h.datos.recuperado)).toBe(true)
+  })
+
+  it('quieto de verdad antes del corte sí cuenta (lo que se sabe), pero no lo que se supone durante el corte', () => {
+    const lugar = alEste(A, 900)
+    const quietoLargo = new Viaje(T(600), DEP).ir(A).quieto(5).ir(lugar, 30).quieto(3.5)
+    expect(analizarRecorrido(entrada(quietoLargo.puntos, { ahora: ahoraDe(quietoLargo, 4 * 60_000) })).hitos.some((h) => h.tipo === 'parada_no_planificada')).toBe(true)
+    const quietoCorto = new Viaje(T(600), DEP).ir(A).quieto(5).ir(lugar, 30).quieto(1)
+    expect(analizarRecorrido(entrada(quietoCorto.puntos, { ahora: ahoraDe(quietoCorto, 4 * 60_000) })).hitos.some((h) => h.tipo === 'parada_no_planificada')).toBe(false)
+  })
+
+  it('el GPS apagado se sabe con el primer latido que lo dice (no a los 2,5 min), también estando en un cliente', () => {
+    const v = new Viaje(T(600), DEP).ir(A).quieto(3)
+    const ultimo = v.t
+    const latidos: LatidoGps[] = [{ ts: ultimo + 2000, gps: false, primerPlano: true, bateria: 60, red: '4g', app: 'android' }]
+    const r = analizarRecorrido(entrada(v.puntos, { latidos, ahora: ultimo + 30_000 }))
+    expect(r.estado).toBe('gps_apagado')
+    expect(r.paradaActualId).toBe(1)
+    const h = r.hitos.find((x) => x.tipo === 'gps_apagado')!
+    expect(h).toMatchObject({ ts: ultimo, hasta: null })
+    // Vuelve el GPS al minuto: el hito queda (con la misma clave, cerrado) y sigue en el cliente.
+    const vuelve = new Viaje(ultimo + 60_000, A).quieto(2)
+    const r2 = analizarRecorrido(entrada([...v.puntos, ...vuelve.puntos], { latidos, ahora: vuelve.t + 1000 }))
+    expect(r2.hitos.find((x) => x.clave === h.clave)).toMatchObject({ tipo: 'gps_apagado', hasta: vuelve.puntos[0].ts })
+    expect(r2.estado).toBe('en_cliente')
+    // Un latido con el GPS prendido no adelanta nada: sigue en el cliente hasta los huecoSeg.
+    const prendido = analizarRecorrido(entrada(v.puntos, { latidos: [{ ...latidos[0], gps: true }], ahora: ultimo + 30_000 }))
+    expect(prendido.estado).toBe('en_cliente')
+  })
+})
