@@ -1,12 +1,13 @@
 /**
  * Hojas secundarias del chofer: todas las paradas, lo pendiente de enviar y el menú.
  */
-import { CheckCircle2, CircleDollarSign, CloudOff, CloudUpload, List, LogOut, Moon, RefreshCw, Sun, TriangleAlert, XCircle } from 'lucide-react'
+import { Check, CheckCircle2, CircleDollarSign, CloudOff, CloudUpload, ImageOff, List, LogOut, Moon, PauseCircle, RefreshCw, Sun, TriangleAlert, XCircle } from 'lucide-react'
 import { cn } from '@/lib/cn'
+import { entero, pesos } from '@/lib/formato'
 import { hhmm } from '@shared/tiempo'
 import { textoMotivo, type MiJornada, type OpChofer, type ParadaChofer } from '@shared/chofer'
 import type { ItemCola } from './almacen'
-import { cola, type EstadoCola } from './cola'
+import { cola, rechazadasDeVerdad, type EstadoCola } from './cola'
 import { fmtBultos, horaDe } from './TarjetaParada'
 import { BotonGrande, Hoja } from './ui'
 
@@ -75,6 +76,8 @@ export function HojaParadas({ j, abierta, alCerrar, alElegir }: { j: MiJornada; 
   )
 }
 
+const sinPunto = (t: string) => t.replace(/[.s]+$/, '')
+
 const NOMBRE_OP: Record<OpChofer['tipo'], string> = {
   iniciar: 'Inicio de la jornada',
   llegue: 'Llegada',
@@ -88,18 +91,32 @@ const NOMBRE_OP: Record<OpChofer['tipo'], string> = {
 function describir(it: ItemCola, j: MiJornada | null): string {
   const op = it.op
   const parada = 'paradaId' in op && j ? j.vueltas.flatMap((v) => v.paradas).find((p) => p.id === op.paradaId) : null
-  if (op.tipo === 'posiciones') return `${NOMBRE_OP.posiciones} (${op.posiciones.length} puntos)`
-  return `${NOMBRE_OP[op.tipo]}${parada ? ` · ${parada.destino.nombre}` : ''}${it.foto ? ' · con foto' : ''}`
+  const otra = j && it.jornadaId !== j.id ? ' · de otra jornada' : ''
+  if (op.tipo === 'posiciones') return `${NOMBRE_OP.posiciones} (${entero(op.posiciones.length)} puntos)${otra}`
+  return `${NOMBRE_OP[op.tipo]}${parada ? ` · ${parada.destino.nombre}` : ''}${op.tipo === 'gasto' ? ` · ${pesos(op.importe)}` : ''}${it.foto ? ' · con foto' : ''}${otra}`
 }
 
-/** Chip de la cabecera: al día / enviando / sin señal. */
-export function ChipEnvio({ c, alTocar }: { c: EstadoCola; alTocar: () => void }) {
+/** Chip de la cabecera: lo que no se guardó / en espera / al día / enviando / sin señal. */
+export function ChipEnvio({ c, token, alTocar }: { c: EstadoCola; token: string; alTocar: () => void }) {
   const n = c.items.length
+  const noGuardadas = rechazadasDeVerdad(c).length
   const base = 'flex h-10 items-center gap-1.5 rounded-full px-3 text-sm font-bold active:scale-95'
-  if (c.sinSesion)
+  if (c.tokenVencido === token)
     return (
       <button onClick={alTocar} className={cn(base, 'bg-rojo/15 text-rojo')}>
         <TriangleAlert className="size-4" /> Código vencido
+      </button>
+    )
+  if (noGuardadas)
+    return (
+      <button onClick={alTocar} className={cn(base, 'bg-rojo/15 text-rojo')}>
+        <TriangleAlert className="size-4" /> {noGuardadas} sin guardar
+      </button>
+    )
+  if (n && c.pausa)
+    return (
+      <button onClick={alTocar} className={cn(base, 'bg-naranja/15 text-naranja')}>
+        <PauseCircle className="size-4" /> En espera · {n}
       </button>
     )
   if (!n)
@@ -122,19 +139,26 @@ export function ChipEnvio({ c, alTocar }: { c: EstadoCola; alTocar: () => void }
 }
 
 export function HojaPendientes({ c, j, abierta, alCerrar }: { c: EstadoCola; j: MiJornada | null; abierta: boolean; alCerrar: () => void }) {
+  const noGuardadas = rechazadasDeVerdad(c).length
   return (
     <Hoja
       abierta={abierta}
       alCerrar={alCerrar}
-      titulo={c.items.length ? `${c.items.length} sin enviar` : 'Todo enviado'}
+      titulo={c.items.length ? `${c.items.length} sin enviar` : noGuardadas ? (noGuardadas === 1 ? '1 cosa no se guardó' : `${noGuardadas} cosas no se guardaron`) : 'Todo enviado'}
       subtitulo={
         c.items.length
-          ? c.sinConexion
-            ? 'No hay señal. Queda guardado en el teléfono y se manda solo cuando vuelva.'
-            : 'Mandando lo que hiciste…'
-          : c.ultimoOk
-            ? `Última vez que habló con logística: ${horaDe(new Date(c.ultimoOk).toISOString())}`
-            : 'No hay nada pendiente.'
+          ? c.pausa
+            ? c.pausa.estado === 'cancelada'
+              ? 'Logística sacó este camión del plan. Queda guardado en el teléfono: hablá con logística.'
+              : 'Logística está cambiando tu ruta. Queda guardado en el teléfono y se manda solo cuando la confirmen.'
+            : c.sinConexion
+              ? 'No hay señal. Queda guardado en el teléfono y se manda solo cuando vuelva.'
+              : 'Mandando lo que hiciste…'
+          : noGuardadas
+            ? 'Logística no lo recibió. Mirá el motivo, avisale a logística y probá de nuevo.'
+            : c.ultimoOk
+              ? `Última vez que habló con logística: ${horaDe(new Date(c.ultimoOk).toISOString())}`
+              : 'No hay nada pendiente.'
       }
       pie={
         c.items.length ? (
@@ -157,15 +181,39 @@ export function HojaPendientes({ c, j, abierta, alCerrar }: { c: EstadoCola; j: 
             </div>
           </li>
         ))}
-        {c.rechazadas.map((it) => (
-          <li key={`r${it.seq}`} className="flex items-start gap-3 rounded-2xl border-2 border-rojo/40 bg-rojo/8 p-3">
-            <XCircle className="mt-0.5 size-5 shrink-0 text-rojo" />
-            <div className="min-w-0 flex-1">
-              <div className="text-base font-semibold">{describir(it, j)}</div>
-              <div className="text-sm text-rojo">No se pudo guardar: {it.error}. Avisale a logística.</div>
-            </div>
-          </li>
-        ))}
+        {c.rechazadas.map((it) => {
+          const sinFoto = it.rechazo?.tipo === 'sin_foto'
+          return (
+            <li key={`r${it.seq}`} className={cn('rounded-2xl border-2 p-3', sinFoto ? 'border-naranja/40 bg-naranja/8' : 'border-rojo/40 bg-rojo/8')}>
+              <div className="flex items-start gap-3">
+                {sinFoto ? <ImageOff className="mt-0.5 size-5 shrink-0 text-naranja" /> : <XCircle className="mt-0.5 size-5 shrink-0 text-rojo" />}
+                <div className="min-w-0 flex-1">
+                  <div className="text-base font-semibold">{describir(it, j)}</div>
+                  <div className="text-sm text-suave">{horaDe(new Date(it.op.ts).toISOString())}</div>
+                  <div className={cn('mt-1 text-sm font-semibold', sinFoto ? 'text-naranja' : 'text-rojo')}>
+                    {sinFoto ? `Se guardó, pero sin la foto (${sinPunto(it.rechazo!.error)}).` : `Logística no lo recibió: ${sinPunto(it.rechazo?.error ?? it.error ?? 'error')}. Avisale a logística.`}
+                  </div>
+                </div>
+              </div>
+              <div className="mt-2 flex gap-2">
+                {!sinFoto && (
+                  <button onClick={() => void cola.reintentar(it.seq!)} className="flex h-11 flex-1 items-center justify-center gap-1.5 rounded-xl bg-superficie-2 font-semibold active:scale-95">
+                    <RefreshCw className="size-4" /> Probar de nuevo
+                  </button>
+                )}
+                <button
+                  onClick={() => {
+                    if (!sinFoto && !window.confirm('¿Ya le avisaste a logística? Esto se borra del teléfono.')) return
+                    void cola.olvidar(it.seq!)
+                  }}
+                  className="flex h-11 flex-1 items-center justify-center gap-1.5 rounded-xl border-2 border-borde font-semibold active:scale-95"
+                >
+                  <Check className="size-4" /> Entendido
+                </button>
+              </div>
+            </li>
+          )
+        })}
       </ul>
     </Hoja>
   )

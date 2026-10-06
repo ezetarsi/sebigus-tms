@@ -7,19 +7,19 @@
  * va a una cola guardada en el teléfono que se manda sola cuando vuelve la conexión, y la ruta queda
  * guardada para abrir sin internet.
  */
-import { CheckCircle2, Clock, CloudOff, Flag, Loader2, Menu, Package, Play, RefreshCw, Route, Truck, WifiOff } from 'lucide-react'
+import { CheckCircle2, Clock, CloudOff, Flag, Loader2, Menu, Package, Play, RefreshCw, Route, TriangleAlert, Truck, WifiOff } from 'lucide-react'
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { AnimatePresence, motion } from 'motion/react'
 import { cn } from '@/lib/cn'
-import { pesos } from '@/lib/formato'
-import { duracion, hhmm } from '@shared/tiempo'
+import { entero, pesos } from '@/lib/formato'
+import { duracion, fechaBA, hhmm } from '@shared/tiempo'
 import { estaCerrada, metrosEntre, type MiJornada, type OpChofer, type ParadaChofer } from '@shared/chofer'
-import { colaVaciar, guardar, leer } from './almacen'
-import { cola, useCola } from './cola'
+import { guardar, leer } from './almacen'
+import { cola, rechazadasDeVerdad, useCola, type EstadoCola } from './cola'
 import { esSinConexion, esSinSesion, guardarSesion, leerSesion, nuevoId, pedir, type Sesion } from './conexion'
-import { aplicarOp, fusionar, numeroDe, paradaActual, progreso, todasLasParadas, vuelveACargar } from './estado'
+import { aplicarOp, enEspera, fusionar, numeroDe, paradaActual, progreso, rastreoActivo, todasLasParadas, vuelveACargar } from './estado'
 import { HojaEntrega, HojaGastos, HojaNoPude } from './Formularios'
-import { useGps } from './gps'
+import { useGps, usePuntosSinMandar } from './gps'
 import { ChipEnvio, HojaMenu, HojaParadas, HojaPendientes } from './Listas'
 import { MapaRuta } from './MapaRuta'
 import { esNativo, Rastreo } from './nativo'
@@ -70,6 +70,11 @@ export function Chofer() {
   })
   const [aviso, setAviso] = useState<string | null>(null)
 
+  // Lo que quedó de antes (otra sesión, la app cerrada sin señal) se sigue mandando, aun desde la pantalla del código.
+  useEffect(() => {
+    void cola.iniciar().then(() => cola.ahora())
+  }, [])
+
   const entrar = (s: Sesion) => {
     guardarSesion(s)
     setSesion(s)
@@ -77,25 +82,29 @@ export function Chofer() {
     if (codigoUrl) window.history.replaceState(null, '', window.location.pathname)
   }
 
-  if (!sesion) return <PantallaCodigo inicial={codigoUrl} aviso={aviso} alEntrar={entrar} />
-  return (
-    <PantallaJornada
-      key={`${sesion.jornadaId}:${sesion.token}`}
-      sesion={sesion}
-      oscuro={oscuro}
-      alternarTema={alternarTema}
-      alVencer={() => {
-        setAviso('Tu código venció o cambió. Volvé a ingresarlo: lo que hiciste quedó guardado en el teléfono.')
-        setSesion(null)
-      }}
-      alSalir={async () => {
-        guardarSesion(null)
-        await colaVaciar()
-        if (esNativo()) await Rastreo.detener().catch(() => {})
-        setSesion(null)
-      }}
-    />
-  )
+  const alVencer = useCallback(() => {
+    setAviso('Tu código venció o cambió. Volvé a ingresarlo: lo que hiciste quedó guardado en el teléfono.')
+    setSesion(null)
+    // Sin sesión no se sigue al chofer: el GPS deja de medir (lo guardado sale al volver a entrar).
+    if (esNativo()) void Rastreo.detener().catch(() => {})
+  }, [])
+
+  const alSalir = useCallback(async () => {
+    guardarSesion(null)
+    // Lo que falta mandar NO se borra: sale solo con el token de cada cosa en cuanto haya señal.
+    cola.configurar(null, null)
+    if (esNativo()) await Rastreo.detener().catch(() => {})
+    setSesion(null)
+  }, [])
+
+  if (!sesion) return <CodigoConCola inicial={codigoUrl} aviso={aviso} alEntrar={entrar} />
+  return <PantallaJornada key={`${sesion.jornadaId}:${sesion.token}`} sesion={sesion} oscuro={oscuro} alternarTema={alternarTema} alVencer={alVencer} alSalir={alSalir} />
+}
+
+/** La pantalla del código, con lo que quedó de antes y se sigue mandando solo. */
+function CodigoConCola(props: Omit<React.ComponentProps<typeof PantallaCodigo>, 'sinEnviar'>) {
+  const c = useCola()
+  return <PantallaCodigo {...props} sinEnviar={c.items.length} />
 }
 
 // ───────────────────────────── La jornada ─────────────────────────────
@@ -150,16 +159,21 @@ function PantallaJornada({ sesion, oscuro, alternarTema, alVencer, alSalir }: { 
       }
     })
     void recargar()
-    const t = setInterval(() => document.visibilityState === 'visible' && void recargar(), 60_000)
-    const reloj = setInterval(() => setAhora(Date.now()), 30_000)
     const online = () => void recargar()
     window.addEventListener('online', online)
+    return () => window.removeEventListener('online', online)
+  }, [clave, recargar])
+
+  // La ruta del servidor cada minuto; si logística la está cambiando, más seguido (para seguir apenas la confirme).
+  const esperando = base ? enEspera(base) : false
+  useEffect(() => {
+    const t = setInterval(() => document.visibilityState === 'visible' && void recargar(), esperando ? 15_000 : 60_000)
+    const reloj = setInterval(() => setAhora(Date.now()), 30_000)
     return () => {
       clearInterval(t)
       clearInterval(reloj)
-      window.removeEventListener('online', online)
     }
-  }, [clave, recargar])
+  }, [recargar, esperando])
 
   // Cuando la cola se vacía, traer la versión del servidor (con lo que haya cambiado logística).
   const n = c.items.length
@@ -168,13 +182,16 @@ function PantallaJornada({ sesion, oscuro, alternarTema, alVencer, alSalir }: { 
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [n === 0])
 
+  // Sólo si el servidor venció ESTE token (no uno viejo que la cola todavía tenía anotado).
+  const vencida = c.tokenVencido === sesion.token
   useEffect(() => {
-    if (c.sinSesion) alVencer()
-  }, [c.sinSesion, alVencer])
+    if (vencida) alVencer()
+  }, [vencida, alVencer])
 
   const pendientes = useMemo(() => c.items.filter((i) => i.jornadaId === sesion.jornadaId).map((i) => i.op), [c.items, sesion.jornadaId])
   const j = useMemo(() => (base ? fusionar(base, pendientes) : null), [base, pendientes])
-  const gps = useGps(j?.estado === 'en_curso', sesion)
+  const gps = useGps(rastreoActivo(j, pendientes, fechaBA(new Date(ahora))), sesion)
+  const noGuardadas = rechazadasDeVerdad(c).length
 
   // Confirmación corta sobre el mapa (no tapa ningún botón ni se puede tocar sin querer).
   const [aviso, setAviso] = useState<{ texto: string; detalle?: string; n: number } | null>(null)
@@ -229,8 +246,9 @@ function PantallaJornada({ sesion, oscuro, alternarTema, alVencer, alSalir }: { 
     )
   }
 
-  if (j.estado === 'terminada') return <PantallaFin j={j} c={c} alSalir={alSalir} />
+  if (j.estado === 'terminada') return <PantallaFin j={j} c={c} alSalir={alSalir} alVerPendientes={() => setHoja('pendientes')} hoja={<HojaPendientes c={c} j={j} abierta={hoja === 'pendientes'} alCerrar={() => setHoja(null)} />} />
 
+  const espera = enEspera(j)
   const pr = progreso(j)
   const actual = paradaActual(j)
   const elegidaP = elegida != null ? todasLasParadas(j).find((p) => p.id === elegida) ?? null : null
@@ -262,7 +280,7 @@ function PantallaJornada({ sesion, oscuro, alternarTema, alVencer, alSalir }: { 
               {j.transportista ?? ''}
             </div>
           </div>
-          <ChipEnvio c={c} alTocar={() => setHoja('pendientes')} />
+          <ChipEnvio c={c} token={sesion.token} alTocar={() => setHoja('pendientes')} />
           <button onClick={() => setHoja('menu')} className="flex size-11 items-center justify-center rounded-full bg-superficie-2 active:scale-95" aria-label="Menú">
             <Menu className="size-6" />
           </button>
@@ -278,6 +296,12 @@ function PantallaJornada({ sesion, oscuro, alternarTema, alVencer, alSalir }: { 
             {pr.cerradas}/{pr.total}
           </div>
         </div>
+        {noGuardadas > 0 && (
+          <button onClick={() => setHoja('pendientes')} className="mt-2 flex w-full items-center gap-2 rounded-lg bg-rojo/15 px-3 py-1.5 text-left text-sm font-semibold text-rojo active:scale-[0.99]">
+            <TriangleAlert className="size-4 shrink-0" />
+            Logística no recibió {noGuardadas === 1 ? '1 cosa que marcaste' : `${noGuardadas} cosas que marcaste`}. Tocá para ver qué pasó.
+          </button>
+        )}
         {gps.error && j.estado === 'en_curso' && <div className="mt-2 rounded-lg bg-naranja/15 px-3 py-1.5 text-sm font-semibold text-naranja">{gps.error}</div>}
       </header>
 
@@ -306,7 +330,9 @@ function PantallaJornada({ sesion, oscuro, alternarTema, alVencer, alSalir }: { 
 
       {/* La tarjeta de lo que toca */}
       <section className="relative z-10 -mt-5 max-h-[66dvh] overflow-y-auto overscroll-contain rounded-t-[1.75rem] border-t border-borde bg-fondo px-5 pt-5 pb-[max(1.1rem,env(safe-area-inset-bottom))] shadow-[0_-18px_40px_-20px_rgb(0_0_0/0.35)]">
-        {j.estado === 'confirmada' && !pendientes.some((o) => o.tipo === 'iniciar') ? (
+        {espera ? (
+          <TarjetaEspera j={j} alVerRuta={() => setHoja('paradas')} />
+        ) : j.estado === 'confirmada' && !pendientes.some((o) => o.tipo === 'iniciar') ? (
           <TarjetaInicio j={j} alIniciar={() => void hacer({ tipo: 'iniciar', id: nuevoId(), ts: Date.now(), lat: gps.posicion?.lat, lng: gps.posicion?.lng })} alVerRuta={() => setHoja('paradas')} />
         ) : todoCerrado ? (
           <TarjetaFinal j={j} alTerminar={() => setHoja('terminar')} />
@@ -335,7 +361,8 @@ function PantallaJornada({ sesion, oscuro, alternarTema, alVencer, alSalir }: { 
       <HojaEntrega p={objetivo} abierta={hoja === 'entrega'} alCerrar={cerrar} hacer={hacer} />
       <HojaNoPude p={objetivo} abierta={hoja === 'nopude'} alCerrar={cerrar} hacer={hacer} />
       <HojaGastos gastos={j.gastos} abierta={hoja === 'gastos'} alCerrar={cerrar} hacer={hacer} />
-      <HojaParadas j={j} abierta={hoja === 'paradas'} alCerrar={cerrar} alElegir={(p) => abrir('parada', p.id)} />
+      {/* Con la jornada en borrador se ve la ruta, pero no se marca nada hasta que logística la confirme. */}
+      <HojaParadas j={j} abierta={hoja === 'paradas'} alCerrar={cerrar} alElegir={(p) => !espera && abrir('parada', p.id)} />
       <HojaPendientes c={c} j={j} abierta={hoja === 'pendientes'} alCerrar={cerrar} />
       <HojaMenu
         abierta={hoja === 'menu'}
@@ -346,10 +373,10 @@ function PantallaJornada({ sesion, oscuro, alternarTema, alVencer, alSalir }: { 
         alGastos={() => setHoja('gastos')}
         alTerminar={() => setHoja('terminar')}
         alSalir={() => {
-          if (c.items.length && !window.confirm(`Hay ${c.items.length} cosas sin enviar. Si salís se pierden. ¿Salir igual?`)) return
+          if (c.items.length && !window.confirm(confirmarSalida(cosas(c.items.length)))) return
           alSalir()
         }}
-        puedeTerminar={j.estado === 'en_curso' && !todoCerrado}
+        puedeTerminar={j.estado === 'en_curso' && !todoCerrado && !espera}
       />
       <HojaDetalleParada j={j} p={elegidaP} abierta={hoja === 'parada'} alCerrar={cerrar} hacer={hacer} alEntregar={() => abrir('entrega', elegidaP?.id ?? null)} alNoPude={() => abrir('nopude', elegidaP?.id ?? null)} ahora={ahora} />
       <HojaTerminar j={j} abierta={hoja === 'terminar'} alCerrar={cerrar} alConfirmar={() => void hacer({ tipo: 'terminar', id: nuevoId(), ts: Date.now(), lat: gps.posicion?.lat, lng: gps.posicion?.lng }).then(cerrar)} />
@@ -358,6 +385,32 @@ function PantallaJornada({ sesion, oscuro, alternarTema, alVencer, alSalir }: { 
 }
 
 // ───────────────────────────── Tarjetas y hojas de la jornada ─────────────────────────────
+
+/** Al salir con cosas sin mandar: no se pierden (salen solas), pero que lo sepa. */
+const cosas = (n: number) => (n === 1 ? '1 cosa' : `${n} cosas`)
+const confirmarSalida = (falta: string) =>
+  `Falta enviar ${falta}. Queda guardado en el teléfono y se manda solo cuando haya señal (dejá la app abierta un rato). ¿Salir de la jornada?`
+
+/** Logística volvió la jornada a borrador (la está cambiando) o sacó el camión del plan: se espera, sin marcar nada. */
+function TarjetaEspera({ j, alVerRuta }: { j: MiJornada; alVerRuta: () => void }) {
+  const cancelada = j.estado === 'cancelada'
+  return (
+    <div className="space-y-4 text-center">
+      <div className="mx-auto flex size-16 items-center justify-center rounded-full bg-naranja/15">
+        {cancelada ? <TriangleAlert className="size-9 text-naranja" /> : <Loader2 className="size-9 animate-spin text-naranja" />}
+      </div>
+      <div>
+        <h2 className="font-display text-[1.6rem] leading-tight font-bold">{cancelada ? 'Logística sacó este camión del plan' : 'Logística está cambiando tu ruta'}</h2>
+        <p className="mt-1.5 text-lg text-suave">
+          {cancelada ? 'Hablá con logística antes de seguir.' : 'Esperá un momento: apenas la confirmen vas a ver los cambios acá.'} Lo que ya marcaste queda guardado en el teléfono y se manda solo.
+        </p>
+      </div>
+      <BotonGrande chico variante="secundario" icono={<Route className="size-5" />} onClick={alVerRuta}>
+        Ver las paradas
+      </BotonGrande>
+    </div>
+  )
+}
 
 function TarjetaInicio({ j, alIniciar, alVerRuta }: { j: MiJornada; alIniciar: () => void; alVerRuta: () => void }) {
   const pr = progreso(j)
@@ -515,10 +568,14 @@ function HojaDetalleParada({
 
 // ───────────────────────────── Fin ─────────────────────────────
 
-function PantallaFin({ j, c, alSalir }: { j: MiJornada; c: ReturnType<typeof useCola>; alSalir: () => void }) {
+function PantallaFin({ j, c, alSalir, alVerPendientes, hoja }: { j: MiJornada; c: EstadoCola; alSalir: () => void; alVerPendientes: () => void; hoja: React.ReactNode }) {
   const pr = progreso(j)
   const gastos = j.gastos.reduce((s, g) => s + g.importe, 0)
   const sinEnviar = c.items.length
+  // Los puntos del recorrido que el GPS de la app todavía tiene en el teléfono (sin señal en la última entrega).
+  const puntos = usePuntosSinMandar(true) ?? 0
+  const noGuardadas = rechazadasDeVerdad(c).length
+  const falta = [sinEnviar ? cosas(sinEnviar) : null, puntos ? `${entero(puntos)} ${puntos === 1 ? 'punto' : 'puntos'} del recorrido` : null].filter(Boolean).join(' y ')
   const ultimaEntrega = j.finModo === 'ultima_entrega'
   const pago = j.real?.pagoMin
   return (
@@ -542,14 +599,20 @@ function PantallaFin({ j, c, alSalir }: { j: MiJornada; c: ReturnType<typeof use
         {pr.noEntregadas > 0 && <p className="mt-4 text-base text-suave">{pr.noEntregadas === 1 ? '1 parada quedó' : `${pr.noEntregadas} paradas quedaron`} sin entregar: logística las vuelve a programar.</p>}
       </div>
 
-      {sinEnviar > 0 ? (
-        <div className={cn('mb-3 rounded-2xl border-2 p-4', c.sinConexion ? 'border-naranja/50 bg-naranja/10' : 'border-celeste/40 bg-celeste/10')}>
+      {noGuardadas > 0 && (
+        <button onClick={alVerPendientes} className="mb-3 flex w-full items-center gap-2 rounded-2xl border-2 border-rojo/40 bg-rojo/10 p-4 text-left font-semibold text-rojo">
+          <TriangleAlert className="size-6 shrink-0" />
+          Logística no recibió {noGuardadas === 1 ? '1 cosa que marcaste' : `${noGuardadas} cosas que marcaste`}. Tocá para ver qué pasó y avisale a logística.
+        </button>
+      )}
+      {falta ? (
+        <button onClick={alVerPendientes} className={cn('mb-3 w-full rounded-2xl border-2 p-4 text-left', c.sinConexion ? 'border-naranja/50 bg-naranja/10' : 'border-celeste/40 bg-celeste/10')}>
           <div className="flex items-center gap-2 font-display text-lg font-bold">
             {c.sinConexion ? <CloudOff className="size-6 text-naranja" /> : <Loader2 className="size-6 animate-spin text-celeste" />}
-            {c.sinConexion ? `Faltan enviar ${sinEnviar} cosas` : `Enviando ${sinEnviar}…`}
+            {c.sinConexion ? `Faltan enviar ${falta}` : `Enviando ${falta}…`}
           </div>
-          <p className="mt-1 text-base text-suave">Dejá la app abierta hasta que haya señal: se manda sola.</p>
-        </div>
+          <p className="mt-1 text-base text-suave">Queda guardado en el teléfono y se manda solo cuando haya señal, aunque salgas.</p>
+        </button>
       ) : (
         <div className="mb-3 flex items-center justify-center gap-2 text-base font-semibold text-verde">
           <CheckCircle2 className="size-5" /> Todo enviado a logística
@@ -559,12 +622,13 @@ function PantallaFin({ j, c, alSalir }: { j: MiJornada; c: ReturnType<typeof use
         chico
         variante="secundario"
         onClick={() => {
-          if (sinEnviar && !window.confirm(`Todavía hay ${sinEnviar} cosas sin enviar. Si salís se pierden. ¿Salir igual?`)) return
+          if (falta && !window.confirm(confirmarSalida(falta))) return
           alSalir()
         }}
       >
         Salir
       </BotonGrande>
+      {hoja}
     </div>
   )
 }

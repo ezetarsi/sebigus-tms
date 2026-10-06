@@ -12,9 +12,40 @@ import type { PosicionChofer } from '@shared/chofer'
 import { metrosEntre } from '@shared/chofer'
 import { cola } from './cola'
 import { baseApi, pedir } from './conexion'
-import { esNativo, Rastreo } from './nativo'
+import { esNativo, Rastreo, type RastreoPlugin } from './nativo'
 
 export type EstadoGps = { posicion: PosicionChofer | null; error: string | null; nativo: boolean }
+
+export const TEXTO_SIN_PERMISO = 'Activá la ubicación de la app (permitir "siempre" o "mientras se usa").'
+
+/** Cada cuánto se vuelve a probar prender el GPS de la app si no se pudo (además de al volver a la app). */
+export const REINTENTO_GPS_MS = 10_000
+
+export type PasoRastreo = { ok: true; ultimaPosicion: PosicionChofer | null } | { ok: false; error: string }
+
+/**
+ * Un intento de dejar el servicio nativo como tiene que estar.
+ *  - Sin jornada en curso: deja de medir (lo guardado lo termina de mandar el servicio).
+ *  - En curso: el cartel del permiso del sistema se muestra una vez por sesión (`pedirPermiso`); en
+ *    los reintentos sólo se mira si el chofer lo dio después (desde Ajustes) y ahí se prende.
+ */
+export async function pasoRastreo(
+  r: Pick<RastreoPlugin, 'pedirPermisos' | 'estado' | 'iniciar' | 'detener'>,
+  q: { activo: boolean; api: string; token: string | null; jornadaId: number | null; pedirPermiso: boolean },
+): Promise<PasoRastreo> {
+  try {
+    if (!q.activo || !q.token || q.jornadaId == null) {
+      await r.detener()
+      return { ok: true, ultimaPosicion: null }
+    }
+    const permiso = q.pedirPermiso ? (await r.pedirPermisos()).ubicacion : (await r.estado()).permiso
+    if (permiso !== 'concedido') return { ok: false, error: TEXTO_SIN_PERMISO }
+    const est = await r.iniciar({ api: q.api, token: q.token, jornadaId: q.jornadaId, intervaloSeg: 4 })
+    return { ok: true, ultimaPosicion: est.ultimaPosicion }
+  } catch (err) {
+    return { ok: false, error: `No se pudo prender el GPS (${(err as Error).message}). Se vuelve a probar solo.` }
+  }
+}
 
 /** En movimiento: un punto cada 4 s o cada 25 m. Quieto: cada 30 s. */
 const MOVIMIENTO_MS = 4_000
@@ -27,7 +58,28 @@ const LATIDO_MS = 60_000
 
 type Bateria = { level: number; charging: boolean }
 
-export function useGps(activo: boolean, sesion: { token: string; jornadaId: number } | null): EstadoGps {
+/** Los puntos del recorrido que el GPS de la app todavía tiene en el teléfono (null en el navegador). */
+export function usePuntosSinMandar(mirar: boolean): number | null {
+  const [n, setN] = useState<number | null>(null)
+  useEffect(() => {
+    if (!esNativo() || !mirar) return
+    let vivo = true
+    const leer = () => void Rastreo.estado().then((e) => vivo && setN(e.pendientes), () => {})
+    leer()
+    const t = setInterval(leer, 5_000)
+    return () => {
+      vivo = false
+      clearInterval(t)
+    }
+  }, [mirar])
+  return n
+}
+
+/**
+ * `activo`: si la jornada tiene que estar midiendo (`estado.ts → rastreoActivo`). `null` = todavía no
+ * se sabe (la jornada no cargó): no se prende ni se apaga nada.
+ */
+export function useGps(activo: boolean | null, sesion: { token: string; jornadaId: number } | null): EstadoGps {
   const [estado, setEstado] = useState<EstadoGps>({ posicion: null, error: null, nativo: esNativo() })
   const buffer = useRef<PosicionChofer[]>([])
   const ultimo = useRef<PosicionChofer | null>(null)
@@ -39,33 +91,47 @@ export function useGps(activo: boolean, sesion: { token: string; jornadaId: numb
   /** Si el permiso estaba denegado, se vuelve a intentar cada tanto (el chofer puede prenderlo después). */
   const [intento, setIntento] = useState(0)
   const jornadaId = sesion?.jornadaId ?? null
+  /** La app: el cartel del permiso del sistema se pide una vez por sesión; después sólo se mira si ya está. */
+  const [intentoNativo, setIntentoNativo] = useState(0)
+  const permisoPedido = useRef<string | null>(null)
 
   // ── App Android: el servicio nativo
   useEffect(() => {
-    if (!esNativo() || !token || jornadaId == null) return
+    if (!esNativo() || activo == null) return
     let quitar: (() => void) | null = null
+    let reintento: ReturnType<typeof setTimeout> | null = null
     let vivo = true
+    const otraVez = () => {
+      if (vivo && document.visibilityState !== 'hidden') setIntentoNativo((n) => n + 1)
+    }
     void (async () => {
-      try {
-        if (activo) {
-          const permiso = await Rastreo.pedirPermisos()
-          if (permiso.ubicacion !== 'concedido') setEstado((e) => ({ ...e, error: 'Activá la ubicación de la app (permitir "siempre" o "mientras se usa").' }))
-          const est = await Rastreo.iniciar({ api: baseApi(), token, jornadaId, intervaloSeg: 4 })
-          if (est.ultimaPosicion && vivo) setEstado((e) => ({ ...e, posicion: est.ultimaPosicion }))
-          const h = await Rastreo.addListener('posicion', (p) => vivo && setEstado((e) => ({ ...e, posicion: p, error: null })))
-          quitar = () => void h.remove()
-        } else {
-          await Rastreo.detener()
-        }
-      } catch (err) {
-        if (vivo) setEstado((e) => ({ ...e, error: `GPS: ${(err as Error).message}` }))
+      const clave = `${token}:${jornadaId}`
+      const pedirPermiso = !!activo && permisoPedido.current !== clave
+      if (pedirPermiso) permisoPedido.current = clave
+      const r = await pasoRastreo(Rastreo, { activo, api: baseApi(), token, jornadaId, pedirPermiso })
+      if (!vivo) return
+      if (!r.ok) {
+        setEstado((e) => ({ ...e, error: r.error }))
+        // Se vuelve a probar solo, y enseguida al volver a la app (por ejemplo, de Ajustes con el permiso dado).
+        reintento = setTimeout(otraVez, REINTENTO_GPS_MS)
+        document.addEventListener('visibilitychange', otraVez)
+        document.addEventListener('resume', otraVez)
+        return
       }
+      setEstado((e) => ({ ...e, error: null, posicion: r.ultimaPosicion ?? e.posicion }))
+      if (!activo) return
+      const h = await Rastreo.addListener('posicion', (p) => vivo && setEstado((e) => ({ ...e, posicion: p, error: null })))
+      if (vivo) quitar = () => void h.remove()
+      else void h.remove()
     })()
     return () => {
       vivo = false
       quitar?.()
+      if (reintento) clearTimeout(reintento)
+      document.removeEventListener('visibilitychange', otraVez)
+      document.removeEventListener('resume', otraVez)
     }
-  }, [activo, token, jornadaId])
+  }, [activo, token, jornadaId, intentoNativo])
 
   // ── Navegador: watchPosition + envío directo
   useEffect(() => {

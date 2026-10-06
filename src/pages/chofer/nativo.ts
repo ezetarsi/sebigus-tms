@@ -5,7 +5,8 @@
  * Rastreo: plugin propio (android/app/src/main/java/ar/com/sebigus/tms/RastreoPlugin.kt). Un
  * servicio en primer plano con el GPS del sistema (FusedLocationProvider) que guarda las posiciones
  * en el teléfono y las manda en lotes a /api/chofer/posiciones con el token del dispositivo, aunque
- * la pantalla esté apagada o la app en segundo plano. Arranca con "Iniciar" y para con "Terminé".
+ * la pantalla esté apagada o la app en segundo plano. Arranca con "Iniciar" y deja de medir con
+ * "Terminé", al salir de la jornada, cuando vence el código o cuando pasó el día del plan.
  */
 import { Capacitor, registerPlugin, type PluginListenerHandle } from '@capacitor/core'
 import type { PosicionChofer } from '@shared/chofer'
@@ -31,6 +32,10 @@ export interface RastreoPlugin {
   /** Pide permiso de ubicación (y de notificaciones, para el aviso fijo del servicio). */
   pedirPermisos(): Promise<{ ubicacion: 'concedido' | 'denegado' | 'preguntar' }>
   iniciar(opciones: { api: string; token: string; jornadaId: number; intervaloSeg?: number }): Promise<EstadoRastreo>
+  /**
+   * Deja de medir. Lo que quedó guardado en el teléfono (sin señal) lo tiene que terminar de mandar el
+   * servicio por su cuenta: la web lo llama apenas el chofer toca Terminé o sale, sin esperar señal.
+   */
   detener(): Promise<EstadoRastreo>
   estado(): Promise<EstadoRastreo>
   /** Manda ya lo pendiente (al recuperar señal). */

@@ -8,12 +8,24 @@ import type { OpChofer } from '@shared/chofer'
 export type ItemCola = {
   seq?: number
   jornadaId: number
+  /**
+   * El token de la sesión en la que se hizo: si el chofer sale de la jornada (o entra con otro
+   * código) lo que quedó se sigue mandando con el suyo.
+   */
+  token?: string | null
   op: OpChofer
   foto: Blob | null
   creado: number
   intentos: number
   /** Último error al intentar mandarlo (para mostrar). */
   error?: string | null
+  /** La foto no pasó (no parecía una foto, muy grande): se manda sin ella y se avisa. */
+  sinFoto?: string | null
+  /**
+   * El servidor no lo aceptó (o se guardó sin la foto). Queda en el teléfono, a la vista, hasta que
+   * el chofer lo vea: nunca se borra en silencio.
+   */
+  rechazo?: { tipo: 'rechazada' | 'sin_foto'; error: string; ts: number } | null
 }
 
 const NOMBRE = 'tms-chofer'

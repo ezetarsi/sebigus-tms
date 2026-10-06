@@ -134,6 +134,25 @@ export function vuelveACargar(j: MiJornada, p: ParadaChofer | null): boolean {
   return !!primeraDeSuVuelta && anterior.paradas.every((x) => estaCerrada(x.estado))
 }
 
+/**
+ * ¿El GPS tiene que estar midiendo? `null` = todavía no se sabe (la jornada no cargó, por ejemplo al
+ * abrir la app sin señal): no se toca el servicio.
+ *  - Mide con la jornada en curso (también si el "Iniciar" todavía no salió del teléfono).
+ *  - Con la jornada vuelta a borrador sigue midiendo si el chofer ya había arrancado: sigue en la calle.
+ *  - Deja de medir al terminar o al salir (lo que quedó guardado lo termina de mandar el servicio) y
+ *    cuando pasó el día del plan: sin "Terminé" no se sigue al chofer fuera de su jornada.
+ */
+export function rastreoActivo(j: MiJornada | null, pendientes: OpChofer[], hoy: string): boolean | null {
+  if (!j) return null
+  if (j.fecha < hoy) return false
+  if (j.estado === 'en_curso') return true
+  if (j.estado === 'borrador') return j.inicioReal != null || pendientes.some((o) => o.tipo !== 'posiciones' && o.tipo !== 'gasto' && o.tipo !== 'terminar')
+  return false
+}
+
+/** Logística está cambiando la jornada (o la sacó del plan): no se puede marcar nada hasta que la confirme. */
+export const enEspera = (j: MiJornada) => j.estado === 'borrador' || j.estado === 'cancelada'
+
 /** Número de la parada en toda la jornada (1..n). */
 export function numeroDe(j: MiJornada, paradaId: number): number {
   return todasLasParadas(j).findIndex((p) => p.id === paradaId) + 1
