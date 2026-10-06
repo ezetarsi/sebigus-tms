@@ -254,6 +254,8 @@ export async function importarHistoriaOdoo(db: Db, l: LecturaOdoo, p: Parametros
       // (confirmada, en curso o terminada) o, si no hay, de una jornada 'odoo'. Una del TMS en borrador
       // o cancelada no sale a la calle: la citación pagada se ve igual, como jornada de Odoo.
       const planId = planDe.get(fecha)!
+      const finOdoo = extraDeCitacion(datos, p.pagasMin).finMin
+      const llegada = finOdoo != null ? instanteBA(fecha, finOdoo) : null
       const propia = existentes.find((j) => j.origen === 'tms' && j.odooCitacionId === c.id && ESTADOS_TMS_QUE_CUENTAN.includes(j.estado))
       const libre = propia ? undefined : libres.get(`${planId}|${v.id}`)
       if (libre) libres.delete(`${planId}|${v.id}`)
@@ -272,6 +274,8 @@ export async function importarHistoriaOdoo(db: Db, l: LecturaOdoo, p: Parametros
             costoRealExtra: segunOdoo(jornadas.costoRealExtra, 'costoRealExtra', sql`${c.amount_extra_hours}::float8`),
             // Los peajes que cargó el chofer quedan si Odoo no tiene los suyos.
             peajes: segunOdoo(jornadas.peajes, 'peajes', sql`coalesce(${c.tolls_amount}::float8, ${jornadas.peajes})`),
+            // Sin el fin real (del chofer o cargado a mano), el de la citación: la hora en que se liberó.
+            finReal: sql`coalesce(${jornadas.finReal}, ${llegada?.toISOString() ?? null}::timestamptz)`,
             odoo: datos,
           })
           .where(eq(jornadas.id, delTms))

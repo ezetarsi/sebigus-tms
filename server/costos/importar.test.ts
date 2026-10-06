@@ -288,6 +288,14 @@ describe('lo que se pagó: Odoo manda, salvo lo que cargó el analista', () => {
     expect(j).toMatchObject({ costoRealServicio: 676_141, costoRealExtra: 135_228 })
   })
 
+  it('una jornada del TMS despachada en Odoo toma la hora de llegada y las horas pagas de la citación', async () => {
+    const [j] = await base.db.select().from(jornadas).where(eq(jornadas.odooCitacionId, 101))
+    await importarHistoriaOdoo(base.db, conCitacion101({ amount_service: 600_000, amount_extra_hours: 120_000 }), P)
+    const f = (await filasDeCostos(base.db, { desde: '2026-09-01', hasta: '2026-09-01', jornadaId: j.id }))[0]
+    // Llegó 16:30 (1,5 h de extra) y se pagaron $ 120.000 = 2 h × $ 60.000.
+    expect(f).toMatchObject({ origen: 'tms', finMin: 16 * 60 + 30, finFuente: 'real', extra: 120_000, extraFuente: 'real', extraPagaMin: 120 })
+  })
+
   it('lo que el analista cargó a mano no lo pisa la importación, aunque entre mientras corre', async () => {
     const [j] = await base.db.select().from(jornadas).where(eq(jornadas.odooCitacionId, 101))
     await base.db.update(jornadas).set({ costoRealServicio: null, manuales: [] }).where(eq(jornadas.id, j.id))

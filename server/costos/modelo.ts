@@ -163,6 +163,8 @@ export function filaCosto(e: EntradaFila): FilaCosto {
     if (e.costoRealExtra != null) {
       extra = e.costoRealExtra
       extraFuente = 'real'
+      // Las horas de extra pagadas son las que dice la plata (como en las citaciones de Odoo).
+      if (e.costoHoraExtra > 0 && extra > 0) extraPagaMin = Math.max(60, Math.round(extra / e.costoHoraExtra) * 60)
     } else if (finFuente === 'real') {
       extra = extraPesos(extraPagaMin)
       extraFuente = extraPagaMin > 0 ? 'estimado' : 'real'
