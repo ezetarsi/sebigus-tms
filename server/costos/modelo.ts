@@ -90,6 +90,7 @@ export type EntradaFila = {
 }
 
 const avisoEstimado = (codigo: string, texto: string): AvisoDato => ({ nivel: 'estimado', codigo, texto })
+const pesos = (n: number) => `$ ${Math.round(n).toLocaleString('es-AR')}`
 
 /** Minutos de regreso de la última vuelta de un plan que vuelve al depósito. */
 function regresoDelPlan(p: JornadaPlan): number | null {
@@ -174,7 +175,17 @@ export function filaCosto(e: EntradaFila): FilaCosto {
   }
 
   const otros = e.gastos.otros + e.gastos.combustible + kmPlan
-  const peajes = e.peajes + e.gastos.peaje
+  // Los peajes de la jornada (los de la citación de Odoo, o los que cargó el chofer) y los gastos de
+  // peaje suelen ser los mismos: al cerrar, el TMS escribe en la citación la suma de los gastos de peaje,
+  // y el chofer suma cada peaje a los dos. No se suman: se toma el mayor y, si no coinciden, se avisa.
+  const peajes = Math.max(e.peajes, e.gastos.peaje)
+  if (e.peajes > 0 && e.gastos.peaje > 0 && Math.abs(e.peajes - e.gastos.peaje) > 1) {
+    avisos.push({
+      nivel: 'info',
+      codigo: 'peajes_distintos',
+      texto: `Los peajes de la jornada (${pesos(e.peajes)}) y los gastos de peaje cargados (${pesos(e.gastos.peaje)}) no coinciden: se toma el mayor (no se suman, suelen ser los mismos).`,
+    })
+  }
   const total = servicio + extra + peajes + otros + regresoOperario
 
   // ── El regreso al depósito (lo que se pagó o lo que ya no se paga) y la plata en juego.
