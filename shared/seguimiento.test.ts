@@ -163,6 +163,68 @@ describe('depósito y paradas automáticas', () => {
   })
 })
 
+describe('visitas que no se dejan engañar', () => {
+  /** Un punto a `m` metros al norte de `p`. */
+  const alNorte = (p: LL, m: number): LL => ({ lat: p.lat + m / 110_540, lng: p.lng })
+
+  it('quedarse en el tránsito a una cuadra de un cliente que viene después no es visitarlo', () => {
+    // Plan: A (orden 1) y después B. Yendo a A pasa por la cuadra de B y queda 90 s parado a 70 m.
+    const v = new Viaje(T(600), DEP)
+    v.ir(alNorte(B, 70)).quieto(1.5).ir(A).quieto(15).ir(B).quieto(20).ir(C)
+    const r = analizarRecorrido(entrada(v.puntos))
+    const b = r.visitas.find((x) => x.paradaId === 2)!
+    const a = r.visitas.find((x) => x.paradaId === 1)!
+    expect(b.llegada).toBeGreaterThan(a.salida!)
+    expect(b.minutos).toBeGreaterThan(19)
+    expect(r.fueraDeSecuencia).toEqual([])
+    // Mientras atiende A, B todavía no figura visitada.
+    const enA = v.puntos.findIndex((p) => p.ts > a.llegada + 5 * 60_000)
+    const mitad = analizarRecorrido(entrada(v.puntos.slice(0, enA)))
+    expect(mitad.visitas.map((x) => x.paradaId)).toEqual([1])
+    expect(mitad.paradaActualId).toBe(1)
+  })
+
+  it('un embotellamiento largo cerca de B no le gana a la visita de verdad (ni la saca de secuencia)', () => {
+    const v = new Viaje(T(600), DEP)
+    v.ir(alNorte(B, 70)).quieto(4).ir(A).quieto(15).ir(B).quieto(20).ir(C)
+    const r = analizarRecorrido(entrada(v.puntos))
+    const b = r.visitas.find((x) => x.paradaId === 2)!
+    expect(b.minutos).toBeGreaterThan(19)
+    expect(r.fueraDeSecuencia).toEqual([])
+    // Y si el chofer marcó la llegada en el embotellamiento, manda lo que marcó.
+    const marco = analizarRecorrido(entrada(v.puntos, { paradas: [parada(1, A, 1, 1), parada(2, B, 1, 2, { llegadaBoton: v.puntos.find((p) => p.velocidad === 0)!.ts }), parada(3, C, 2, 1)] }))
+    expect(marco.visitas.find((x) => x.paradaId === 2)!.minutos).toBeLessThan(5)
+  })
+
+  it('un punto con ruido fuera de la geocerca no corta la visita', () => {
+    // Estaciona a 85 m de A 20 minutos; a los 3 minutos un punto con precisión 15 cae a 106 m.
+    const lugar = alNorte(A, 85)
+    const v = new Viaje(T(600), DEP).ir(lugar).quieto(3)
+    v.t += 4000
+    v.puntos.push({ ts: v.t, ...alNorte(A, 106), velocidad: 0, precision: 15 })
+    v.quieto(17).ir(B)
+    const r = analizarRecorrido(entrada(v.puntos))
+    const a = r.visitas.find((x) => x.paradaId === 1)!
+    expect(a.minutos).toBeGreaterThan(19.5)
+    // A los 10 minutos, todavía en A: la visita sigue abierta y está en el cliente.
+    const ahora = a.llegada + 10 * 60_000
+    const enCurso = analizarRecorrido(entrada(v.puntos.filter((p) => p.ts <= ahora), { ahora }))
+    expect(enCurso.visitas.find((x) => x.paradaId === 1)!.salida).toBeNull()
+    expect(enCurso.estado).toBe('en_cliente')
+    expect(enCurso.paradaActualId).toBe(1)
+    expect(enCurso.paradaActualDesde).toBe(a.llegada)
+  })
+
+  it('salir un momento de la geocerca y volver es la misma visita', () => {
+    // Da la vuelta a la manzana (≈ 250 m afuera, menos de 2 minutos) y vuelve a A.
+    const v = new Viaje(T(600), DEP).ir(A).quieto(5).ir(alNorte(A, 250), 20).ir(A, 20).quieto(10).ir(B)
+    const r = analizarRecorrido(entrada(v.puntos))
+    const a = r.visitas.find((x) => x.paradaId === 1)!
+    expect(a.minutos).toBeGreaterThan(15)
+    expect(r.hitos.filter((h) => h.clave === 'parada:1:salida')).toHaveLength(1)
+  })
+})
+
 describe('desvío de la ruta planificada', () => {
   const oeste = { lat: -34.6, lng: -58.5 }
   const este = { lat: -34.6, lng: -58.4 }

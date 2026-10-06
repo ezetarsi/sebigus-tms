@@ -43,6 +43,7 @@ export const esquemaAjustes = z
     radioDepositoM: z.number().min(30).max(3000),
     radioParadaM: z.number().min(20).max(1000),
     quietoLlegadaSeg: z.number().min(10).max(900),
+    visitaMinSeg: z.number().min(30).max(1800),
     velocidadQuietoMs: z.number().min(0.5).max(8),
     paradaNoPlanificadaMin: z.number().min(1).max(60),
     desvioM: z.number().min(100).max(5000),

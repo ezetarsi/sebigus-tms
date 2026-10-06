@@ -26,6 +26,11 @@ export type AjustesSeguimiento = {
   radioParadaM: number
   /** Tiempo mínimo casi quieto dentro de la geocerca para contar la llegada. */
   quietoLlegadaSeg: number
+  /**
+   * Una estadía que ya terminó y duró menos que esto no es una visita (un semáforo o un embotellamiento
+   * a una cuadra del cliente), salvo que coincida con lo que marcó el chofer.
+   */
+  visitaMinSeg: number
   /** Por debajo de esto (m/s) se considera casi quieto. */
   velocidadQuietoMs: number
   /** Quieto fuera de una parada y del depósito más de esto = parada no planificada. */
@@ -52,6 +57,7 @@ export const AJUSTES_SEGUIMIENTO: AjustesSeguimiento = {
   radioDepositoM: 250,
   radioParadaM: 100,
   quietoLlegadaSeg: 60,
+  visitaMinSeg: 180,
   velocidadQuietoMs: 2.5,
   paradaNoPlanificadaMin: 3,
   desvioM: 500,
@@ -198,8 +204,9 @@ export type ResultadoAnalisis = {
   tramos: TramoReal[]
   estado: EstadoSeguimiento
   estadoDesde: number | null
-  /** Parada donde está ahora según el GPS. */
+  /** Parada donde está ahora según el GPS, y desde cuándo está ahí (esta estadía). */
   paradaActualId: number | null
+  paradaActualDesde: number | null
   ultimaPosicion: PuntoGps | null
   metros: number
   velMaxKmh: number
@@ -335,6 +342,12 @@ type Zona = { tipo: 'deposito' } | { tipo: 'parada'; id: number } | { tipo: 'rut
 type Corrida = { zona: Zona; i0: number; i1: number }
 
 const clave = (z: Zona) => (z.tipo === 'parada' ? `p${z.id}` : z.tipo)
+/** Para salir de una geocerca hay que alejarse esto × su radio (histéresis contra el ruido del GPS). */
+const FACTOR_SALIDA = 1.5
+/** Salir y volver a la misma geocerca en menos de esto es la misma estadía. */
+const REINGRESO_MS = 2 * 60_000
+/** Margen para decir que un botón del chofer cae en una estadía del GPS. */
+const MARGEN_BOTON_MS = 5 * 60_000
 const minutos = (ms: number) => ms / 60_000
 const r1 = (x: number) => Math.round(x * 10) / 10
 
@@ -372,30 +385,68 @@ export function analizarRecorrido(e: EntradaAnalisis): ResultadoAnalisis {
   const paradasGeo = e.paradas.filter((p) => p.lat != null && p.lng != null) as (ParadaSeguimiento & { lat: number; lng: number })[]
   const latidos = [...e.latidos].sort((a, b) => a.ts - b.ts)
 
-  // ── Zona de cada punto (depósito primero; si no, la parada más cercana dentro de su radio).
-  const zonas: Zona[] = ps.map((p) => {
-    if (e.deposito && metrosEntre(p, e.deposito) <= aj.radioDepositoM) return { tipo: 'deposito' }
-    let mejor: { id: number; d: number } | null = null
-    for (const q of paradasGeo) {
-      const d = metrosEntre(p, q)
-      if (d <= aj.radioParadaM && (!mejor || d < mejor.d)) mejor = { id: q.id, d }
+  // ── Zona de cada punto (depósito primero; si no, la parada más cercana dentro de su radio), con
+  // histéresis: para salir de una zona hay que alejarse más de lo que hizo falta para entrar (un punto
+  // con ruido a 105 m no corta la visita) y una parada vecina sólo le gana a la actual si queda
+  // claramente más cerca.
+  const porId = new Map(paradasGeo.map((q) => [q.id, q]))
+  const zonas: Zona[] = []
+  for (const p of ps) {
+    const previa = zonas.at(-1)
+    const dDep = e.deposito ? metrosEntre(p, e.deposito) : Infinity
+    let z: Zona
+    if (dDep <= aj.radioDepositoM || (previa?.tipo === 'deposito' && dDep <= aj.radioDepositoM * FACTOR_SALIDA)) z = { tipo: 'deposito' }
+    else {
+      let mejor: { id: number; d: number } | null = null
+      for (const q of paradasGeo) {
+        const d = metrosEntre(p, q)
+        if (d <= aj.radioParadaM && (!mejor || d < mejor.d)) mejor = { id: q.id, d }
+      }
+      z = mejor ? { tipo: 'parada', id: mejor.id } : { tipo: 'ruta' }
+      const actual = previa?.tipo === 'parada' ? porId.get(previa.id) : undefined
+      if (previa?.tipo === 'parada' && actual) {
+        const dAct = metrosEntre(p, actual)
+        const margen = Math.max(25, (p.precision ?? 10) * 1.5)
+        const otraMasCerca = mejor != null && mejor.id !== previa.id && mejor.d + margen < dAct
+        if (dAct <= aj.radioParadaM * FACTOR_SALIDA && !otraMasCerca) z = previa
+      }
     }
-    return mejor ? { tipo: 'parada', id: mejor.id } : { tipo: 'ruta' }
-  })
+    zonas.push(z)
+  }
 
   // ── Corridas de puntos seguidos en la misma zona.
-  const corridas: Corrida[] = []
+  const crudas: Corrida[] = []
   for (let i = 0; i < ps.length; i++) {
-    const u = corridas.at(-1)
+    const u = crudas.at(-1)
     if (u && clave(u.zona) === clave(zonas[i])) u.i1 = i
-    else corridas.push({ zona: zonas[i], i0: i, i1: i })
+    else crudas.push({ zona: zonas[i], i0: i, i1: i })
+  }
+  // Salió un momento y volvió a la misma parada (o al depósito): es la misma estadía.
+  const corridas: Corrida[] = []
+  for (const c of crudas) {
+    const n = corridas.length
+    const medio = corridas[n - 1]
+    const antes = corridas[n - 2]
+    if (c.zona.tipo !== 'ruta' && medio?.zona.tipo === 'ruta' && antes && clave(antes.zona) === clave(c.zona) && ps[c.i0].ts - ps[antes.i1].ts <= REINGRESO_MS) {
+      for (let i = medio.i0; i <= medio.i1; i++) zonas[i] = c.zona
+      corridas.pop()
+      antes.i1 = c.i1
+    } else corridas.push({ ...c })
   }
   const dur = (c: Corrida) => ps[c.i1].ts - ps[c.i0].ts
   /** Salida de una corrida: el primer punto afuera (o null si sigue adentro). */
   const salidaDe = (c: Corrida) => (c.i1 + 1 < ps.length ? ps[c.i1 + 1].ts : null)
+  /** ¿Lo que marcó el chofer en esa parada cae en esta estadía (con unos minutos de margen)? */
+  const marcoAhi = (id: number, llegada: number, salida: number | null) => {
+    const p = e.paradas.find((x) => x.id === id)
+    const hasta = (salida ?? e.ahora) + MARGEN_BOTON_MS
+    return [p?.llegadaBoton, p?.salidaBoton].some((m) => m != null && m >= llegada - MARGEN_BOTON_MS && m <= hasta)
+  }
 
-  // ── Visitas a paradas: dentro de la geocerca y casi quieto más de ~1 minuto.
-  const visitas: VisitaAuto[] = []
+  // ── Visitas a paradas: dentro de la geocerca y casi quieto más de ~1 minuto (para saber que llegó);
+  // si ya se fue, tiene que haberse quedado unos minutos (o coincidir con los botones).
+  type Visita = VisitaAuto & { principal: boolean; coincide: boolean }
+  const visitas: Visita[] = []
   const enVisita = new Set<number>()
   for (const c of corridas) {
     if (c.zona.tipo !== 'parada') continue
@@ -403,7 +454,6 @@ export function analizarRecorrido(e: EntradaAnalisis): ResultadoAnalisis {
     const sigue = c.i1 === ps.length - 1 && !e.finReal
     const largo = dur(c) + (sigue ? Math.max(0, e.ahora - ps[c.i1].ts) : 0)
     if (largo < aj.quietoLlegadaSeg * 1000 || mediana(vs) > aj.velocidadQuietoMs) continue
-    for (let i = c.i0; i <= c.i1; i++) enVisita.add(i)
     // Todas las paradas cuya geocerca contiene el lugar donde se quedó (dos expresos pegados, por ejemplo).
     const centro = { lat: 0, lng: 0 }
     for (let i = c.i0; i <= c.i1; i++) {
@@ -411,15 +461,32 @@ export function analizarRecorrido(e: EntradaAnalisis): ResultadoAnalisis {
       centro.lng += ps[i].lng / (c.i1 - c.i0 + 1)
     }
     const ids = new Set([c.zona.id, ...paradasGeo.filter((q) => metrosEntre(centro, q) <= aj.radioParadaM).map((q) => q.id)])
+    const llegada = ps[c.i0].ts
     const salida = sigue ? null : salidaDe(c)
-    for (const id of ids) visitas.push({ paradaId: id, llegada: ps[c.i0].ts, salida, minutos: r1(minutos((salida ?? e.ahora) - ps[c.i0].ts)) })
+    const corta = !sigue && largo < aj.visitaMinSeg * 1000
+    let alguna = false
+    for (const id of ids) {
+      const coincide = marcoAhi(id, llegada, salida)
+      if (corta && !coincide) continue
+      alguna = true
+      visitas.push({ paradaId: id, llegada, salida, minutos: r1(minutos((salida ?? e.ahora) - llegada)), principal: id === c.zona.id, coincide })
+    }
+    if (alguna) for (let i = c.i0; i <= c.i1; i++) enVisita.add(i)
   }
-  // Una visita por parada: la primera que terminó (si no terminó ninguna, la que está en curso). Así una
-  // parada pegada a otra no cambia de horario cuando el camión se queda en la de al lado.
-  const visitaDe = new Map<number, VisitaAuto>()
+  // Una visita por parada: la que coincide con los botones; si no, una donde esa parada era la más
+  // cercana (así una parada pegada a otra no toma el horario de la de al lado) y, entre ésas, la más
+  // larga (quedarse un rato en el tránsito cerca de un cliente que viene después no le gana a la
+  // visita de verdad).
+  const puntaje = (v: Visita) => [v.coincide ? 1 : 0, v.principal ? 1 : 0, (v.salida ?? e.ahora) - v.llegada, -v.llegada]
+  const mejorQue = (a: Visita, b: Visita) => {
+    const [pa, pb] = [puntaje(a), puntaje(b)]
+    for (let k = 0; k < pa.length; k++) if (pa[k] !== pb[k]) return pa[k] > pb[k]
+    return false
+  }
+  const visitaDe = new Map<number, Visita>()
   for (const v of visitas) {
     const ya = visitaDe.get(v.paradaId)
-    if (!ya || (ya.salida == null && v.salida != null)) visitaDe.set(v.paradaId, v)
+    if (!ya || mejorQue(v, ya)) visitaDe.set(v.paradaId, v)
   }
 
   // ── Depósito: llegada a la citación, carga, salida de cada vuelta y regreso entre vueltas.
@@ -692,9 +759,11 @@ export function analizarRecorrido(e: EntradaAnalisis): ResultadoAnalisis {
     }
   }
   let paradaActualId: number | null = null
-  if (estado === 'en_cliente' && ultimo) {
-    const z = zonas[ps.length - 1]
-    paradaActualId = z.tipo === 'parada' ? z.id : null
+  let paradaActualDesde: number | null = null
+  const ultimaCorrida = corridas.at(-1)
+  if (estado === 'en_cliente' && ultimaCorrida?.zona.tipo === 'parada') {
+    paradaActualId = ultimaCorrida.zona.id
+    paradaActualDesde = ps[ultimaCorrida.i0].ts
   }
 
   // ── Entregas fuera de secuencia (en el orden en que llegó, contra el del plan; misma vuelta).
@@ -781,12 +850,13 @@ export function analizarRecorrido(e: EntradaAnalisis): ResultadoAnalisis {
   return {
     hitos,
     segmentos,
-    visitas: [...visitaDe.values()],
+    visitas: [...visitaDe.values()].map(({ paradaId, llegada, salida, minutos }) => ({ paradaId, llegada, salida, minutos })),
     vueltas,
     tramos,
     estado,
     estadoDesde,
     paradaActualId,
+    paradaActualDesde,
     ultimaPosicion: ultimo,
     metros: Math.round(metros),
     velMaxKmh: Math.round(velMax * 3.6),
