@@ -11,6 +11,16 @@ import { registerStatic } from './static'
 export function crearApp(ctx: Contexto): Hono<AppEnv> {
   const app = new Hono<AppEnv>()
 
+  app.use('*', async (c, next) => {
+    await next()
+    c.header('X-Content-Type-Options', 'nosniff')
+    c.header('Referrer-Policy', 'same-origin')
+    c.header('X-Frame-Options', 'SAMEORIGIN')
+    if (c.req.path.startsWith('/api/')) c.header('Cache-Control', 'no-store')
+  })
+
+  // La app Android (https://localhost) habla con la API: CORS sólo para /api/chofer/* y antes que todo.
+  app.use('/api/chofer/*', corsChofer())
   // Cada pedido queda anotado mientras corre: al apagarse, el servidor lo espera antes de cerrar la
   // base (confirmar un plan escribe en Odoo y después guarda los ids). Lo que llega cuando ya se está
   // apagando no empieza: 503, como el que da nginx mientras el TMS reinicia.
@@ -24,17 +34,6 @@ export function crearApp(ctx: Contexto): Hono<AppEnv> {
     }
     return trabajos.atender(next)
   })
-
-  app.use('*', async (c, next) => {
-    await next()
-    c.header('X-Content-Type-Options', 'nosniff')
-    c.header('Referrer-Policy', 'same-origin')
-    c.header('X-Frame-Options', 'SAMEORIGIN')
-    if (c.req.path.startsWith('/api/')) c.header('Cache-Control', 'no-store')
-  })
-
-  // La app Android (https://localhost) habla con la API: CORS sólo para /api/chofer/* y antes que todo.
-  app.use('/api/chofer/*', corsChofer())
   // CSRF: lo que escribe con la cookie de sesión tiene que salir de esta misma página.
   app.use('/api/*', soloDeEstaPagina(ctx))
   app.use('/api/*', cargarIdentidad(ctx))
