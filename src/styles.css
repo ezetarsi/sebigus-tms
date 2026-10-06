@@ -1,5 +1,7 @@
 @import 'tailwindcss';
-@import 'maplibre-gl/dist/maplibre-gl.css';
+/* MapLibre va en una capa, debajo de las utilidades: suelto les ganaba siempre a las clases de Tailwind, y los
+   controles del mapa de Planificar no subían por encima de la línea de tiempo (tapaba Alejar y los créditos). */
+@import 'maplibre-gl/dist/maplibre-gl.css' layer(components);
 
 /*
  * Marca Sebigus (web_brand_color de Odoo): magenta #df1484 es el color de marca (el único que aguanta
