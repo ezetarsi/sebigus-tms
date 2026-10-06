@@ -376,6 +376,16 @@ describe('cola del chofer: los últimos puntos del GPS de la web', () => {
     expect(s.llamadas.at(-1)?.token).toBe('tok-a')
   })
 
+  it('con la jornada ya terminada (410) el lote no queda como "no recibido": lo de antes del fin se guardó', async () => {
+    const s = servidorFalso()
+    s.automatico((l) => (l.url.endsWith('/posiciones') ? [410, { error: 'Tu jornada terminó: el GPS ya no se manda.', guardadas: 2, despues: 1 }] : ok))
+    cola.configurar('tok', 5)
+    await cola.agregarPosiciones([pos(1), pos(2), pos(3)], de5)
+    await hasta(() => !cola.actual.enviando && !cola.actual.items.length)
+    expect(cola.actual.rechazadas).toEqual([])
+    expect(await almacen.colaListar()).toEqual([])
+  })
+
   it('no se juntan en un lote puntos de otro token (cada lote sale con el suyo)', async () => {
     const s = servidorFalso()
     s.automatico(() => 'red')

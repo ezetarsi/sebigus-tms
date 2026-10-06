@@ -311,6 +311,16 @@ export class Cola {
       }
       // La jornada está activa (o ya terminó): es un rechazo de verdad (abajo), y la espera ya no corre.
     }
+    if (status === 410 && it.op.tipo === 'posiciones') {
+      // La jornada ya terminó: el servidor guardó los puntos de antes del fin y no quiere los de después (el
+      // chofer ya no está trabajando). No es algo que logística no recibió: el lote está listo.
+      await this.enSerie(async () => {
+        await colaQuitar(it.seq!)
+        this.enVuelo = null
+        this.cambiar({ items: this.estado.items.filter((x) => x.seq !== it.seq), pausas: this.sinPausa(it.jornadaId) })
+      })
+      return true
+    }
     if (it.foto && (status === 400 || status === 413)) {
       // La foto no pasó: la entrega (o el gasto) se manda igual, sin la foto, y se avisa.
       await this.enSerie(async () => {
