@@ -39,22 +39,33 @@ export type CandidatoGeo = LatLng & {
 }
 
 export interface Geocodificador {
-  /** sinCache: vuelve a preguntar aunque esté en el caché ("volver a geocodificar"). */
-  geocodificar(d: DireccionGeo, opciones?: { sinCache?: boolean }): Promise<ResultadoGeo | null>
+  /**
+   * sinCache: vuelve a preguntar aunque esté en el caché ("volver a geocodificar").
+   * estricto: si algún proveedor no respondió, lanza en vez de devolver lo que haya (para no
+   * corregir un punto guardado con un resultado a medias).
+   */
+  geocodificar(d: DireccionGeo, opciones?: { sinCache?: boolean; estricto?: boolean }): Promise<ResultadoGeo | null>
   /** Varios candidatos para un texto libre (opcional: los dobles de prueba no lo necesitan). */
   buscar?(q: string, max?: number): Promise<CandidatoGeo[]>
 }
+
+/**
+ * Lo que devuelve un motor. `estimada`: OSRM no respondió y es la estimación por distancia (o la
+ * línea recta): sirve para seguir trabajando, pero no se guarda como si fuera de OSRM.
+ */
+export type MatrizMotor = Matriz & { estimada?: boolean }
+export type GeometriaMotor = [number, number][] & { estimada?: boolean }
 
 export interface MotorRuteo {
   /** 'osrm', 'osrm-demo' o 'distancia'. */
   readonly nombre: string
   /** Matriz completa entre los puntos (en el orden dado). Segundos y metros en calle libre. */
-  matriz(puntos: LatLng[]): Promise<Matriz>
+  matriz(puntos: LatLng[]): Promise<MatrizMotor>
   /**
    * Tabla rectangular origenes × destinos (duracion[i][j] de origenes[i] a destinos[j]). Opcional:
    * permite agrandar una matriz ya calculada pidiendo sólo las filas y columnas nuevas.
    */
-  tabla?(origenes: LatLng[], destinos: LatLng[]): Promise<Matriz>
+  tabla?(origenes: LatLng[], destinos: LatLng[]): Promise<MatrizMotor>
   /** Recorrido por calle que pasa por los puntos en orden: [[lng, lat], …]. */
-  geometria(puntos: LatLng[]): Promise<[number, number][]>
+  geometria(puntos: LatLng[]): Promise<GeometriaMotor>
 }

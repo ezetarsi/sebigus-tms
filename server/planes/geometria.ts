@@ -8,11 +8,15 @@ import { claveVuelta, vuelveAlDeposito } from '../../shared/planes/armar'
 import type { GeometriaVuelta, PedidoGeometria } from '../../shared/planes/tipos'
 import type { Contexto } from '../contexto'
 import { depositos, destinos, jornadas, paradas, planes } from '../db/schema'
+import { esEstimada } from '../geo/motores'
 import type { LatLng } from '../geo/tipos'
 
 type Coords = [number, number][]
 
 const clavePuntos = (ps: LatLng[]) => ps.map((p) => `${p.lat.toFixed(6)},${p.lng.toFixed(6)}`).join(';')
+
+/** La línea recta que pasa justo por los puntos (lo que da el respaldo sin OSRM), no un recorrido por calle. */
+const esRecta = (coords: Coords, ps: LatLng[]) => coords.length === ps.length && coords.every((c, i) => c[0] === ps[i].lng && c[1] === ps[i].lat)
 
 /** Una vuelta para dibujar: su clave para la web y los puntos por los que pasa. */
 export type VueltaADibujar = { clave: string; puntos: LatLng[] }
@@ -40,7 +44,9 @@ class Dibujante {
       for (const ps of faltan) {
         const k = clavePuntos(ps)
         try {
-          this.cache.set(k, await this.ctx.motor.geometria(ps))
+          const g = await this.ctx.motor.geometria(ps)
+          // La recta de cuando OSRM no responde no es el dibujo por calle: no se guarda (se vuelve a pedir).
+          if (!esEstimada(g)) this.cache.set(k, g)
         } catch (err) {
           this.ctx.log.warn('No pude dibujar una vuelta por calle', (err as Error)?.message ?? err)
         } finally {
@@ -145,7 +151,8 @@ export async function geometriaDelPlan(ctx: Contexto, planId: number): Promise<G
   for (const j of js) {
     const g = guardadas.find((x) => x.id === j.jornadaId)?.geometria
     j.vueltas.forEach((v, i) => {
-      const coords = d.tiene(v.puntos) ?? (g && g.length === j.vueltas.length ? g[i] : undefined)
+      // Una recta guardada de cuando OSRM no respondía no es el dibujo por calle: se vuelve a pedir.
+      const coords = d.tiene(v.puntos) ?? (g && g.length === j.vueltas.length && !esRecta(g[i], v.puntos) ? g[i] : undefined)
       if (coords?.length) salida.push({ clave: v.clave, coords })
       else faltan.push(v.puntos)
     })
@@ -164,6 +171,8 @@ export async function dibujarPlan(ctx: Contexto, planId: number): Promise<void> 
   const faltan = js.flatMap((j) => j.vueltas.filter((v) => !d.tiene(v.puntos)).map((v) => v.puntos))
   if (!faltan.length) return
   await d.pedir(faltan)
+  // No se pudo dibujar nada (OSRM no responde): no hay nada que guardar ni avisar.
+  if (!faltan.some((ps) => d.tiene(ps))) return
   // Lo que está ahora guardado (puede haber cambiado mientras se dibujaba).
   const ahora = await vueltasGuardadas(ctx, planId)
   for (const j of ahora.jornadas) {

@@ -9,6 +9,7 @@ import type { AppEnv, Contexto } from '../contexto'
 import { destinos, eventos, pedidos, type EstadoPedido } from '../db/schema'
 import { reubicarDestino, ubicarPendientes } from '../geo/ubicar'
 import { fueraDeLaZona } from '../zona'
+import { normalizarRequisitos } from '../../shared/requisitos'
 
 const ventana = z.object({ desde: z.number().int().min(0).max(1440), hasta: z.number().int().min(0).max(1440) }).refine((v) => v.hasta > v.desde, 'La ventana termina antes de empezar')
 
@@ -80,7 +81,8 @@ export function registrarPedidos(app: Hono<AppEnv>, ctx: Contexto): void {
         nombre: z.string().min(1).max(200).optional(),
         ventanas: z.array(ventana).max(4).optional(),
         atencionMin: z.number().min(0).max(240).nullable().optional(),
-        requiere: z.array(z.string().max(40)).max(10).optional(),
+        // Cada uno en su código, como las habilidades de Flota ("Entra a Once" → "entra_once").
+        requiere: z.array(z.string().max(40)).max(10).transform(normalizarRequisitos).optional(),
         esExpreso: z.boolean().optional(),
         telefono: z.string().max(60).nullable().optional(),
         notas: z.string().max(2000).nullable().optional(),

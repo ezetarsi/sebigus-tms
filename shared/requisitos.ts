@@ -20,15 +20,31 @@ export const REQUISITOS_SUGERIDOS: { codigo: string; nombre: string }[] = [
   { codigo: 'refrigerado', nombre: 'Refrigerado' },
 ]
 
-/** "Entra a CABA" → "entra_caba" (igual que Flota). */
+/**
+ * "Entra a CABA" → "entra_caba". Es LA forma de pasar un texto a código: la usan los requisitos de
+ * un destino (Destinos) y las habilidades de un vehículo (Flota, `slugHabilidad`), así lo que se
+ * escribe igual en los dos lados coincide.
+ */
 export function codigoRequisito(texto: string): string {
   return texto
     .normalize('NFD')
     .replace(/[̀-ͯ]/g, '')
     .toLowerCase()
+    .trim()
+    // "Entra a Once" y también "entra_a_once" (como quedaba guardado antes en los destinos).
+    .replace(/^entra[\s_]+a[\s_]+/, 'entra_')
     .replace(/[^a-z0-9]+/g, '_')
     .replace(/^_+|_+$/g, '')
     .slice(0, 40)
+}
+
+/**
+ * Los requisitos de un destino como se guardan: cada uno en su código, sin repetir ni vacíos, hasta
+ * 10. Lo usan el PATCH de Destinos (del lado del servidor) y la pasada que corrige lo ya guardado
+ * con la regla vieja ("entra_a_once" → "entra_once").
+ */
+export function normalizarRequisitos(textos: readonly string[]): string[] {
+  return [...new Set(textos.map(codigoRequisito).filter(Boolean))].slice(0, 10)
 }
 
 /** Cómo se muestra un código ("no_semi" → "No entra semi"). */

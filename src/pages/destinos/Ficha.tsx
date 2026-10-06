@@ -4,7 +4,7 @@
  */
 import { AlertTriangle, Check, Clock, Crosshair, Loader2, MapPin, Package, Phone, Plus, RotateCcw, Search, Sparkles, Truck, Undo2, X } from 'lucide-react'
 import { AnimatePresence, motion } from 'motion/react'
-import { useEffect, useMemo, useState, type FormEvent, type ReactNode } from 'react'
+import { useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react'
 import { toast } from 'sonner'
 import type { Ventana } from '@shared/optimizador/tipos'
 import { codigoRequisito, nombreRequisito, REQUISITOS_SUGERIDOS } from '@shared/requisitos'
@@ -19,24 +19,12 @@ import { Insignia } from '@/ui/Insignia'
 import { Panel } from '@/ui/Panel'
 import { Pista } from '@/ui/Pista'
 import { NOMBRE_TIPO_ENTREGA, type TipoEntrega } from '@shared/alcance'
+import { type Borrador, cambiosDelBorrador, deDestino, rebasarBorrador } from './borrador'
 import { ESTADOS_GEO, estadoGeo, fuenteLegible, repiteZona, type Candidato, type Destino, type FilaDestino, type RemitoDestino } from './tipos'
 
 const TONO_ENTREGA: Record<TipoEntrega, 'magenta' | 'celeste' | 'neutro' | 'amarillo'> = { reparto_propio: 'magenta', expreso: 'celeste', retiro: 'amarillo', sin_transportista: 'neutro' }
 
 type Parametros = { atencionBaseMin: number; atencionPorBultoMin: number; atencionExpresoMin: number }
-
-/** Lo editable de la ficha (sin el punto, que va aparte). */
-type Borrador = Pick<Destino, 'nombre' | 'ventanas' | 'atencionMin' | 'requiere' | 'esExpreso' | 'telefono' | 'notas'>
-
-const deDestino = (d: Destino): Borrador => ({
-  nombre: d.nombre,
-  ventanas: d.ventanas,
-  atencionMin: d.atencionMin,
-  requiere: d.requiere,
-  esExpreso: d.esExpreso,
-  telefono: d.telefono,
-  notas: d.notas,
-})
 
 const PRESETS: { nombre: string; ventanas: Ventana[] }[] = [
   { nombre: 'Mañana 8 a 12', ventanas: [{ desde: 480, hasta: 720 }] },
@@ -83,9 +71,14 @@ export function Ficha({
   const { datos: remitos } = useDatos<RemitoDestino[]>(`/api/destinos/${d.id}/remitos`)
   const { datos: parametros } = useDatos<Parametros>('/api/parametros')
 
-  // Otro destino (o lo cambió otro analista): se rearma el borrador.
+  // Llegó otra versión del destino (se guardó el punto, lo cambió otro analista, sincronizó): se toma
+  // lo nuevo sólo en lo que no se tocó; lo que se está escribiendo sin guardar queda.
+  const guardado = useRef(deDestino(d))
   useEffect(() => {
-    setBorrador(deDestino(d))
+    const antes = guardado.current
+    const ahora = deDestino(d)
+    guardado.current = ahora
+    setBorrador((b) => rebasarBorrador(b, antes, ahora))
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [d.id, d.actualizado])
   useEffect(() => {
@@ -94,14 +87,7 @@ export function Ficha({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [d.id])
 
-  const cambios = useMemo(() => {
-    const original = deDestino(d)
-    const c: Partial<Borrador> = {}
-    for (const k of Object.keys(borrador) as (keyof Borrador)[]) {
-      if (JSON.stringify(borrador[k] ?? null) !== JSON.stringify(original[k] ?? null)) (c as Record<string, unknown>)[k] = borrador[k]
-    }
-    return c
-  }, [borrador, d])
+  const cambios = useMemo(() => cambiosDelBorrador(borrador, deDestino(d)), [borrador, d])
   const sucio = Object.keys(cambios).length > 0
   const errorVentanas = borrador.ventanas.some((v) => v.hasta <= v.desde) ? 'Cada ventana tiene que terminar después de empezar.' : null
 
@@ -115,9 +101,13 @@ export function Ficha({
   const guardar = async () => {
     if (errorVentanas) return toast.error(errorVentanas)
     setGuardando(true)
+    const enviado = borrador
     try {
       const nuevo = await patch<Destino>(`/api/destinos/${d.id}`, { ...cambios, nombre: cambios.nombre?.trim() || undefined })
       alGuardado(nuevo)
+      // Lo enviado queda como lo guardó el servidor (el nombre sin espacios de más); lo que se tocó
+      // mientras se guardaba, queda sin guardar.
+      setBorrador((b) => rebasarBorrador(b, enviado, deDestino(nuevo)))
       toast.success('Destino guardado')
     } catch (err) {
       toast.error((err as Error).message)

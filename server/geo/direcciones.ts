@@ -188,6 +188,7 @@ const LOCALIDAD_A_PARTIDO: Record<string, string> = {
   GARIN: 'Escobar',
   'DEL VISO': 'Pilar',
   'PRESIDENTE DERQUI': 'Pilar',
+  'PARQUE SAN MARTIN': 'Merlo',
   'TRISTAN SUAREZ': 'Ezeiza',
   'CIUDAD EVITA': 'La Matanza',
   'VILLA MADERO': 'La Matanza',
@@ -244,7 +245,7 @@ const LETRA_CPA: Record<string, string> = {
 /** Tipos de vía: Georef no los quiere en la búsqueda ("Av. San Pedrito 3434" no lo encuentra). */
 const TIPOS = new Set(['AV', 'AVDA', 'AVENIDA', 'BV', 'BVD', 'BLVD', 'BOULEVARD', 'BULEVAR', 'PJE', 'PSJE', 'PASAJE', 'DIAG', 'DIAGONAL', 'C', 'CALLE', 'CNO', 'CAMINO'])
 /** Títulos: Georef los guarda abreviados ("AV INT RABANAL", "TTE GRAL JUAN D PERON"). */
-const TITULOS = new Set(
+export const TITULOS = new Set(
   (
     'INT INTENDENTE INTEDENTE GRAL GRL GENERAL TTE TENIENTE DR DOCTOR DRA DOCTORA PROF PROFESOR ING INGENIERO CNEL CORONEL ' +
     'PTE PRESIDENTE PRES GOB GDOR GOBERNADOR ALTE ALMIRANTE BRIG BRIGADIER COMOD COMODORO CAP CAPITAN CPTAN SGTO SARGENTO CABO ' +
@@ -252,6 +253,79 @@ const TITULOS = new Set(
     'SUBTTE SUBTENIENTE GDOR DIP DIPUTADO SEN SENADOR CONCEJAL ARQ ARQUITECTO LIC LICENCIADO CDOR CONTADOR'
   ).split(' '),
 )
+/** Abreviaturas de los nombres de calle → la palabra entera (Odoo y Georef abrevian distinto: "DR"/"DOCTOR", "STA"/"SANTA"). */
+export const ABREVIATURAS: Record<string, string> = {}
+for (const [entera, abrev] of [
+  ['INTENDENTE', 'INT INTEDENTE'],
+  ['GENERAL', 'GRAL GRL'],
+  ['TENIENTE', 'TTE'],
+  ['SUBTENIENTE', 'SUBTTE'],
+  ['DOCTOR', 'DR'],
+  ['DOCTORA', 'DRA'],
+  ['PROFESOR', 'PROF'],
+  ['INGENIERO', 'ING'],
+  ['CORONEL', 'CNEL'],
+  ['PRESIDENTE', 'PTE PRES'],
+  ['GOBERNADOR', 'GOB GDOR'],
+  ['ALMIRANTE', 'ALTE'],
+  ['BRIGADIER', 'BRIG'],
+  ['COMODORO', 'COMOD'],
+  ['CAPITAN', 'CAP CPTAN'],
+  ['SARGENTO', 'SGTO'],
+  ['MONSENOR', 'MONS'],
+  ['PRESBITERO', 'PBRO'],
+  ['HERMANO', 'HNO'],
+  ['MAESTRO', 'MTRO'],
+  ['COMANDANTE', 'CMTE CMDTE CDTE'],
+  ['MAYOR', 'MY'],
+  ['DIPUTADO', 'DIP'],
+  ['SENADOR', 'SEN'],
+  ['ARQUITECTO', 'ARQ'],
+  ['LICENCIADO', 'LIC'],
+  ['CONTADOR', 'CDOR'],
+  ['SANTA', 'STA'],
+  ['SANTO', 'STO'],
+  ['NUESTRA', 'NTRA'],
+  ['SENORA', 'SRA'],
+] as const) {
+  for (const a of abrev.split(' ')) ABREVIATURAS[a] = entera
+}
+
+// ───────────────────────────── Números en los nombres ─────────────────────────────
+
+const CARDINALES: Record<string, number> = {}
+'UNO DOS TRES CUATRO CINCO SEIS SIETE OCHO NUEVE DIEZ ONCE DOCE TRECE CATORCE QUINCE DIECISEIS DIECISIETE DIECIOCHO DIECINUEVE VEINTE VEINTIUNO VEINTIDOS VEINTITRES VEINTICUATRO VEINTICINCO VEINTISEIS VEINTISIETE VEINTIOCHO VEINTINUEVE'
+  .split(' ')
+  .forEach((x, i) => (CARDINALES[x] = i + 1))
+const DECENAS: Record<string, number> = { TREINTA: 30, CUARENTA: 40, CINCUENTA: 50, SESENTA: 60, SETENTA: 70, OCHENTA: 80, NOVENTA: 90 }
+const PRIMERO = new Set(['PRIMERO', 'PRIMERA', 'PRIMER'])
+
+/**
+ * Los números de un nombre de calle en cifras, para comparar cómo lo escribe Odoo con cómo lo tiene
+ * Georef: "1RO DE MAYO" / "1 DE MAYO" / "PRIMERO DE MAYO" → "1 DE MAYO"; "NUEVE DE JULIO" → "9 DE
+ * JULIO"; "TREINTA Y TRES ORIENTALES" → "33 ORIENTALES". Una palabra suelta que es un número sólo se
+ * pasa si es una fecha (va seguida de "DE"): "DON SEGUNDO SOMBRA" o "LAS CUATRO" quedan como están.
+ */
+export function enCifras(ts: string[]): string[] {
+  const out: string[] = []
+  for (let i = 0; i < ts.length; i++) {
+    const t = ts[i]
+    const ordinal = /^(\d+)(?:RO|RA|ER|ERA|DO|DA|TO|TA|MO|MA|VO|VA|NO|NA)$/.exec(t)
+    if (ordinal) out.push(String(Number(ordinal[1])))
+    else if (DECENAS[t] && ts[i + 1] === 'Y' && (CARDINALES[ts[i + 2]] ?? 10) < 10) {
+      out.push(String(DECENAS[t] + CARDINALES[ts[i + 2]]))
+      i += 2
+    } else if (ts[i + 1] === 'DE' && (CARDINALES[t] || DECENAS[t] || PRIMERO.has(t))) out.push(String(CARDINALES[t] ?? DECENAS[t] ?? 1))
+    else out.push(t)
+  }
+  return out
+}
+
+/** Cómo escribe Georef los números de un nombre: "NUEVE DE JULIO" → "9 DE JULIO"; el 1 de las fechas, "1RO DE MAYO". */
+function comoGeoref(ts: string[]): string[] {
+  return enCifras(ts).map((x, i, xs) => (x === '1' && xs[i + 1] === 'DE' ? '1RO' : x))
+}
+
 /** Lo que viene después de la altura y no es una dirección. */
 const RX_RUIDO =
   /\b(PISO|P|PB|PA|DTO|DPTO|DEPTO|DEPARTAMENTO|DEP|UF|U F|UNIDAD FUNCIONAL|UNIDAD|LOCAL|LOC|OF|OFICINA|TIMBRE|TORRE|BLOCK|MODULO|MOD|NAVE|GALPON|DEPOSITO|DEP|PORTON|PUERTA|LOTE|MZ|MZA|MANZANA|CASA|BARRIO PRIVADO|CC|COUNTRY|PARCELA|ENTRADA|INTERNO|INT)\b/
@@ -298,7 +372,14 @@ export function sinRepetir(s: string): string {
   return t.join(' ')
 }
 
-type Lugar = { localidad?: string; partido?: string; provincia?: string; caba?: boolean; comuna?: number }
+/** `aparte`: el partido vino entre paréntesis ("PLATANOS (Berazategui)"): ése manda. */
+type Lugar = { localidad?: string; partido?: string; provincia?: string; caba?: boolean; comuna?: number; aparte?: boolean }
+
+/**
+ * Con qué empiezan las localidades cuyo nombre termina como un partido: "PARQUE SAN MARTIN" (Merlo)
+ * no es "PARQUE" en el partido de San Martín, es todo el nombre de la localidad.
+ */
+const PREFIJOS_LOCALIDAD = new Set(['PARQUE', 'VILLA', 'BARRIO', 'BO'])
 
 /** ¿Este texto es un lugar conocido (CABA, un barrio, un partido del AMBA, una provincia)? */
 function comoLugar(texto: string): Lugar | null {
@@ -324,6 +405,7 @@ function lugaresDe(texto: string, soloConocidos = false): Lugar[] {
     let hallado = false
     for (let k = Math.min(5, t.length); k >= 1; k--) {
       const l = comoLugar(t.slice(t.length - k).join(' '))
+      if (l?.partido && PREFIJOS_LOCALIDAD.has(t[t.length - k - 1] ?? '')) continue
       if (l) {
         out.unshift(l)
         t = t.slice(0, t.length - k)
@@ -444,7 +526,7 @@ export function partirDireccion(texto: string): DireccionPartida {
   }
   for (const p of parentesis) {
     const l = comoLugar(p)
-    if (l?.partido) lugares.push({ partido: l.partido })
+    if (l?.partido) lugares.push({ partido: l.partido, aparte: true })
     else if (l) lugares.push(l)
     else if (!RX_RUIDO.test(plano(p)) && !/\d/.test(p) && plano(p)) lugares.push({ localidad: plano(p) })
   }
@@ -452,7 +534,9 @@ export function partirDireccion(texto: string): DireccionPartida {
   // ── De todo lo que pareció un lugar, qué queda.
   const caba = lugares.some((l) => l.caba)
   const barrio = lugares.find((l) => l.comuna)
-  const partido = lugares.find((l) => l.partido)?.partido ?? null
+  // Si nombra más de un partido: el de los paréntesis y, si no, el último (lo más general va al final).
+  const partidos = lugares.filter((l) => l.partido)
+  const partido = (partidos.find((l) => l.aparte) ?? partidos.at(-1))?.partido ?? null
   const provinciaTexto = lugares.find((l) => l.provincia && l.provincia !== 'BA?')?.provincia ?? null
   const localidades = lugares.filter((l) => l.localidad && !l.caba && !l.partido).map((l) => l.localidad!)
   const localidad = localidades[0] ?? lugares.find((l) => l.localidad && !l.caba)?.localidad ?? null
@@ -491,6 +575,8 @@ export function variantesCalle(nombre: string): { texto: string; suelta: boolean
     if (s && !out.some((o) => o.texto === s)) out.push({ texto: s, suelta })
   }
   agregar(t)
+  // Georef no encuentra "NUEVE DE JULIO" ni "1 DE MAYO": los tiene como "9 DE JULIO" y "1RO DE MAYO".
+  agregar(comoGeoref(t))
   const sinTitulos = t.filter((x, i) => !TITULOS.has(x) || i === t.length - 1)
   agregar(sinTitulos)
   const conIniciales = sinTitulos.filter((x) => x.length > 1 || esNumero(x))
