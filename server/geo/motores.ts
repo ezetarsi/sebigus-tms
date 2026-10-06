@@ -2,11 +2,20 @@
  * Motores de ruteo:
  *  - MotorDistancia: línea recta × factor de rodeo a velocidad urbana. Siempre anda, sin red.
  *  - MotorOsrm: OSRM por HTTP (el propio del server, o el público de demostración en desarrollo).
- *    Si falla, cae al de distancia y lo avisa una vez.
+ *    Si falla, cae al de distancia, lo avisa (una vez por caída) y marca el resultado como
+ *    `estimada`: quien guarda (la matriz en memoria, el dibujo, el regreso) no lo guarda como si
+ *    fuera de OSRM y lo vuelve a pedir. Después de una falla estima un rato sin esperar a OSRM.
  */
 import type { Matriz } from '../../shared/optimizador/tipos'
 import type { Logger } from '../log'
-import type { LatLng, MotorRuteo } from './tipos'
+import type { GeometriaMotor, LatLng, MatrizMotor, MotorRuteo } from './tipos'
+
+/** ¿Es la estimación de cuando OSRM no respondió? */
+export function esEstimada(r: { estimada?: boolean }): boolean {
+  return r.estimada === true
+}
+
+const estimada = <T extends object>(r: T): T & { estimada: true } => Object.assign(r, { estimada: true as const })
 
 const R = 6_371_000
 
@@ -68,11 +77,14 @@ export class MotorOsrm implements MotorRuteo {
   readonly nombre: string
   private respaldo = new MotorDistancia()
   private avisado = false
+  /** Hasta cuándo se estima sin probar OSRM (después de una falla, para no esperar su timeout en cada pedido). */
+  private caidoHasta = 0
 
   constructor(
     private base: string,
     private log: Logger,
-    private opciones: { demo?: boolean; fetch?: typeof fetch } = {},
+    /** pausaTrasFalloMs: cuánto se estima sin volver a probar después de una falla (30 s). */
+    private opciones: { demo?: boolean; fetch?: typeof fetch; pausaTrasFalloMs?: number } = {},
   ) {
     this.nombre = opciones.demo ? 'osrm-demo' : 'osrm'
   }
@@ -93,21 +105,35 @@ export class MotorOsrm implements MotorRuteo {
     return ps.map((p) => `${p.lng.toFixed(6)},${p.lat.toFixed(6)}`).join(';')
   }
 
+  private get caido(): boolean {
+    return Date.now() < this.caidoHasta
+  }
+
+  /** Una falla: se avisa una vez por caída y se estima un rato sin volver a probar. */
   private avisar(err: unknown) {
+    this.caidoHasta = Date.now() + (this.opciones.pausaTrasFalloMs ?? 30_000)
     if (this.avisado) return
     this.avisado = true
     this.log.warn(`OSRM (${this.base}) no respondió; estimo por distancia mientras tanto.`, (err as Error)?.message ?? err)
   }
 
-  async matriz(puntos: LatLng[]): Promise<Matriz> {
+  /** Respondió bien: si venía caído, se avisa que volvió (y la próxima caída se vuelve a avisar). */
+  private respondio() {
+    if (!this.avisado) return
+    this.avisado = false
+    this.log.info(`OSRM (${this.base}) volvió a responder.`)
+  }
+
+  async matriz(puntos: LatLng[]): Promise<MatrizMotor> {
     const n = puntos.length
     if (n < 2) return this.respaldo.matriz(puntos)
+    if (this.caido) return estimada(await this.respaldo.matriz(puntos))
     try {
       const duracion: number[][] = Array.from({ length: n }, () => new Array<number>(n).fill(0))
       const distancia: number[][] = Array.from({ length: n }, () => new Array<number>(n).fill(0))
       // Por bloques: orígenes × destinos de a `paso` para no pasarse del tamaño máximo de la tabla.
       const paso = Math.max(1, Math.floor(this.maxTabla / 2))
-      const estimada = await this.respaldo.matriz(puntos)
+      const porDistancia = await this.respaldo.matriz(puntos)
       for (let oi = 0; oi < n; oi += paso) {
         for (let di = 0; di < n; di += paso) {
           const origenes = Array.from({ length: Math.min(paso, n - oi) }, (_, k) => oi + k)
@@ -122,25 +148,27 @@ export class MotorOsrm implements MotorRuteo {
           if (t.code !== 'Ok' || !t.durations) throw new Error(t.message ?? t.code)
           origenes.forEach((g, a) =>
             destinos.forEach((h, b) => {
-              duracion[g][h] = Math.round(t.durations![a][b] ?? estimada.duracion[g][h])
-              distancia[g][h] = Math.round(t.distances?.[a]?.[b] ?? estimada.distancia[g][h])
+              duracion[g][h] = Math.round(t.durations![a][b] ?? porDistancia.duracion[g][h])
+              distancia[g][h] = Math.round(t.distances?.[a]?.[b] ?? porDistancia.distancia[g][h])
             }),
           )
         }
       }
+      this.respondio()
       return { duracion, distancia }
     } catch (err) {
       this.avisar(err)
-      return this.respaldo.matriz(puntos)
+      return estimada(await this.respaldo.matriz(puntos))
     }
   }
 
-  async tabla(origenes: LatLng[], destinos: LatLng[]): Promise<Matriz> {
+  async tabla(origenes: LatLng[], destinos: LatLng[]): Promise<MatrizMotor> {
     if (!origenes.length || !destinos.length) return { duracion: origenes.map(() => []), distancia: origenes.map(() => []) }
+    if (this.caido) return estimada(await this.respaldo.tabla(origenes, destinos))
     try {
       const duracion = origenes.map(() => new Array<number>(destinos.length).fill(0))
       const distancia = origenes.map(() => new Array<number>(destinos.length).fill(0))
-      const estimada = await this.respaldo.tabla(origenes, destinos)
+      const porDistancia = await this.respaldo.tabla(origenes, destinos)
       const paso = Math.max(1, Math.floor(this.maxTabla / 2))
       for (let oi = 0; oi < origenes.length; oi += paso) {
         for (let di = 0; di < destinos.length; di += paso) {
@@ -154,21 +182,23 @@ export class MotorOsrm implements MotorRuteo {
           if (t.code !== 'Ok' || !t.durations) throw new Error(t.message ?? t.code)
           os.forEach((_, a) =>
             ds.forEach((_, b) => {
-              duracion[oi + a][di + b] = Math.round(t.durations![a][b] ?? estimada.duracion[oi + a][di + b])
-              distancia[oi + a][di + b] = Math.round(t.distances?.[a]?.[b] ?? estimada.distancia[oi + a][di + b])
+              duracion[oi + a][di + b] = Math.round(t.durations![a][b] ?? porDistancia.duracion[oi + a][di + b])
+              distancia[oi + a][di + b] = Math.round(t.distances?.[a]?.[b] ?? porDistancia.distancia[oi + a][di + b])
             }),
           )
         }
       }
+      this.respondio()
       return { duracion, distancia }
     } catch (err) {
       this.avisar(err)
-      return this.respaldo.tabla(origenes, destinos)
+      return estimada(await this.respaldo.tabla(origenes, destinos))
     }
   }
 
-  async geometria(puntos: LatLng[]): Promise<[number, number][]> {
+  async geometria(puntos: LatLng[]): Promise<GeometriaMotor> {
     if (puntos.length < 2) return puntos.map((p) => [p.lng, p.lat])
+    if (this.caido) return estimada(await this.respaldo.geometria(puntos))
     try {
       const salida: [number, number][] = []
       // El público acepta hasta ~100 puntos por ruta: se parte con solapamiento de 1.
@@ -181,10 +211,11 @@ export class MotorOsrm implements MotorRuteo {
         const c = r.routes[0].geometry.coordinates
         salida.push(...(salida.length ? c.slice(1) : c))
       }
+      this.respondio()
       return salida
     } catch (err) {
       this.avisar(err)
-      return this.respaldo.geometria(puntos)
+      return estimada(await this.respaldo.geometria(puntos))
     }
   }
 }

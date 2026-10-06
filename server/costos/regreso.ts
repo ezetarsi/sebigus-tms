@@ -14,6 +14,7 @@ import type { Contexto } from '../contexto'
 import type { Executor } from '../db/client'
 import { depositos, destinos, geocache, jornadas, odooHojasRuta, odooHojasRutaLineas, pedidos, vehiculos } from '../db/schema'
 import { dentroDeAmba, normalizarClave } from '../geo/geocodificador'
+import { esEstimada } from '../geo/motores'
 import type { LatLng } from '../geo/tipos'
 import { leerParametros } from '../parametros'
 import { factorTrafico } from '../../shared/optimizador/evaluar'
@@ -104,7 +105,8 @@ async function estimar(ctx: Contexto, geocodificar: boolean): Promise<number> {
     }
     const paradas = [...unicas.values()]
     const ultimaVuelta = Math.max(0, ...paradas.map((l) => l.vuelta))
-    const firma = [ctx.motor.nombre, dep.lat.toFixed(5), dep.lng.toFixed(5), ...[...unicas.keys()].sort()].join(';')
+    const firmaCon = (motor: string) => [motor, dep.lat.toFixed(5), dep.lng.toFixed(5), ...[...unicas.keys()].sort()].join(';')
+    const firma = firmaCon(ctx.motor.nombre)
     const previo = j.odoo.regreso as RegresoEstimado | undefined
     if (previo?.firma === firma && 'medioMin' in previo) continue
     // Un "sin dato" se reintenta si ahora se puede geocodificar (o si cambió algo).
@@ -141,6 +143,8 @@ async function estimar(ctx: Contexto, geocodificar: boolean): Promise<number> {
       regreso = { sinDato: 'No se pudieron ubicar en el mapa las paradas de la última vuelta.', deposito: dep, calculado, firma, paradas: puntos }
     } else {
       const m = await ctx.motor.matriz([dep, ...ultimas])
+      // Si OSRM no respondió es la estimación por distancia: se guarda como tal y se recalcula cuando vuelva.
+      const motor = esEstimada(m) ? 'distancia' : ctx.motor.nombre
       // Volvía cerca de la hora de llegada: el tráfico de esa franja.
       const llegada = j.odoo.llegadaPorDefecto ? null : deHoraOdoo(j.odoo.horaLlegada)
       const libres = ultimas.map((_, i) => m.duracion[i + 1][0] / 60)
@@ -152,10 +156,10 @@ async function estimar(ctx: Contexto, geocodificar: boolean): Promise<number> {
         maxMin: Math.round(Math.max(...mins)),
         conPunto: ultimas.length,
         total: totalUltima,
-        motor: ctx.motor.nombre,
+        motor,
         deposito: dep,
         calculado,
-        firma,
+        firma: firmaCon(motor),
         paradas: puntos,
       }
     }
