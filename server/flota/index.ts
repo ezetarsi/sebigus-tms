@@ -45,6 +45,44 @@ export function requisitosSinEfecto(vs: FilaVehiculo[], requisitosDestinos: stri
     .sort((a, b) => b.destinos - a.destinos || a.codigo.localeCompare(b.codigo))
 }
 
+/**
+ * Lo que facturó cada transportista en el período, con el mismo criterio que Costos (a quién se le paga: la empresa de
+ * la citación, que puede no ser la dueña del vehículo; sin los retiros, como el ranking). Así el encabezado de Flota y
+ * "Quién cuesta cuánto" dicen lo mismo, y se aclara cuando un vehículo de uno lo facturó otro.
+ */
+export type Facturado = {
+  jornadas: number
+  total: number
+  /** De esas, las que hizo con vehículos de otro transportista. */
+  conVehiculosDeOtros: number
+  /** Jornadas de sus vehículos que facturó otro (por quién). */
+  facturoOtro: { nombre: string; jornadas: number }[]
+}
+
+export function facturadoPorTransportista(filas: FilaCosto[], vs: Pick<FilaVehiculo, 'id' | 'transportistaId'>[]): Map<number, Facturado> {
+  const duenoDe = new Map(vs.map((v) => [v.id, v.transportistaId]))
+  const r = new Map<number, Facturado>()
+  const de = (id: number) => r.get(id) ?? r.set(id, { jornadas: 0, total: 0, conVehiculosDeOtros: 0, facturoOtro: [] }).get(id)!
+  for (const f of filas) {
+    if (f.esRetiro) continue
+    const cobra = f.transportistaId
+    const dueno = duenoDe.get(f.vehiculoId) ?? null
+    if (cobra != null) {
+      const x = de(cobra)
+      x.jornadas++
+      x.total += f.total
+      if (dueno != null && dueno !== cobra) x.conVehiculosDeOtros++
+    }
+    if (dueno != null && cobra !== dueno) {
+      const lista = de(dueno).facturoOtro
+      const otro = lista.find((o) => o.nombre === f.transportista)
+      if (otro) otro.jornadas++
+      else lista.push({ nombre: f.transportista, jornadas: 1 })
+    }
+  }
+  return r
+}
+
 /** Habilidades que se sugieren aunque nadie las haya usado todavía. */
 export const HABILIDADES_SUGERIDAS = ['entra_caba', 'once', 'semi', 'hidrogrua', 'rampa', 'autoelevador', 'refrigerado']
 
@@ -143,6 +181,7 @@ export function registrarFlota(app: Hono<AppEnv>, ctx: Contexto): void {
     for (const f of filas) porVehiculo.set(f.vehiculoId, [...(porVehiculo.get(f.vehiculoId) ?? []), f])
     const punt = await puntualidad(ctx, desde)
     const p = await leerParametros(db)
+    const facturado = facturadoPorTransportista(filas, vs)
     const conHistoria = vs.map((v, i) => ({
       ...v,
       // Las que se deducen del tipo o del nombre ("Semi"): cuentan aunque no estén cargadas (no se guardan).
@@ -154,7 +193,7 @@ export function registrarFlota(app: Hono<AppEnv>, ctx: Contexto): void {
     // Lo que piden los destinos, como habilidad del vehículo ("No entra semi" → semi).
     const habilidades = [...new Set([...HABILIDADES_SUGERIDAS, ...vs.flatMap((v) => v.habilidades), ...deDestinos.flatMap((d) => d.r.map((r) => r.replace(/^no_/, '')))])].sort()
     return c.json({
-      transportistas: ts.map((t) => ({ ...t, vehiculos: conHistoria.filter((v) => v.transportistaId === t.id) })),
+      transportistas: ts.map((t) => ({ ...t, vehiculos: conHistoria.filter((v) => v.transportistaId === t.id), facturado: facturado.get(t.id) ?? null })),
       sinTransportista: conHistoria.filter((v) => v.transportistaId == null),
       generales: { costoServicio: p.costoServicio, pctHoraExtra: p.pctHoraExtra, capacidadBultos: p.capacidadBultos },
       habilidades,

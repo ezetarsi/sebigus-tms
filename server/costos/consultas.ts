@@ -21,6 +21,7 @@ export type FiltroCostos = {
   /** Incluir los retiros (Cabify, remis, expresos que retiran): no son repartos nuestros. */
   retiros?: boolean
   vehiculoId?: number
+  /** A quién se le paga (la empresa de la citación o, si no hay, el dueño del vehículo): el mismo criterio que el ranking. */
   transportistaId?: number
   jornadaId?: number
 }
@@ -59,7 +60,6 @@ export async function filasDeCostos(db: Executor, f: FiltroCostos): Promise<Fila
     ),
   ]
   if (f.vehiculoId) condiciones.push(eq(jornadas.vehiculoId, f.vehiculoId))
-  if (f.transportistaId) condiciones.push(eq(vehiculos.transportistaId, f.transportistaId))
   if (f.jornadaId) condiciones.push(eq(jornadas.id, f.jornadaId))
   if (!f.retiros && !f.jornadaId) condiciones.push(eq(vehiculos.esRetiro, false))
 
@@ -70,19 +70,23 @@ export async function filasDeCostos(db: Executor, f: FiltroCostos): Promise<Fila
     .innerJoin(vehiculos, eq(vehiculos.id, jornadas.vehiculoId))
     .leftJoin(transportistas, eq(transportistas.id, vehiculos.transportistaId))
     .where(and(...condiciones))
-  const conArea = filas.filter((x) => !f.areas?.length || f.areas.includes(x.j.odoo?.area ?? 'pg'))
-  if (!conArea.length) return []
+  const enAreas = filas.filter((x) => !f.areas?.length || f.areas.includes(x.j.odoo?.area ?? 'pg'))
+  if (!enAreas.length) return []
 
-  const ids = conArea.map((x) => x.j.id)
-
-  // A quién se le paga: en las citaciones de Odoo es la empresa de la citación (puede no ser la del vehículo).
-  const empresas = [...new Set(conArea.map((x) => x.j.odoo?.empresaOdooId).filter((x): x is number => x != null))]
+  // A quién se le paga: en las citaciones de Odoo es la empresa de la citación (puede no ser la del vehículo: un camión
+  // de BRILOG que facturó BR es de BR). Es el criterio de toda la app: el ranking, el filtro por transportista y Flota.
+  const empresas = [...new Set(enAreas.map((x) => x.j.odoo?.empresaOdooId).filter((x): x is number => x != null))]
   const empresa = new Map(
     (empresas.length ? await db.select({ id: transportistas.id, odooId: transportistas.odooId, nombre: transportistas.nombre }).from(transportistas).where(inArray(transportistas.odooId, empresas)) : []).map((t) => [
       t.odooId!,
       { id: t.id, nombre: t.nombre },
     ]),
   )
+  const quienCobra = (x: (typeof enAreas)[number]) => (x.j.odoo?.empresaOdooId != null ? empresa.get(x.j.odoo.empresaOdooId) : undefined) ?? (x.t?.id != null ? { id: x.t.id, nombre: x.t.nombre } : null)
+  const conArea = f.transportistaId ? enAreas.filter((x) => quienCobra(x)?.id === f.transportistaId) : enAreas
+  if (!conArea.length) return []
+
+  const ids = conArea.map((x) => x.j.id)
   const volumen = new Map<number, Volumen>(ids.map((id) => [id, volumenVacio()]))
 
   // ── Jornadas de Odoo: lo que dicen los renglones de sus hojas de ruta.
@@ -198,7 +202,7 @@ export async function filasDeCostos(db: Executor, f: FiltroCostos): Promise<Fila
         citacion: j.odoo?.nombre ?? null,
         area: j.odoo?.area ?? 'pg',
         vehiculo: { id: v.id, nombre: v.nombre, patente: v.patente, esRetiro: v.esRetiro },
-        transportista: (j.odoo?.empresaOdooId != null ? empresa.get(j.odoo.empresaOdooId) : undefined) ?? (t?.id != null ? { id: t.id, nombre: t.nombre } : null),
+        transportista: quienCobra({ j, fecha, v, t }),
         color: j.color,
         inicioMin: j.inicioMin,
         pagasMin: j.pagasMin,

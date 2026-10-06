@@ -66,6 +66,8 @@ type Transportista = {
   activo: boolean
   reparte: boolean
   vehiculos: Vehiculo[]
+  /** Lo que facturó en el último año, como en Costos (a quién se le paga, sin retiros). */
+  facturado: { jornadas: number; total: number; conVehiculosDeOtros: number; facturoOtro: { nombre: string; jornadas: number }[] } | null
 }
 type RespuestaFlota = {
   transportistas: Transportista[]
@@ -163,7 +165,7 @@ export function Flota() {
                     </div>
                   </div>
                   <div className="flex items-center gap-2">
-                    <ResumenTransportista vs={vs} />
+                    <ResumenTransportista t={t} vs={vs} />
                     {t && (
                       <Boton tamano="sm" variante="fantasma" icono={<Pencil className="size-3.5" />} onClick={() => setEditandoT(t)}>
                         Contacto
@@ -234,14 +236,35 @@ function RequisitosSinEfecto({ lista }: { lista: RespuestaFlota['requisitosSinEf
   )
 }
 
-function ResumenTransportista({ vs }: { vs: Vehiculo[] }) {
-  const jornadas = vs.reduce((s, v) => s + v.historia.jornadas, 0)
-  if (!jornadas) return null
-  const costo = vs.reduce((s, v) => s + (v.historia.costoPromedio ?? 0) * v.historia.jornadas, 0)
+/**
+ * Lo que facturó el transportista, con el criterio de Costos (a quién se le paga: la empresa de la citación, que puede no
+ * ser la dueña del camión). Si un vehículo de uno lo facturó otro, se dice: así los números de acá y de "Quién cuesta
+ * cuánto" coinciden y se entiende por qué.
+ */
+function ResumenTransportista({ t, vs }: { t: Transportista | null; vs: Vehiculo[] }) {
+  const f = t?.facturado
+  const notas = [
+    ...(f?.conVehiculosDeOtros ? [`${f.conVehiculosDeOtros} con vehículos de otro transportista`] : []),
+    ...(f?.facturoOtro ?? []).map((o) => `${o.nombre} facturó ${o.jornadas} ${o.jornadas === 1 ? 'jornada' : 'jornadas'} de sus vehículos`),
+  ]
+  if (!f || (!f.jornadas && !notas.length)) {
+    // Sin transportista o sólo retiros: lo que hicieron sus vehículos.
+    const jornadas = vs.reduce((s, v) => s + v.historia.jornadas, 0)
+    if (!jornadas) return null
+    const costo = vs.reduce((s, v) => s + (v.historia.costoPromedio ?? 0) * v.historia.jornadas, 0)
+    return (
+      <span className="text-xs text-suave numeros">
+        {jornadas} jornadas · {pesosCorto(costo)}
+      </span>
+    )
+  }
   return (
-    <span className="text-xs text-suave numeros">
-      {jornadas} jornadas · {pesosCorto(costo)}
-    </span>
+    <Pista texto={`Lo que facturó ${t!.nombre} en el último año, igual que en Costos: cuenta para quien cobra la citación, aunque el camión sea de otro (sin retiros).`}>
+      <span className="flex flex-col items-end text-xs text-suave numeros">
+        <span>{f.jornadas ? `${f.jornadas} jornadas facturadas · ${pesosCorto(f.total)}` : `Sin jornadas facturadas`}</span>
+        {notas.length > 0 && <span className="text-[11px] text-celeste">{notas.join(' · ')}</span>}
+      </span>
+    </Pista>
   )
 }
 
