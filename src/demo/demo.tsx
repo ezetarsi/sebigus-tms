@@ -39,6 +39,8 @@ export type EstadoDemo = {
   ocupado?: string | null
   /** La historia para Costos que se arma de fondo después de "Día completo". */
   historia?: { hechos: number; total: number } | null
+  /** Cambia cuando la demo se rearma (un escenario o un reinicio, desde esta pestaña u otra). */
+  generacion?: number
   reloj?: RelojDemo
   resumen?: ResumenDemo
 }
@@ -118,6 +120,8 @@ export function ProveedorDemo({ children }: { children: ReactNode }) {
   const [trabajando, setTrabajando] = useState<string | null>(null)
   const [panelAbierto, setPanel] = useState(() => leerGuardado(CLAVE_PANEL) !== '0')
   const inicial = useRef<boolean | null>(null)
+  const generacion = useRef<number | null>(null)
+  const ocupada = useRef(false)
 
   const leer = useCallback(async () => {
     try {
@@ -129,6 +133,16 @@ export function ProveedorDemo({ children }: { children: ReactNode }) {
       else if (inicial.current !== e.prendida) {
         setTrabajando(e.prendida ? 'Entrando al modo demo…' : 'Volviendo a lo real…')
         recargar()
+        return
+      }
+      // La demo se rearmó desde otra pestaña (u otra persona): lo que hay en pantalla es de la demo de antes.
+      if (e.prendida && e.generacion != null) {
+        if (generacion.current == null) generacion.current = e.generacion
+        else if (generacion.current !== e.generacion && !ocupada.current) {
+          ocupada.current = true
+          setTrabajando('La demo cambió: recargando…')
+          recargar()
+        }
       }
     } catch (err) {
       if (!(err instanceof ErrorApi) || err.status >= 500) console.warn('Modo demo: no pude leer el estado', err)
@@ -205,6 +219,7 @@ export function ProveedorDemo({ children }: { children: ReactNode }) {
   }, [])
 
   const escenario = useCallback(async (e: Escenario) => {
+    ocupada.current = true
     setTrabajando(QUE[e])
     try {
       const r = await post<{ resultado: Record<string, unknown> }>(`/api/demo/escenarios/${e}`)
@@ -214,6 +229,7 @@ export function ProveedorDemo({ children }: { children: ReactNode }) {
       setTrabajando('Listo: recargando…')
       recargar()
     } catch (err) {
+      ocupada.current = false
       setTrabajando(null)
       toast.error((err as Error).message)
       void leer()
@@ -221,6 +237,7 @@ export function ProveedorDemo({ children }: { children: ReactNode }) {
   }, [leer])
 
   const reiniciar = useCallback(async () => {
+    ocupada.current = true
     setTrabajando('Reiniciando la demo…')
     try {
       await post('/api/demo/reiniciar')
@@ -228,6 +245,7 @@ export function ProveedorDemo({ children }: { children: ReactNode }) {
       guardar(CLAVE_PANEL, '1')
       recargar()
     } catch (err) {
+      ocupada.current = false
       setTrabajando(null)
       toast.error((err as Error).message)
     }

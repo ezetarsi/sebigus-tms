@@ -451,6 +451,8 @@ export class Simulador {
   private avanceGuardado = 0
   private cambioAvance = false
   private ultimoEmpujon = new Map<number, number>()
+  private detenido = false
+  private pasoEnCurso: Promise<void> | null = null
   /** Cada cuánto (ms reales) avanza. */
   pasoMs = 1000
 
@@ -507,9 +509,16 @@ export class Simulador {
     this.timer.unref?.()
   }
 
+  /** Deja de mandar (al reiniciar o apagar la demo). El paso que estaba corriendo corta en el próximo camión. */
   parar(): void {
     if (this.timer) clearInterval(this.timer)
     this.timer = null
+    this.detenido = true
+  }
+
+  /** Espera el paso que esté corriendo (antes de cerrar la base). */
+  esperar(): Promise<void> {
+    return this.pasoEnCurso ?? Promise.resolve()
   }
 
   get andando(): boolean {
@@ -652,13 +661,19 @@ export class Simulador {
   }
 
   /** Un paso: cada camión manda lo que le toca hasta la hora de la demo. */
-  async tick(): Promise<void> {
-    if (this.corriendo || !this.camiones.length) return
+  tick(): Promise<void> {
+    if (this.corriendo || this.detenido || !this.camiones.length) return Promise.resolve()
+    this.pasoEnCurso = this.paso().finally(() => (this.pasoEnCurso = null))
+    return this.pasoEnCurso
+  }
+
+  private async paso(): Promise<void> {
     this.corriendo = true
     try {
       const T = this.base.reloj.ahoraMs()
       const seg = seguimiento(this.base.ctx)
       for (const c of this.camiones) {
+        if (this.detenido) return
         const a = this.avance.get(c.jornadaId)
         if (!a || a.terminado || T < c.inicio) continue
         await this.emitir(c, T)

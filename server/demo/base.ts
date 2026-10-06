@@ -155,6 +155,7 @@ export async function abrirBaseDemo(o: OpcionesBase): Promise<BaseDemo> {
         cerrada ??= (async () => {
           const t = Date.now()
           simulador.parar()
+          await simulador.esperar()
           await base.guardarReloj().catch((err) => log.warn('No pude guardar el reloj de la demo', err))
           await simulador.guardarAvance().catch(() => {})
           ctx.trabajos!.cerrar()

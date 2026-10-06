@@ -94,6 +94,8 @@ export type EstadoDemo = {
   ocupado?: string | null
   /** La historia para Costos que se arma de fondo (días hechos de cuántos). */
   historia?: { hechos: number; total: number } | null
+  /** Cambia cada vez que la demo se rearma (un escenario, un reinicio): las pestañas abiertas se recargan. */
+  generacion?: number
   reloj?: { ahora: number; real: number; velocidad: Velocidad; pausado: boolean; pausaManual: boolean }
   resumen?: ResumenDemo
 }
@@ -134,6 +136,8 @@ export class ModoDemo {
   private ultimaSesion = Date.now()
   private timer: ReturnType<typeof setInterval> | null = null
   private cerrado = false
+  /** Sube con cada escenario o reinicio (ver EstadoDemo.generacion). */
+  private generacion = 0
 
   constructor(private readonly o: OpcionesModo) {}
 
@@ -310,7 +314,7 @@ export class ModoDemo {
     this.actividad()
     const { ahora, real, velocidad, pausado, pausaManual } = b.reloj.estado()
     const historia = this.historia ? { hechos: this.historia.hechos, total: this.historia.total } : null
-    return { prendida, puede, ocupado: this.ocupado, historia, reloj: { ahora, real, velocidad, pausado, pausaManual }, resumen: await this.resumen(b) }
+    return { prendida, puede, ocupado: this.ocupado, historia, generacion: this.generacion, reloj: { ahora, real, velocidad, pausado, pausaManual }, resumen: await this.resumen(b) }
   }
 
   private async resumen(b: BaseDemo): Promise<ResumenDemo> {
@@ -356,7 +360,9 @@ export class ModoDemo {
     }
     this.ocupado = que
     try {
-      return await fn()
+      const r = await fn()
+      this.generacion++
+      return r
     } finally {
       this.ocupado = null
       this.actividad()
