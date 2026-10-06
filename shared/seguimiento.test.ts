@@ -480,6 +480,51 @@ describe('lo que falta para la ETA en vivo (depósito y carga entre vueltas)', (
     expect(enCliente).not.toBeNull()
   })
 
+  describe('con una parada de la vuelta siguiente ya cerrada', () => {
+    // D (100 bultos) es de la vuelta 2, después de C: la carga de la vuelta 2 es 45 + 0,32 × 250 = 125.
+    const D: LL = { lat: -34.634, lng: -58.38 }
+    const conD = (estados: Record<number, string>) => [...paradasEta(estados), conAtencion(parada(4, D, 2, 2, { estado: estados[4] ?? 'pendiente', etaLlegada: 680 }), 100)]
+    const faltanConD = (puntos: PuntoGps[], estados: Record<number, string>, ahora = puntos.at(-1)!.ts + 1000) => {
+      const paradas = conD(estados)
+      const r = analizarRecorrido(entrada(puntos, { paradas, ahora }))
+      return pendientesEta({ paradas, analisis: r, deposito: DEP, finModo: 'ultima_entrega', cargaMin: 45, cargaMinPorBulto: 0.32, citacion: T(420), ahora })
+    }
+
+    it('cerró la vuelta 1 y vuelve: el regreso y la carga siguen estando aunque D se haya cancelado', () => {
+      const v = new Viaje(T(415), DEP).quieto(45).ir(A).quieto(10).ir(B).quieto(6).ir({ lat: -34.66, lng: -58.41 })
+      expect(faltanConD(v.puntos, { 1: 'entregada', 2: 'entregada' }).nodos.map(resumen)).toEqual(['d125', 3, 4])
+      expect(faltanConD(v.puntos, { 1: 'entregada', 2: 'entregada', 4: 'no_entregada' }).nodos.map(resumen)).toEqual(['d125', 3])
+    })
+
+    it('una visita larga del GPS al pasar por D durante la vuelta 1 tampoco saltea el depósito', () => {
+      // Yendo de A a B queda 8 min parado en la puerta de D (cuenta como hecha por el GPS).
+      const v = new Viaje(T(415), DEP).quieto(45).ir(A).quieto(10).ir(D).quieto(8).ir(B).quieto(6).ir({ lat: -34.66, lng: -58.41 })
+      expect(faltanConD(v.puntos, { 1: 'entregada', 2: 'entregada' }).nodos.map(resumen)).toEqual(['d125', 3])
+    })
+
+    it('cargando la vuelta 1 en el depósito con D cancelada: le falta la carga', () => {
+      const v = new Viaje(T(425), DEP).quieto(10)
+      expect(faltanConD(v.puntos, { 4: 'no_entregada' }, T(435)).nodos.map(resumen)).toEqual(['d67', 1, 2, 'd125', 3])
+    })
+  })
+
+  it('antes de la citación, la carga se cuenta desde la citación y no desde ahora', () => {
+    // Llegó 6:40; son las 6:50. Sale 7:00 + 77 = 8:17 y llega a A (10 min) a las 8:27.
+    const v = new Viaje(T(400), DEP).quieto(10)
+    const ahora = T(410)
+    const { nodos, enCliente } = faltan(v.puntos, {}, ahora)
+    expect(nodos[0]).toEqual({ tipo: 'deposito', cargaMin: 77, desde: T(420) })
+    const eta = calcularEtaVivo({ ahora, fecha: FECHA, inicioMin: 420, pagasMin: 480, redondeo: { tipo: 'exacto' }, costoHoraExtra: 60_000, trafico: [], nodos, segundos: [0, 600, 600, 600, 600], enCliente, finModo: 'ultima_entrega' })
+    expect(Math.round((eta.paradas[0].llegada - T(0)) / 60_000)).toBe(507)
+    // Ya cargando (7:15): lo que queda de los 77, sin esperar.
+    const cargando = faltan(new Viaje(T(400), DEP).quieto(35).puntos, {}, T(435)).nodos
+    const eta2 = calcularEtaVivo({ ahora: T(435), fecha: FECHA, inicioMin: 420, pagasMin: 480, redondeo: { tipo: 'exacto' }, costoHoraExtra: 60_000, trafico: [], nodos: cargando, segundos: [0, 600, 600, 600, 600], enCliente: null, finModo: 'ultima_entrega' })
+    expect(Math.round((eta2.paradas[0].llegada - T(0)) / 60_000)).toBe(507)
+    // Prendió la app en camino (6:45, a 2 km del depósito): va, y carga desde la citación.
+    const enCamino = new Viaje(T(405), { lat: -34.69, lng: -58.42 }).ir({ lat: -34.68, lng: -58.42 })
+    expect(faltan(enCamino.puntos).nodos.map(resumen)).toEqual(['d77', 1, 2, 'd93', 3])
+  })
+
   it('la ETA de C suma el regreso, la carga y el manejo', () => {
     const v = new Viaje(T(415), DEP).quieto(45).ir(A).quieto(10).ir(B).quieto(6)
     const ahora = v.t + 1000

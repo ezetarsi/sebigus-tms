@@ -1002,8 +1002,11 @@ export function minutoDelDia(fecha: string, ms: number): number {
 
 // ───────────────────────────── ETA en vivo ─────────────────────────────
 
-/** Un nodo de lo que falta: una parada o el depósito (volver a cargar / terminar ahí). */
-export type NodoEta = { tipo: 'parada'; id: number; atencionMin: number; ventanas: Ventana[]; etaPlan: number | null } | { tipo: 'deposito'; cargaMin: number }
+/**
+ * Un nodo de lo que falta: una parada o el depósito (volver a cargar / terminar ahí). `desde` (ms):
+ * la carga no empieza antes (la citación, si todavía no es la hora).
+ */
+export type NodoEta = { tipo: 'parada'; id: number; atencionMin: number; ventanas: Ventana[]; etaPlan: number | null } | { tipo: 'deposito'; cargaMin: number; desde?: number }
 
 /** Una parada como la necesita la ETA en vivo. */
 export type ParadaEta = {
@@ -1039,7 +1042,11 @@ export function cargasPorVuelta(cargaMin: number, cargaMinPorBulto: number, para
  *   la que seguía en el orden (o se quedó por lo menos la mitad de lo que lleva atenderla): pasar
  *   por al lado de un cliente que viene después no lo saca de la ETA.
  * - Si la primera que falta es de una vuelta que todavía no cargó, antes va el depósito: el regreso
- *   y la carga planificada de esa vuelta. Si está en el depósito cargando, la carga que le falta.
+ *   y la carga planificada de esa vuelta. Si está en el depósito cargando, la carga que le falta
+ *   (desde la citación si todavía no es la hora). Antes de la citación, si todavía no pasó por el
+ *   depósito, también: ir y cargar desde la citación.
+ * - "Todavía no cargó" se decide con las vueltas anteriores a esa, no con todo lo cerrado: una parada
+ *   de una vuelta posterior que se cerró antes de tiempo (un cliente que canceló) no la saltea.
  */
 export function pendientesEta(d: {
   paradas: ParadaEta[]
@@ -1074,27 +1081,37 @@ export function pendientesEta(d: {
 
   const nodos: NodoEta[] = []
   const coords: { lat: number; lng: number }[] = []
-  const deposito = (cargaMin: number) => {
+  const deposito = (cargaMin: number, desde?: number) => {
     if (!d.deposito) return
-    nodos.push({ tipo: 'deposito', cargaMin })
+    nodos.push(desde != null ? { tipo: 'deposito', cargaMin, desde } : { tipo: 'deposito', cargaMin })
     coords.push(d.deposito)
   }
 
   // ¿Le falta pasar por el depósito antes de la primera?
   const primera = orden[0]
   if (primera && !actual) {
-    const vueltaHecha = Math.max(0, ...enOrden.filter((p) => hechas.has(p.id)).map((p) => p.vuelta))
-    if (primera.vuelta > vueltaHecha) {
-      const ultimoCierre = Math.max(0, ...enOrden.filter((p) => hechas.has(p.id)).map((p) => visita.get(p.id)?.salida ?? p.salidaBoton ?? 0))
-      const enDeposito = r.vueltas.at(-1)
-      if (enDeposito?.llegadaDeposito != null && enDeposito.salida == null) {
-        // Está en el depósito: le falta lo que queda de la carga de esta vuelta.
-        const cargando = (d.ahora - Math.max(enDeposito.llegadaDeposito, d.citacion)) / 60_000
-        deposito(Math.max(0, cargaDe(primera.vuelta) - Math.max(0, cargando)))
-      } else if (vueltaHecha > 0 && !(enDeposito?.salida != null && enDeposito.salida >= ultimoCierre)) {
-        // Terminó la vuelta anterior y no volvió a cargar: vuelve al depósito y carga.
-        deposito(cargaDe(primera.vuelta))
+    // Cuándo terminó las vueltas anteriores: lo que dice el GPS, si no el botón. Una parada sin
+    // entregar que no se visitó (canceló el cliente) no dice nada de dónde anda el camión.
+    const cierre = (p: ParadaEta) => visita.get(p.id)?.salida ?? (p.estado === 'no_entregada' ? 0 : (p.salidaBoton ?? 0))
+    const anteriores = enOrden.filter((p) => p.vuelta < primera.vuelta)
+    const terminoAnteriores = Math.max(0, ...anteriores.map(cierre))
+    const ultima = r.vueltas.at(-1)
+    if (ultima?.llegadaDeposito != null && ultima.salida == null) {
+      // Está en el depósito: le falta lo que queda de la carga de esa vuelta, contada desde la
+      // citación. Salvo que haya vuelto a mitad de la vuelta: ya había salido a hacerla (después de
+      // terminar las anteriores; en la primera, cualquier salida).
+      const salioAntes = r.vueltas.at(-2)?.salida ?? null
+      const volvioAMitad = salioAntes != null && (!anteriores.length || (terminoAnteriores > 0 && salioAntes >= terminoAnteriores))
+      if (!volvioAMitad) {
+        const desde = Math.max(ultima.llegadaDeposito, d.citacion)
+        deposito(Math.max(0, cargaDe(primera.vuelta) - Math.max(0, d.ahora - desde) / 60_000), desde)
       }
+    } else if (anteriores.length) {
+      // Terminó la vuelta anterior y no volvió a cargar después: vuelve al depósito y carga.
+      if (!(ultima?.salida != null && ultima.salida >= terminoAnteriores)) deposito(cargaDe(primera.vuelta))
+    } else if (!r.vueltas.length && d.ahora < d.citacion) {
+      // Prendió la app en camino al depósito, antes de la citación: va y carga desde la citación.
+      deposito(cargaDe(primera.vuelta), d.citacion)
     }
   }
   let vuelta = primera?.vuelta ?? null
@@ -1151,6 +1168,7 @@ export function calcularEtaVivo(d: {
       t += manejo({ duracion: [[0, libre], [libre, 0]], distancia: [[0, 0], [0, 0]] }, d.trafico, 0, 1, t)
     }
     if (n.tipo === 'deposito') {
+      if (n.desde != null) t = Math.max(t, aMin(n.desde))
       t += n.cargaMin
       return
     }
