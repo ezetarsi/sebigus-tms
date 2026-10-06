@@ -255,7 +255,7 @@ function PantallaJornada({ sesion, oscuro, alternarTema, alVencer, alSalir }: { 
             <BotonGrande chico className="max-w-xs" icono={<RefreshCw className="size-5" />} onClick={() => void recargar()}>
               Probar de nuevo
             </BotonGrande>
-            <button className="text-base text-suave underline" onClick={alSalir}>
+            <button className="min-h-12 px-3 text-base text-suave underline" onClick={alSalir}>
               Entrar con otro código
             </button>
           </>
@@ -299,7 +299,7 @@ function PantallaJornada({ sesion, oscuro, alternarTema, alVencer, alSalir }: { 
             </div>
           </div>
           <ChipEnvio c={c} token={sesion.token} jornadaId={sesion.jornadaId} alTocar={() => setHoja('pendientes')} />
-          <button onClick={() => setHoja('menu')} className="flex size-11 items-center justify-center rounded-full bg-superficie-2 active:scale-95" aria-label="Menú">
+          <button onClick={() => setHoja('menu')} className="flex size-12 items-center justify-center rounded-full bg-superficie-2 active:scale-95" aria-label="Menú">
             <Menu className="size-6" />
           </button>
         </div>
@@ -376,7 +376,7 @@ function PantallaJornada({ sesion, oscuro, alternarTema, alVencer, alSalir }: { 
               alNoPude={() => abrir('nopude')}
               cerca={!!gps.posicion && actual.destino.lat != null && actual.destino.lng != null && metrosEntre(gps.posicion, { lat: actual.destino.lat, lng: actual.destino.lng }) < 120}
             />
-            <button onClick={() => setHoja('paradas')} className="mt-3 flex w-full items-center justify-center gap-2 py-2 text-base font-semibold text-suave">
+            <button onClick={() => setHoja('paradas')} className="mt-2 flex min-h-12 w-full items-center justify-center gap-2 text-base font-semibold text-suave">
               <Route className="size-5" /> Ver toda la ruta ({pr.total - pr.cerradas} por hacer)
             </button>
           </>
@@ -460,7 +460,7 @@ function TarjetaInicio({ j, alIniciar, alVerRuta }: { j: MiJornada; alIniciar: (
       <BotonGrande icono={<Play className="size-7 fill-current" />} onClick={alIniciar}>
         Iniciar jornada
       </BotonGrande>
-      <button onClick={alVerRuta} className="flex w-full items-center justify-center gap-2 py-1 text-base font-semibold text-suave">
+      <button onClick={alVerRuta} className="flex min-h-12 w-full items-center justify-center gap-2 text-base font-semibold text-suave">
         <Route className="size-5" /> Ver las paradas
       </button>
     </div>
@@ -621,7 +621,7 @@ function PantallaFin({ j, c, alSalir, alVerPendientes, hoja }: { j: MiJornada; c
           <Cifra icono={<Clock className="size-5" />} valor={j.finReal ? horaDe(j.finReal) : '—'} texto={pago != null ? `fin · ${duracion(pago)} pagas` : 'hora de fin'} />
           <Cifra icono={<Flag className="size-5" />} valor={gastos ? pesosExactos(gastos) : '—'} texto="gastos" />
         </div>
-        {pr.noEntregadas > 0 && <p className="mt-4 text-base text-suave">{pr.noEntregadas === 1 ? '1 parada quedó' : `${pr.noEntregadas} paradas quedaron`} sin entregar: logística las vuelve a programar.</p>}
+        {pr.noEntregadas > 0 && <p className="mt-4 text-base text-suave">{pr.noEntregadas === 1 ? '1 parada quedó sin entregar: logística la vuelve a programar.' : `${pr.noEntregadas} paradas quedaron sin entregar: logística las vuelve a programar.`}</p>}
       </div>
 
       {noGuardadas > 0 && (

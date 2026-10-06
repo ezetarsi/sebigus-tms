@@ -102,7 +102,8 @@ export function ChipEnvio({ c, token, jornadaId, alTocar }: { c: EstadoCola; tok
   const noGuardadas = rechazadasDeVerdad(c).length
   // "En espera" si logística está cambiando esta jornada, o si todo lo que falta es de otra que está en espera.
   const enEspera = !!pausaDe(c, jornadaId) || (n > 0 && c.items.every((it) => esperaConfirmacion(c, it)))
-  const base = 'flex h-10 items-center gap-1.5 rounded-full px-3 text-sm font-bold active:scale-95'
+  // 48 px de alto: se toca con guantes.
+  const base = 'flex h-12 items-center gap-1.5 rounded-full px-3.5 text-sm font-bold active:scale-95'
   if (c.tokenVencido === token)
     return (
       <button onClick={alTocar} className={cn(base, 'bg-rojo/15 text-rojo')}>
@@ -213,7 +214,7 @@ export function HojaPendientes({ c, j, abierta, alCerrar }: { c: EstadoCola; j: 
               </div>
               <div className="mt-2 flex gap-2">
                 {!sinFoto && (
-                  <button onClick={() => void cola.reintentar(it.seq!)} className="flex h-11 flex-1 items-center justify-center gap-1.5 rounded-xl bg-superficie-2 font-semibold active:scale-95">
+                  <button onClick={() => void cola.reintentar(it.seq!)} className="flex h-12 flex-1 items-center justify-center gap-1.5 rounded-xl bg-superficie-2 font-semibold active:scale-95">
                     <RefreshCw className="size-4" /> Reintentar
                   </button>
                 )}
@@ -222,7 +223,7 @@ export function HojaPendientes({ c, j, abierta, alCerrar }: { c: EstadoCola; j: 
                     if (!sinFoto && !window.confirm('¿Ya le avisaste a logística? Esto se borra del teléfono.')) return
                     void cola.olvidar(it.seq!)
                   }}
-                  className="flex h-11 flex-1 items-center justify-center gap-1.5 rounded-xl border-2 border-borde font-semibold active:scale-95"
+                  className="flex h-12 flex-1 items-center justify-center gap-1.5 rounded-xl border-2 border-borde font-semibold active:scale-95"
                 >
                   <Check className="size-4" /> Entendido
                 </button>
