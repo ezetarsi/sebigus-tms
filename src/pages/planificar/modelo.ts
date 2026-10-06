@@ -5,8 +5,8 @@
  */
 import type { JornadaPlan, VueltaPlan } from '@shared/optimizador/tipos'
 import type { FueraDelMapa, TipoEntrega } from '@shared/alcance'
-import { claveVuelta } from '@shared/planes/armar'
-import type { AsignacionJornada, DestinoFueraDelMapa, DestinoPlan, ItemAsignacion, MatrizPlan, ParadaDia, PedidoPlan } from '@shared/planes/tipos'
+import { asignacionDeParadas, claveVuelta } from '@shared/planes/armar'
+import type { AsignacionJornada, DestinoFueraDelMapa, DestinoPlan, ItemAsignacion, MatrizPlan, ParadaDia, PedidoPlan, PlanDia } from '@shared/planes/tipos'
 
 export type Asig = AsignacionJornada[]
 
@@ -249,7 +249,31 @@ export function leerClaveVuelta(clave: string): { destinoIds: number[]; vuelve: 
   return { destinoIds: lista ? lista.split(',').map(Number) : [], vuelve: tipo === 'v' }
 }
 
-// ───────────────────────────── Plan guardado ─────────────────────────────
+// ───────────────────────────── Planes guardados ─────────────────────────────
+
+/**
+ * Lo que se ve mientras no está la matriz: los planes guardados de cada jornada, con los ids de
+ * destino (el servidor los guarda con el id de la parada) y sólo de las jornadas que en pantalla
+ * siguen igual que lo guardado (si cambiaron, esos números ya no son de lo que se ve).
+ */
+export function planesGuardados(dia: Pick<PlanDia, 'jornadas' | 'paradas'>, vista: Asig): Map<number, JornadaPlan> {
+  const destinoDeParada = new Map(dia.paradas.map((p) => [String(p.id), p.destinoId]))
+  const guardada = asignacionDeParadas(dia.jornadas, dia.paradas)
+  const salida = new Map<number, JornadaPlan>()
+  for (const j of dia.jornadas) {
+    if (!j.plan) continue
+    const enPantalla = vista.find((a) => a.jornadaId === j.id) ?? { jornadaId: j.id, vueltas: [] }
+    const enServidor = guardada.find((a) => a.jornadaId === j.id) ?? { jornadaId: j.id, vueltas: [] }
+    if (!iguales([enPantalla], [enServidor])) continue
+    const ids = j.plan.vueltas.flatMap((v) => v.paradas.map((p) => p.id))
+    if (ids.some((id) => !destinoDeParada.has(id))) continue
+    salida.set(j.id, {
+      ...j.plan,
+      vueltas: j.plan.vueltas.map((v) => ({ ...v, paradas: v.paradas.map((p) => ({ ...p, id: String(destinoDeParada.get(p.id)) })) })),
+    })
+  }
+  return salida
+}
 
 /** El plan de una jornada como lo guarda el servidor: con el id de la parada en vez del destino. */
 export function planConIdsDeParada(plan: JornadaPlan, jornadaId: number, paradas: Pick<ParadaDia, 'id' | 'jornadaId' | 'destinoId'>[]): JornadaPlan {

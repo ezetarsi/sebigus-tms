@@ -5,7 +5,7 @@
 import { describe, expect, it } from 'vitest'
 import { evaluarJornada } from '@shared/optimizador/evaluar'
 import type { JornadaOpt, JornadaPlan, ParadaOpt } from '@shared/optimizador/tipos'
-import type { DestinoFueraDelMapa, DestinoPlan, PedidoPlan } from '@shared/planes/tipos'
+import type { DestinoFueraDelMapa, DestinoPlan, PedidoPlan, PlanDia } from '@shared/planes/tipos'
 import {
   adentro,
   alternarFija,
@@ -25,6 +25,7 @@ import {
   numeroDeVuelta,
   ordenMasCorto,
   planConIdsDeParada,
+  planesGuardados,
   quitar,
   reemplazarVueltas,
   sumar,
@@ -320,7 +321,7 @@ describe('lo que vale para ciertos puntos (matriz y dibujo por calle)', () => {
   })
 })
 
-describe('plan guardado', () => {
+describe('planes guardados (mientras no está la matriz)', () => {
   const parada = (id: number, jornadaId: number, destinoId: number, orden: number) => ({ id, jornadaId, destinoId, vuelta: 1, orden, fija: false, ordenFijo: false, etaLlegada: null, etaSalida: null, estado: 'pendiente' })
   const plan = (jornadaId: number, ids: string[]) =>
     ({
@@ -328,7 +329,30 @@ describe('plan guardado', () => {
       vueltas: [{ numero: 1, paradas: ids.map((id, i) => ({ id, llegada: 480 + i * 30, inicio: 480 + i * 30, salida: 490 + i * 30 })) }],
     }) as unknown as JornadaPlan
   // El servidor guarda el plan con el id de la PARADA (501, 502), no el del destino (10, 11).
-  const dia = { paradas: [parada(501, 1, 10, 1), parada(502, 1, 11, 2), parada(601, 2, 20, 1)] }
+  const dia = {
+    jornadas: [
+      { id: 1, plan: plan(1, ['501', '502']) },
+      { id: 2, plan: plan(2, ['601']) },
+    ],
+    paradas: [parada(501, 1, 10, 1), parada(502, 1, 11, 2), parada(601, 2, 20, 1)],
+  } as unknown as Pick<PlanDia, 'jornadas' | 'paradas'>
+  const vista: Asig = [
+    { jornadaId: 1, vueltas: [[it_(10), it_(11)]] },
+    { jornadaId: 2, vueltas: [[it_(20)]] },
+  ]
+
+  it('traen el id del destino (la ruta, la línea de tiempo y la tarjeta los buscan por destino)', () => {
+    const ps = planesGuardados(dia, vista)
+    expect(ps.get(1)!.vueltas[0].paradas.map((p) => p.id)).toEqual(['10', '11'])
+    expect(ps.get(2)!.vueltas[0].paradas.map((p) => p.id)).toEqual(['20'])
+  })
+
+  it('un camión que cambió en pantalla no muestra los números viejos', () => {
+    const ps = planesGuardados(dia, [{ jornadaId: 1, vueltas: [[it_(11), it_(10)]] }, vista[1]])
+    expect(ps.has(1)).toBe(false)
+    expect(ps.has(2)).toBe(true)
+  })
+
   it('al guardar, el plan que devuelve el servidor (por destino) queda como lo guarda él (por parada)', () => {
     const conIds = planConIdsDeParada(plan(1, ['10', '11']), 1, dia.paradas)
     expect(conIds.vueltas[0].paradas.map((p) => p.id)).toEqual(['501', '502'])

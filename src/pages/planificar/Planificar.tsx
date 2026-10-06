@@ -778,6 +778,11 @@ function Encabezado({
           <ChevronRight className="size-4" />
         </Boton>
       </div>
+      {dia && !plan.matriz && !plan.error && (
+        <div className="mt-2 flex items-center gap-1.5 text-[11px] text-tenue" aria-live="polite">
+          <Loader2 className="size-3 animate-spin" /> Calculando los tiempos de viaje: los números son los del último guardado.
+        </div>
+      )}
       {dia?.plan.historico && dia.referencia.length > 0 && (
         <div className="mt-2 flex gap-1.5 rounded-lg bg-celeste/10 px-2.5 py-1.5 text-[11px] text-celeste">
           <History className="mt-px size-3.5 shrink-0" />

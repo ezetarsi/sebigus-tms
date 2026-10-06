@@ -18,7 +18,7 @@ import { contextoEvaluacion, evaluarAsignacionDia, resumir, vuelveAlDeposito } f
 import type { GeometriaVuelta, MatrizPlan, ResumenPlan } from '@shared/planes/tipos'
 import { api } from '@/lib/api'
 import { ID_PESTANA, useVivo } from '@/lib/vivo'
-import { claveDibujo, firmaPuntos, leerClaveVuelta, matrizVigente, ubicaciones, type FirmaPuntos, type Ubicacion } from './modelo'
+import { claveDibujo, firmaPuntos, leerClaveVuelta, matrizVigente, planesGuardados, ubicaciones, type FirmaPuntos, type Ubicacion } from './modelo'
 import { SincroPlan, type Metodo } from './sincro'
 
 export type { EstadoGuardado } from './sincro'
@@ -190,7 +190,8 @@ export function usePlan(fecha: string) {
   const ultimaMedicion = useRef(0)
   const planes = useMemo<Map<number, JornadaPlan>>(() => {
     if (!dia) return new Map()
-    if (!cx) return new Map(dia.jornadas.filter((j) => j.plan).map((j) => [j.id, j.plan!]))
+    // Sin matriz todavía: lo guardado (con los ids de destino), de los camiones que siguen igual.
+    if (!cx) return planesGuardados(dia, vista)
     const t0 = performance.now()
     const r = evaluarAsignacionDia(cx, vista)
     ultimaMedicion.current = performance.now() - t0
