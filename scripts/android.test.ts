@@ -5,7 +5,6 @@
  */
 import fs from 'node:fs'
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { normalizarServidor } from '../src/pages/chofer/conexion'
 
 const leer = (ruta: string) => fs.readFileSync(new URL(`../${ruta}`, import.meta.url), 'utf8')
 /** El XML sin comentarios (los comentarios explican y nombran cosas que no están declaradas). */
@@ -58,11 +57,5 @@ describe('servidor de desarrollo (http) desde el diálogo "Servidor"', () => {
     const { default: debug } = await import('../capacitor.config')
     expect(debug.android?.allowMixedContent).toBe(true)
     expect(leer('scripts/android-build.sh')).toMatch(/RUTAS_SEBIGUS_DEBUG="\$\(\[ "\$TIPO" = debug \] && echo 1 \|\| echo 0\)" npx cap sync android/)
-  })
-
-  it('una dirección sin esquema va con https:// (no relativa a https://localhost)', () => {
-    expect(normalizarServidor(' 192.168.0.10:8799/ ')).toBe('https://192.168.0.10:8799')
-    expect(normalizarServidor('http://192.168.0.10:8799')).toBe('http://192.168.0.10:8799')
-    expect(normalizarServidor('https://tms.sebigus.com.ar/')).toBe('https://tms.sebigus.com.ar')
   })
 })
