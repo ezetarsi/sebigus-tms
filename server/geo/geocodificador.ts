@@ -445,9 +445,10 @@ export class GeocodificadorEncadenado implements Geocodificador {
       if (salida.some((s) => metrosEntre(s, c) < 25)) return
       salida.push(c)
     }
-    const zonas: (Zona | null)[] = p.esCaba || p.partido || p.localidad || p.provincia ? await this.zonas(p) : [{ provincia: '02', etiqueta: 'CABA' }, { provincia: '06', etiqueta: 'provincia de Buenos Aires' }, null]
     if (this.opciones.orden.includes('georef')) {
       try {
+        // Las zonas también le preguntan a Georef (la localidad): si está caído, queda Nominatim.
+        const zonas: (Zona | null)[] = p.esCaba || p.partido || p.localidad || p.provincia ? await this.zonas(p) : [{ provincia: '02', etiqueta: 'CABA' }, { provincia: '06', etiqueta: 'provincia de Buenos Aires' }, null]
         for (const zona of zonas) {
           for (const v of variantesCalle(p.nombreCalle)) {
             const lista = await this.direccionesGeoref(this.consultas(v.texto, p)[0], zona, 10)

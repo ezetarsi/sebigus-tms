@@ -155,6 +155,7 @@ const fetchFalso: typeof fetch = async (entrada) => {
   if (url.hostname === 'nominatim.falso') {
     const texto = q.get('q') ?? ''
     if (texto.startsWith('COLECTORA ESTE')) return json([{ lat: '-34.35', lon: '-58.78', display_name: 'Colectora Este 2348, Escobar, Buenos Aires', addresstype: 'building' }])
+    if (texto.startsWith('BELGRANO 100, GLEW')) return json([{ lat: '-34.886', lon: '-58.383', display_name: 'Belgrano 100, Glew, Almirante Brown, Buenos Aires', addresstype: 'building' }])
     return json([])
   }
   return new Response('no', { status: 404 })
@@ -251,6 +252,25 @@ describe('GeocodificadorEncadenado', () => {
     expect(dentroDeAmba(-35.57, -58.01)).toBe(false) // Chascomús
     const r = await geo.geocodificar({ texto: 'JOSÉ MARTI 1645, -, ZARATE' })
     expect(r).toMatchObject({ fuente: 'georef', precision: 'exacta', dudosa: false, departamento: 'Zárate' })
+  })
+
+  it('buscar con Georef caído igual ofrece lo de Nominatim (aunque la localidad no esté en el diccionario)', async () => {
+    georefCaido = true
+    try {
+      const lista = await geo.buscar('Belgrano 100, Glew')
+      expect(lista).toHaveLength(1)
+      expect(lista[0]).toMatchObject({ fuente: 'nominatim', precision: 'exacta' })
+    } finally {
+      georefCaido = false
+    }
+  })
+
+  it('con GEOCODER=nominatim, buscar no le pregunta nada a Georef', async () => {
+    const soloNominatim = new GeocodificadorEncadenado(database.db, silentLogger, { orden: ['nominatim'], fetch: fetchFalso, georefUrl: 'http://georef.falso/api', nominatimUrl: 'http://nominatim.falso', pausaNominatimMs: 0 })
+    const antes = llamadas.length
+    const lista = await soloNominatim.buscar('Belgrano 100, Glew')
+    expect(lista).toHaveLength(1)
+    expect(llamadas.slice(antes).some((l) => l.includes('/api/'))).toBe(false)
   })
 
   it('buscar devuelve candidatos sin repetir, los del AMBA primero', async () => {
