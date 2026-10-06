@@ -15,6 +15,13 @@
       "when": 1791236355469,
       "tag": "0001_modulos",
       "breakpoints": true
+    },
+    {
+      "idx": 2,
+      "version": "7",
+      "when": 1791246547293,
+      "tag": "0002_seguimiento",
+      "breakpoints": true
     }
   ]
 }

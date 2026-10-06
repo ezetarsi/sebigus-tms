@@ -1,0 +1,243 @@
+/**
+ * Los datos de En vivo: el estado del día, el detalle de cada jornada (recorridos, hitos, estados) y
+ * todo lo que llega por SSE al instante (posiciones, seguimiento recalculado, ruta por las calles,
+ * hitos, latidos, alertas). También mide la latencia de punta a punta: hora del punto en el
+ * teléfono → llegada acá.
+ */
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { toast } from 'sonner'
+import { get } from '@/lib/api'
+import { useDatos } from '@/lib/useDatos'
+import { useVivo } from '@/lib/vivo'
+import type { DetalleJornada, EstadoVivo, JornadaVivo, NivelAlerta, ProximaVivo, ResumenLiviano } from '@shared/chofer'
+import type { HitoSeguimiento, LatidoGps } from '@shared/seguimiento'
+
+export type Objetivo = { lat: number; lng: number; rumbo: number | null; ts: number }
+
+export type Aviso = {
+  clave: string
+  jornadaId: number
+  nivel: NivelAlerta
+  texto: string
+  ts: string
+  activa?: boolean
+  /** 'alerta' | 'hito' (lo que detectó el GPS: llegadas, salidas…). */
+  clase: 'alerta' | 'hito'
+}
+
+type EventoPosicion = { jornadaId: number; lat: number; lng: number; ts: string; velocidad: number | null; rumbo: number | null; precision: number | null; bateria?: number | null }
+
+const TEXTO_HITO: Partial<Record<HitoSeguimiento['tipo'], string>> = {
+  llegada_deposito: 'Llegó al depósito',
+  salida_deposito: 'Salió del depósito',
+  regreso_deposito: 'Volvió al depósito',
+  llegada_parada: 'Llegó a',
+  salida_parada: 'Salió de',
+  parada_no_planificada: 'Parada no planificada',
+  desvio: 'Se desvió de la ruta',
+  exceso_velocidad: 'Exceso de velocidad',
+  fuera_de_secuencia: 'Entregó fuera de secuencia',
+  gps_apagado: 'GPS apagado',
+  app_cerrada: 'App cerrada',
+}
+
+function avisoDeHito(id: number, h: Pick<HitoSeguimiento, 'tipo' | 'clave' | 'ts' | 'paradaId'>, d: DetalleJornada | undefined): Aviso {
+  const parada = h.paradaId != null ? d?.paradas.find((p) => p.id === h.paradaId)?.nombre : null
+  const texto = `${TEXTO_HITO[h.tipo] ?? h.tipo}${parada ? ` ${h.tipo.endsWith('_parada') ? '' : '· '}${parada}` : ''}`
+  return { clave: `hito:${id}:${h.clave}`, jornadaId: id, nivel: 'info', texto, ts: new Date(h.ts).toISOString(), clase: 'hito' }
+}
+
+/** Latencias medidas (ms): punto en el teléfono → evento en esta pantalla. */
+export const latencias: number[] = []
+
+export function useEnVivo(fecha: string) {
+  const { datos: estado, setDatos, recargar, cargando, error } = useDatos<EstadoVivo>(`/api/vivo/estado?fecha=${fecha}`)
+  const [detalles, setDetalles] = useState<Map<number, DetalleJornada>>(new Map())
+  const [objetivos, setObjetivos] = useState<Map<number, Objetivo>>(new Map())
+  const [rutas, setRutas] = useState<Map<number, [number, number][]>>(new Map())
+  const [feed, setFeed] = useState<Aviso[]>([])
+  const [conectado, setConectado] = useState(false)
+  const [latencia, setLatencia] = useState<{ p50: number; p95: number; n: number } | null>(null)
+  const jornadas = useMemo(() => estado?.jornadas ?? [], [estado])
+  const porId = useMemo(() => new Map(jornadas.map((j) => [j.id, j])), [jornadas])
+  const porIdRef = useRef(porId)
+  porIdRef.current = porId
+  const detallesRef = useRef(detalles)
+  detallesRef.current = detalles
+
+  const cargarDetalle = useCallback(async (id: number) => {
+    try {
+      const d = await get<DetalleJornada>(`/api/vivo/jornadas/${id}`)
+      recordarNombres(d)
+      setDetalles((m) => new Map(m).set(id, d))
+      // Lo que ya detectó el GPS hoy, al feed (si no estaba).
+      const avisos = d.hitos.filter((h) => TEXTO_HITO[h.tipo]).map((h) => avisoDeHito(id, { ...h, ts: Date.parse(h.ts) }, d))
+      setFeed((f) => {
+        const ya = new Set(f.map((a) => a.clave))
+        const nuevos = avisos.filter((a) => !ya.has(a.clave))
+        return nuevos.length ? [...f, ...nuevos].sort((a, b) => Date.parse(b.ts) - Date.parse(a.ts)).slice(0, 150) : f
+      })
+    } catch {
+      /* con la próxima actualización */
+    }
+  }, [])
+
+  const ids = jornadas.map((j) => j.id).join(',')
+  useEffect(() => {
+    setDetalles(new Map())
+    setObjetivos(new Map())
+    setRutas(new Map())
+    setFeed([])
+  }, [fecha])
+  useEffect(() => {
+    for (const id of ids ? ids.split(',').map(Number) : []) void cargarDetalle(id)
+  }, [ids, cargarDetalle])
+
+  // El estado se vuelve a pedir cada 20 s (alertas que dependen de la hora); los detalles cada 90 s.
+  useEffect(() => {
+    const t = setInterval(() => void recargar(), 20_000)
+    const d = setInterval(() => {
+      for (const id of porIdRef.current.keys()) void cargarDetalle(id)
+    }, 90_000)
+    return () => {
+      clearInterval(t)
+      clearInterval(d)
+    }
+  }, [recargar, cargarDetalle])
+
+  // Posición inicial y ruta viva de cada camión (de la API; después, de los eventos).
+  useEffect(() => {
+    setObjetivos((prev) => {
+      const m = new Map(prev)
+      for (const j of jornadas) {
+        const u = j.ultimaPosicion
+        const ya = m.get(j.id)
+        if (u && (!ya || Date.parse(u.ts) > ya.ts)) m.set(j.id, { lat: u.lat, lng: u.lng, rumbo: u.rumbo, ts: Date.parse(u.ts) })
+      }
+      for (const id of [...m.keys()]) if (!jornadas.some((j) => j.id === id)) m.delete(id)
+      return m
+    })
+    setRutas((prev) => {
+      const m = new Map(prev)
+      for (const j of jornadas) if (j.rutaViva && !m.has(j.id)) m.set(j.id, j.rutaViva)
+      for (const j of jornadas) if (j.estado === 'terminada') m.delete(j.id)
+      return m
+    })
+    // Alertas activas al feed (una vez por clave).
+    setFeed((f) => {
+      const ya = new Set(f.map((a) => a.clave))
+      const nuevas: Aviso[] = jornadas.flatMap((j) => j.alertas.filter((a) => !ya.has(a.clave)).map((a) => ({ ...a, ts: a.desde ?? new Date().toISOString(), activa: true, clase: 'alerta' as const })))
+      const activas = new Set(jornadas.flatMap((j) => j.alertas.map((a) => a.clave)))
+      return [...nuevas, ...f.map((a) => (a.activa && !activas.has(a.clave) ? { ...a, activa: false } : a))].slice(0, 150)
+    })
+  }, [jornadas])
+
+  const recarga = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const programarRecarga = useCallback(() => {
+    if (recarga.current) clearTimeout(recarga.current)
+    recarga.current = setTimeout(() => void recargar(), 500)
+  }, [recargar])
+
+  const cambiarJornada = useCallback(
+    (id: number, fn: (j: JornadaVivo) => JornadaVivo) => setDatos((est) => (est ? { ...est, jornadas: est.jornadas.map((j) => (j.id === id ? fn(j) : j)) } : est)),
+    [setDatos],
+  )
+
+  useVivo(['vivo'], (e) => {
+    setConectado(true)
+    const id = (e.datos as { jornadaId?: number }).jornadaId
+    if (id == null || !porIdRef.current.has(id)) return
+    if (e.tipo === 'posicion') {
+      const p = e.datos as EventoPosicion
+      const ts = Date.parse(p.ts)
+      latencias.push(Date.now() - ts)
+      if (latencias.length > 200) latencias.shift()
+      setObjetivos((m) => {
+        const ya = m.get(id)
+        if (ya && ya.ts > ts) return m
+        return new Map(m).set(id, { lat: p.lat, lng: p.lng, rumbo: p.rumbo, ts })
+      })
+      setDetalles((m) => {
+        const d = m.get(id)
+        if (!d) return m
+        return new Map(m).set(id, { ...d, recorrido: [...d.recorrido, [p.lng, p.lat, ts]] })
+      })
+      cambiarJornada(id, (j) => ({ ...j, ultimaPosicion: { lat: p.lat, lng: p.lng, ts: p.ts, velocidad: p.velocidad, rumbo: p.rumbo, precision: p.precision, bateria: p.bateria ?? null } }))
+    } else if (e.tipo === 'seguimiento') {
+      const { resumen } = e.datos as { resumen: ResumenLiviano }
+      cambiarJornada(id, (j) => conSeguimiento(j, resumen))
+    } else if (e.tipo === 'ruta-viva') {
+      const { geometria } = e.datos as { geometria: [number, number][] }
+      setRutas((m) => new Map(m).set(id, geometria))
+    } else if (e.tipo === 'latido') {
+      const l = e.datos as LatidoGps & { ts: string }
+      cambiarJornada(id, (j) => (j.seguimiento ? { ...j, seguimiento: { ...j.seguimiento, ultimoLatido: { ...l, ts: Date.parse(l.ts) }, ultimaSenal: Math.max(j.seguimiento.ultimaSenal ?? 0, Date.parse(l.ts)) } } : j))
+    } else if (e.tipo === 'hito') {
+      const { hito } = e.datos as { hito: HitoSeguimiento }
+      const aviso = avisoDeHito(id, hito, detallesRef.current.get(id))
+      setFeed((f) => (f.some((x) => x.clave === aviso.clave) ? f : [aviso, ...f].slice(0, 150)))
+      void cargarDetalle(id)
+    } else if (e.tipo === 'parada' || e.tipo === 'jornada') {
+      programarRecarga()
+      void cargarDetalle(id)
+    } else if (e.tipo === 'alerta') {
+      const a = e.datos as { nivel: NivelAlerta; texto: string; ts: string; clave?: string }
+      setFeed((f) => [{ clave: `ev:${a.clave ?? a.texto}:${a.ts}`, jornadaId: id, nivel: a.nivel, texto: a.texto, ts: a.ts, activa: true, clase: 'alerta' as const }, ...f].slice(0, 150))
+      if (a.nivel !== 'info') toast.warning(a.texto, { description: porIdRef.current.get(id)?.vehiculo, duration: 6000 })
+    }
+  })
+
+  // Latencia: la mediana y el p95 de los últimos puntos.
+  useEffect(() => {
+    const t = setInterval(() => {
+      if (!latencias.length) return
+      const s = [...latencias].slice(-60).sort((a, b) => a - b)
+      setLatencia({ p50: s[Math.floor(s.length / 2)], p95: s[Math.min(s.length - 1, Math.floor(s.length * 0.95))], n: latencias.length })
+    }, 2_000)
+    return () => clearInterval(t)
+  }, [])
+
+  return { estado, jornadas, porId, detalles, objetivos, rutas, feed, conectado, latencia, cargando, error, recargar, cargarDetalle }
+}
+
+/** Mete el resumen del seguimiento en la jornada y recalcula lo que depende de él (próxima, fin, extra). */
+function conSeguimiento(j: JornadaVivo, s: ResumenLiviano): JornadaVivo {
+  const eta = j.estado === 'terminada' ? null : s.eta
+  const actual = s.paradaActualId != null ? { id: s.paradaActualId, nombre: j.actual?.id === s.paradaActualId ? j.actual.nombre : nombreDe(j, s.paradaActualId) } : s.estado === 'en_cliente' ? j.actual : null
+  const sig = eta?.paradas.find((p) => p.id !== actual?.id) ?? null
+  let proximaVivo: ProximaVivo | null = j.proximaVivo
+  if (sig) {
+    const conocida = j.proximaVivo?.id === sig.id ? j.proximaVivo : null
+    proximaVivo = { id: sig.id, nombre: conocida?.nombre ?? nombreDe(j, sig.id), lat: conocida?.lat ?? null, lng: conocida?.lng ?? null, etaPlan: conocida?.etaPlan ?? null, etaVivo: sig.llegada, atrasoMin: sig.atrasoMin, fueraDeVentana: sig.fueraDeVentana }
+  }
+  return {
+    ...j,
+    seguimiento: s,
+    actual,
+    proximaVivo,
+    finProyectado: eta?.finMin ?? j.finProyectado,
+    extraProyectadaMin: eta?.extraMin ?? j.extraProyectadaMin,
+    extraPagaProyectadaMin: eta?.extraPagaMin ?? j.extraPagaProyectadaMin,
+    costoExtraProyectado: eta?.costoExtra ?? j.costoExtraProyectado,
+    atrasoMin: eta ? (eta.paradas[0]?.atrasoMin ?? j.atrasoMin) : j.atrasoMin,
+  }
+}
+
+/** Nombres de las paradas que el cliente ya conoce (los completa el detalle). */
+const nombres = new Map<number, string>()
+export function recordarNombres(d: DetalleJornada) {
+  for (const p of d.paradas) nombres.set(p.id, p.nombre)
+}
+function nombreDe(j: JornadaVivo, id: number): string {
+  return nombres.get(id) ?? (j.proxima?.id === id ? j.proxima.nombre : j.proximaVivo?.id === id ? j.proximaVivo.nombre : '…')
+}
+
+/** Reloj que avanza solo (para "hace 4 s" y las cuentas regresivas). */
+export function useAhora(cadaMs = 1000): number {
+  const [ahora, setAhora] = useState(Date.now())
+  useEffect(() => {
+    const t = setInterval(() => setAhora(Date.now()), cadaMs)
+    return () => clearInterval(t)
+  }, [cadaMs])
+  return ahora
+}

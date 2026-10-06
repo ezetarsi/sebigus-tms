@@ -4,5 +4,5 @@
     "lib": ["ES2023"],
     "types": ["node"]
   },
-  "include": ["server", "shared", "vite.config.ts", "vitest.config.ts"]
+  "include": ["server", "shared", "scripts", "capacitor.config.ts", "vite.config.ts", "vitest.config.ts"]
 }

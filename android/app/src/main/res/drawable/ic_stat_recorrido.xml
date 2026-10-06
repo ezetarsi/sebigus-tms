@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Ícono del aviso fijo mientras se registra el recorrido (blanco, como piden las notificaciones). -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp"
+    android:height="24dp"
+    android:viewportWidth="64"
+    android:viewportHeight="64">
+    <path
+        android:pathData="M14,44 C22,22 34,46 50,20"
+        android:strokeWidth="6"
+        android:strokeColor="#FFFFFFFF"
+        android:strokeLineCap="round"
+        android:fillColor="#00000000" />
+    <path android:fillColor="#FFFFFFFF" android:pathData="M14,44m-7,0a7,7 0,1 1,14 0a7,7 0,1 1,-14 0" />
+    <path android:fillColor="#FFFFFFFF" android:pathData="M50,20m-7,0a7,7 0,1 1,14 0a7,7 0,1 1,-14 0" />
+</vector>

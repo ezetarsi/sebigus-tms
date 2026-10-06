@@ -1,0 +1,917 @@
+/**
+ * Seguimiento automático de una jornada con el GPS: lo que pasó sin que el chofer toque botones.
+ *
+ * `analizarRecorrido` recorre TODAS las posiciones de la jornada (ordenadas por hora) y devuelve:
+ *  - los hitos: llegada al depósito (puntualidad contra la citación), carga, salida y regreso de cada
+ *    vuelta, llegada y salida de cada parada (geocerca + casi quieto), paradas no planificadas,
+ *    desvíos de la ruta planificada, exceso de velocidad, huecos (sin señal / GPS apagado / app
+ *    cerrada), entregas fuera de secuencia y los tramos plan contra real (para calibrar el tráfico);
+ *  - los estados en el tiempo (en depósito, manejando, en cliente, detenido, sin señal…);
+ *  - el recorrido: km filtrando el ruido, velocidad máxima y promedio.
+ *
+ * Es puro y determinístico: si llegan puntos atrasados (estaba sin señal) se vuelve a correr con
+ * todo y da lo mismo que si hubieran llegado a tiempo. `calcularEtaVivo` proyecta las paradas que
+ * faltan desde la posición actual con el mismo modelo de tráfico que el plan (evaluar.ts).
+ */
+import { manejo, factorTrafico, inicioAtencion, redondearExtra } from './optimizador/evaluar'
+import type { FinModo, FranjaTrafico, RedondeoExtra, Ventana } from './optimizador/tipos'
+import { instanteBA } from './tiempo'
+
+// ───────────────────────────── Ajustes ─────────────────────────────
+
+export type AjustesSeguimiento = {
+  /** Radio del depósito (provisorio: el depósito todavía no tiene su ubicación confirmada). */
+  radioDepositoM: number
+  /** Radio de la geocerca de cada parada. */
+  radioParadaM: number
+  /** Tiempo mínimo casi quieto dentro de la geocerca para contar la llegada. */
+  quietoLlegadaSeg: number
+  /** Por debajo de esto (m/s) se considera casi quieto. */
+  velocidadQuietoMs: number
+  /** Quieto fuera de una parada y del depósito más de esto = parada no planificada. */
+  paradaNoPlanificadaMin: number
+  /** Lejos de la ruta planificada más de esto… */
+  desvioM: number
+  /** …durante más de esto = desvío. */
+  desvioMin: number
+  /** Exceso de velocidad. */
+  velocidadMaximaKmh: number
+  excesoMinSeg: number
+  /** Sin datos más de esto = hueco (sin señal, GPS apagado o app cerrada). */
+  huecoSeg: number
+  /** Un punto que llega con este atraso o más: el teléfono estaba sin señal. */
+  atrasoSinSenalSeg: number
+  bateriaBajaPct: number
+  /** Minutos de tolerancia para la llegada a la citación. */
+  toleranciaCitacionMin: number
+  /** Minutos de más (sobre la carga del plan) para avisar carga larga. */
+  cargaLargaMasMin: number
+}
+
+export const AJUSTES_SEGUIMIENTO: AjustesSeguimiento = {
+  radioDepositoM: 250,
+  radioParadaM: 100,
+  quietoLlegadaSeg: 60,
+  velocidadQuietoMs: 2.5,
+  paradaNoPlanificadaMin: 3,
+  desvioM: 500,
+  desvioMin: 2,
+  velocidadMaximaKmh: 90,
+  excesoMinSeg: 20,
+  huecoSeg: 150,
+  atrasoSinSenalSeg: 60,
+  bateriaBajaPct: 20,
+  toleranciaCitacionMin: 10,
+  cargaLargaMasMin: 20,
+}
+
+// ───────────────────────────── Entrada ─────────────────────────────
+
+export type PuntoGps = {
+  /** ms (hora del teléfono). */
+  ts: number
+  lat: number
+  lng: number
+  precision?: number | null
+  /** m/s */
+  velocidad?: number | null
+  rumbo?: number | null
+  bateria?: number | null
+  /** ms en que llegó al servidor. */
+  recibido?: number | null
+}
+
+export type LatidoGps = {
+  ts: number
+  gps: boolean | null
+  primerPlano: boolean | null
+  bateria: number | null
+  red: string | null
+  app: string | null
+  cargando?: boolean | null
+}
+
+export type ParadaSeguimiento = {
+  id: number
+  vuelta: number
+  orden: number
+  nombre: string
+  lat: number | null
+  lng: number | null
+  estado: string
+  /** Lo que marcó el chofer con los botones (ms). */
+  llegadaBoton: number | null
+  salidaBoton: number | null
+  /** Plan (minutos del día). */
+  etaLlegada: number | null
+  etaSalida: number | null
+  manejoPlanMin: number | null
+  metrosPlan: number | null
+}
+
+export type EntradaAnalisis = {
+  fecha: string
+  inicioMin: number
+  cargaMin: number
+  deposito: { lat: number; lng: number } | null
+  /** En el orden del plan (vuelta, orden). */
+  paradas: ParadaSeguimiento[]
+  /** Recorrido planificado por vuelta ([lng, lat]). */
+  planGeometria: [number, number][][] | null
+  trafico: FranjaTrafico[]
+  puntos: PuntoGps[]
+  latidos: LatidoGps[]
+  ahora: number
+  finReal: number | null
+  ajustes: AjustesSeguimiento
+}
+
+// ───────────────────────────── Salida ─────────────────────────────
+
+export type EstadoSeguimiento = 'sin_datos' | 'en_deposito' | 'manejando' | 'en_cliente' | 'detenido' | 'sin_senal' | 'gps_apagado' | 'app_cerrada' | 'terminada'
+
+export const TEXTO_ESTADO: Record<EstadoSeguimiento, string> = {
+  sin_datos: 'Sin datos',
+  en_deposito: 'En depósito',
+  manejando: 'Manejando',
+  en_cliente: 'En cliente',
+  detenido: 'Detenido',
+  sin_senal: 'Sin señal',
+  gps_apagado: 'GPS apagado',
+  app_cerrada: 'App cerrada',
+  terminada: 'Terminó',
+}
+
+export type TipoHito =
+  | 'llegada_deposito'
+  | 'salida_deposito'
+  | 'regreso_deposito'
+  | 'llegada_parada'
+  | 'salida_parada'
+  | 'parada_no_planificada'
+  | 'desvio'
+  | 'exceso_velocidad'
+  | 'sin_senal'
+  | 'gps_apagado'
+  | 'app_cerrada'
+  | 'fuera_de_secuencia'
+  | 'tramo'
+
+export type HitoSeguimiento = {
+  clave: string
+  tipo: TipoHito
+  ts: number
+  /** Fin del intervalo (null = sigue pasando o es un instante). */
+  hasta: number | null
+  paradaId: number | null
+  vuelta: number | null
+  lat: number | null
+  lng: number | null
+  datos: Record<string, unknown>
+}
+
+export type SegmentoEstado = { estado: EstadoSeguimiento; desde: number; hasta: number; paradaId?: number | null }
+
+export type VisitaAuto = { paradaId: number; llegada: number; salida: number | null; minutos: number }
+
+export type VueltaReal = { numero: number; llegadaDeposito: number | null; salida: number | null; regreso: number | null; cargaMin: number | null }
+
+export type TramoReal = {
+  desde: string
+  hasta: number
+  salida: number
+  llegada: number
+  /** Minuto del día de la salida real (para la franja de tráfico). */
+  salidaMin: number
+  realMin: number
+  planMin: number | null
+  libreMin: number | null
+  factorObservado: number | null
+  metros: number
+}
+
+export type ResultadoAnalisis = {
+  hitos: HitoSeguimiento[]
+  segmentos: SegmentoEstado[]
+  visitas: VisitaAuto[]
+  vueltas: VueltaReal[]
+  tramos: TramoReal[]
+  estado: EstadoSeguimiento
+  estadoDesde: number | null
+  /** Parada donde está ahora según el GPS. */
+  paradaActualId: number | null
+  ultimaPosicion: PuntoGps | null
+  metros: number
+  velMaxKmh: number
+  velPromKmh: number
+  citacion: { llegada: number | null; puntualidadMin: number | null }
+  detenido: { desde: number; lat: number; lng: number; minutos: number } | null
+  desvio: { desde: number; metros: number; minutos: number } | null
+  exceso: { desde: number; maxKmh: number } | null
+  fueraDeSecuencia: number[]
+  noPlanificadas: number
+}
+
+// ───────────────────────────── Geometría ─────────────────────────────
+
+export function metrosEntre(a: { lat: number; lng: number }, b: { lat: number; lng: number }): number {
+  const rad = Math.PI / 180
+  const dLat = (b.lat - a.lat) * rad
+  const dLng = (b.lng - a.lng) * rad
+  const s = Math.sin(dLat / 2) ** 2 + Math.cos(a.lat * rad) * Math.cos(b.lat * rad) * Math.sin(dLng / 2) ** 2
+  return 2 * 6_371_000 * Math.asin(Math.sqrt(s))
+}
+
+const M_LAT = 110_540
+const mLng = (lat: number) => 111_320 * Math.cos((lat * Math.PI) / 180)
+
+/** Distancia (m) de un punto a un segmento [a, b] (proyección local, sirve para cientos de metros). */
+export function metrosASegmento(p: { lat: number; lng: number }, a: [number, number], b: [number, number]): number {
+  const kx = mLng(p.lat)
+  const ax = (a[0] - p.lng) * kx
+  const ay = (a[1] - p.lat) * M_LAT
+  const bx = (b[0] - p.lng) * kx
+  const by = (b[1] - p.lat) * M_LAT
+  const dx = bx - ax
+  const dy = by - ay
+  const l2 = dx * dx + dy * dy
+  const t = l2 > 0 ? Math.max(0, Math.min(1, -(ax * dx + ay * dy) / l2)) : 0
+  const x = ax + t * dx
+  const y = ay + t * dy
+  return Math.sqrt(x * x + y * y)
+}
+
+/**
+ * Índice por grilla de los segmentos de una polilínea: la distancia de un punto a la ruta se calcula
+ * mirando sólo las celdas vecinas (miles de puntos contra miles de segmentos, en milisegundos).
+ */
+export class IndiceRuta {
+  private celdas = new Map<string, number[]>()
+  private segs: [[number, number], [number, number]][] = []
+  private readonly dLat: number
+  private readonly dLng: number
+
+  constructor(lineas: [number, number][][], celdaM = 250) {
+    const lat0 = lineas.find((l) => l.length)?.[0]?.[1] ?? -34.6
+    this.dLat = celdaM / M_LAT
+    this.dLng = celdaM / mLng(lat0)
+    for (const l of lineas) {
+      for (let i = 1; i < l.length; i++) {
+        const a = l[i - 1]
+        const b = l[i]
+        const k = this.segs.push([a, b]) - 1
+        const [x0, x1] = [Math.floor(Math.min(a[0], b[0]) / this.dLng), Math.floor(Math.max(a[0], b[0]) / this.dLng)]
+        const [y0, y1] = [Math.floor(Math.min(a[1], b[1]) / this.dLat), Math.floor(Math.max(a[1], b[1]) / this.dLat)]
+        for (let x = x0; x <= x1; x++)
+          for (let y = y0; y <= y1; y++) {
+            const c = `${x}:${y}`
+            const arr = this.celdas.get(c)
+            if (arr) arr.push(k)
+            else this.celdas.set(c, [k])
+          }
+      }
+    }
+  }
+
+  get vacio() {
+    return this.segs.length === 0
+  }
+
+  /** Metros a la ruta; si está a más de ~2 celdas, devuelve Infinity. */
+  distancia(p: { lat: number; lng: number }): number {
+    const cx = Math.floor(p.lng / this.dLng)
+    const cy = Math.floor(p.lat / this.dLat)
+    let min = Infinity
+    const vistos = new Set<number>()
+    for (let x = cx - 2; x <= cx + 2; x++)
+      for (let y = cy - 2; y <= cy + 2; y++) {
+        for (const k of this.celdas.get(`${x}:${y}`) ?? []) {
+          if (vistos.has(k)) continue
+          vistos.add(k)
+          const d = metrosASegmento(p, this.segs[k][0], this.segs[k][1])
+          if (d < min) min = d
+        }
+      }
+    return min
+  }
+}
+
+/** Metros recorridos sin el ruido del GPS: descarta puntos imprecisos y saltos imposibles, y no suma el "temblor" estando quieto. */
+export function kmLimpios(puntos: PuntoGps[]): { metros: number; validos: PuntoGps[] } {
+  let metros = 0
+  let ancla: PuntoGps | null = null
+  let previo: PuntoGps | null = null
+  const validos: PuntoGps[] = []
+  for (const p of puntos) {
+    if (p.precision != null && p.precision > 60) continue
+    if (previo) {
+      const seg = Math.max(1, (p.ts - previo.ts) / 1000)
+      // Más de 150 km/h entre dos puntos: salto del GPS.
+      if (metrosEntre(previo, p) / seg > 42) continue
+    }
+    validos.push(p)
+    previo = p
+    if (!ancla) {
+      ancla = p
+      continue
+    }
+    // Quieto (el GPS dice velocidad ~0): el temblor de la posición no son kilómetros.
+    if (p.velocidad != null && p.velocidad < 0.8) continue
+    // Sólo cuenta cuando se alejó del último punto contado más que el error del GPS.
+    const umbral = Math.max(25, (p.precision ?? 10) * 2, (ancla.precision ?? 10) * 2)
+    const d = metrosEntre(ancla, p)
+    if (d >= umbral) {
+      metros += d
+      ancla = p
+    }
+  }
+  return { metros, validos }
+}
+
+// ───────────────────────────── Análisis ─────────────────────────────
+
+type Zona = { tipo: 'deposito' } | { tipo: 'parada'; id: number } | { tipo: 'ruta' }
+
+type Corrida = { zona: Zona; i0: number; i1: number }
+
+const clave = (z: Zona) => (z.tipo === 'parada' ? `p${z.id}` : z.tipo)
+const minutos = (ms: number) => ms / 60_000
+const r1 = (x: number) => Math.round(x * 10) / 10
+
+/** Velocidad (m/s) de cada punto: la que dio el GPS o la calculada con el anterior (al menos 3 s antes). */
+function velocidades(ps: PuntoGps[]): number[] {
+  const v: number[] = []
+  let ref = 0
+  for (let i = 0; i < ps.length; i++) {
+    const p = ps[i]
+    if (p.velocidad != null && p.velocidad >= 0) {
+      v.push(p.velocidad)
+      continue
+    }
+    while (ref < i - 1 && p.ts - ps[ref + 1].ts >= 3000) ref++
+    const q = ps[ref]
+    const dt = (p.ts - q.ts) / 1000
+    v.push(i > 0 && dt > 0 ? metrosEntre(q, p) / dt : 0)
+  }
+  return v
+}
+
+function mediana(xs: number[]): number {
+  if (!xs.length) return 0
+  const s = [...xs].sort((a, b) => a - b)
+  const m = Math.floor(s.length / 2)
+  return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2
+}
+
+export function analizarRecorrido(e: EntradaAnalisis): ResultadoAnalisis {
+  const aj = e.ajustes
+  const citacion = instanteBA(e.fecha, e.inicioMin).getTime()
+  const { metros, validos: ps } = kmLimpios([...e.puntos].sort((a, b) => a.ts - b.ts))
+  const vel = velocidades(ps)
+  const hitos: HitoSeguimiento[] = []
+  const paradasGeo = e.paradas.filter((p) => p.lat != null && p.lng != null) as (ParadaSeguimiento & { lat: number; lng: number })[]
+  const latidos = [...e.latidos].sort((a, b) => a.ts - b.ts)
+
+  // ── Zona de cada punto (depósito primero; si no, la parada más cercana dentro de su radio).
+  const zonas: Zona[] = ps.map((p) => {
+    if (e.deposito && metrosEntre(p, e.deposito) <= aj.radioDepositoM) return { tipo: 'deposito' }
+    let mejor: { id: number; d: number } | null = null
+    for (const q of paradasGeo) {
+      const d = metrosEntre(p, q)
+      if (d <= aj.radioParadaM && (!mejor || d < mejor.d)) mejor = { id: q.id, d }
+    }
+    return mejor ? { tipo: 'parada', id: mejor.id } : { tipo: 'ruta' }
+  })
+
+  // ── Corridas de puntos seguidos en la misma zona.
+  const corridas: Corrida[] = []
+  for (let i = 0; i < ps.length; i++) {
+    const u = corridas.at(-1)
+    if (u && clave(u.zona) === clave(zonas[i])) u.i1 = i
+    else corridas.push({ zona: zonas[i], i0: i, i1: i })
+  }
+  const dur = (c: Corrida) => ps[c.i1].ts - ps[c.i0].ts
+  /** Salida de una corrida: el primer punto afuera (o null si sigue adentro). */
+  const salidaDe = (c: Corrida) => (c.i1 + 1 < ps.length ? ps[c.i1 + 1].ts : null)
+
+  // ── Visitas a paradas: dentro de la geocerca y casi quieto más de ~1 minuto.
+  const visitas: VisitaAuto[] = []
+  const enVisita = new Set<number>()
+  for (const c of corridas) {
+    if (c.zona.tipo !== 'parada') continue
+    const vs = vel.slice(c.i0, c.i1 + 1)
+    const sigue = c.i1 === ps.length - 1 && !e.finReal
+    const largo = dur(c) + (sigue ? Math.max(0, e.ahora - ps[c.i1].ts) : 0)
+    if (largo < aj.quietoLlegadaSeg * 1000 || mediana(vs) > aj.velocidadQuietoMs) continue
+    for (let i = c.i0; i <= c.i1; i++) enVisita.add(i)
+    // Todas las paradas cuya geocerca contiene el lugar donde se quedó (dos expresos pegados, por ejemplo).
+    const centro = { lat: 0, lng: 0 }
+    for (let i = c.i0; i <= c.i1; i++) {
+      centro.lat += ps[i].lat / (c.i1 - c.i0 + 1)
+      centro.lng += ps[i].lng / (c.i1 - c.i0 + 1)
+    }
+    const ids = new Set([c.zona.id, ...paradasGeo.filter((q) => metrosEntre(centro, q) <= aj.radioParadaM).map((q) => q.id)])
+    const salida = sigue ? null : salidaDe(c)
+    for (const id of ids) visitas.push({ paradaId: id, llegada: ps[c.i0].ts, salida, minutos: r1(minutos((salida ?? e.ahora) - ps[c.i0].ts)) })
+  }
+  // Una visita por parada: la primera que terminó (si no terminó ninguna, la que está en curso). Así una
+  // parada pegada a otra no cambia de horario cuando el camión se queda en la de al lado.
+  const visitaDe = new Map<number, VisitaAuto>()
+  for (const v of visitas) {
+    const ya = visitaDe.get(v.paradaId)
+    if (!ya || (ya.salida == null && v.salida != null)) visitaDe.set(v.paradaId, v)
+  }
+
+  // ── Depósito: llegada a la citación, carga, salida de cada vuelta y regreso entre vueltas.
+  const vueltas: VueltaReal[] = []
+  let llegadaCitacion: number | null = null
+  let visitoAlgo = false
+  const enDeposito = new Set<number>()
+  for (const c of corridas) {
+    if (c.zona.tipo === 'parada' && visitas.some((v) => v.llegada === ps[c.i0].ts)) visitoAlgo = true
+    if (c.zona.tipo !== 'deposito') continue
+    for (let i = c.i0; i <= c.i1; i++) enDeposito.add(i)
+    const llegada = ps[c.i0].ts
+    const salida = salidaDe(c)
+    const actual = vueltas.at(-1)
+    if (!actual) {
+      // Primera vez en el depósito: la llegada a la citación.
+      llegadaCitacion = llegada
+      vueltas.push({ numero: 1, llegadaDeposito: llegada, salida, regreso: null, cargaMin: salida ? r1(minutos(salida - llegada)) : r1(minutos(e.ahora - llegada)) })
+      continue
+    }
+    // Pasó por el depósito sin quedarse (o volvió antes de entregar nada): sigue la misma vuelta.
+    const largo = (salida ?? e.ahora) - llegada
+    if (!visitoAlgo || largo < 2 * 60_000) {
+      if (!visitoAlgo) {
+        actual.salida = salida
+        actual.cargaMin = r1(minutos((salida ?? e.ahora) - (actual.llegadaDeposito ?? llegada)))
+      }
+      continue
+    }
+    actual.regreso = llegada
+    vueltas.push({ numero: actual.numero + 1, llegadaDeposito: llegada, salida, regreso: null, cargaMin: r1(minutos((salida ?? e.ahora) - llegada)) })
+    visitoAlgo = false
+  }
+  if (llegadaCitacion != null) {
+    const v1 = vueltas[0]
+    hitos.push({
+      clave: 'deposito:llegada',
+      tipo: 'llegada_deposito',
+      ts: llegadaCitacion,
+      hasta: null,
+      paradaId: null,
+      vuelta: 1,
+      lat: e.deposito?.lat ?? null,
+      lng: e.deposito?.lng ?? null,
+      datos: { puntualidadMin: r1(minutos(llegadaCitacion - citacion)), citacion, desdeElPrimerPunto: llegadaCitacion === ps[0]?.ts },
+    })
+    for (const v of vueltas) {
+      if (v.numero > 1 && v.llegadaDeposito != null) {
+        hitos.push({ clave: `deposito:regreso:${v.numero - 1}`, tipo: 'regreso_deposito', ts: v.llegadaDeposito, hasta: null, paradaId: null, vuelta: v.numero - 1, lat: e.deposito?.lat ?? null, lng: e.deposito?.lng ?? null, datos: {} })
+      }
+      if (v.salida != null) {
+        hitos.push({
+          clave: `deposito:salida:${v.numero}`,
+          tipo: 'salida_deposito',
+          ts: v.salida,
+          hasta: null,
+          paradaId: null,
+          vuelta: v.numero,
+          lat: e.deposito?.lat ?? null,
+          lng: e.deposito?.lng ?? null,
+          datos: { cargaMin: v.cargaMin, ...(v.numero === 1 ? { desdeCitacionMin: r1(minutos(v.salida - Math.max(citacion, v1.llegadaDeposito ?? citacion))) } : {}) },
+        })
+      }
+    }
+  }
+
+  // ── Llegada y salida de cada parada (y si coincide con lo que marcó el chofer).
+  for (const p of e.paradas) {
+    const v = visitaDe.get(p.id)
+    if (!v) continue
+    const difLlegada = p.llegadaBoton != null ? r1(minutos(p.llegadaBoton - v.llegada)) : null
+    const difSalida = p.salidaBoton != null && v.salida != null ? r1(minutos(p.salidaBoton - v.salida)) : null
+    const coincide = (difLlegada == null || Math.abs(difLlegada) <= 5) && (difSalida == null || Math.abs(difSalida) <= 5)
+    const datos = { minutos: v.minutos, difLlegadaMin: difLlegada, difSalidaMin: difSalida, coincide }
+    hitos.push({ clave: `parada:${p.id}:llegada`, tipo: 'llegada_parada', ts: v.llegada, hasta: v.salida, paradaId: p.id, vuelta: p.vuelta, lat: p.lat, lng: p.lng, datos })
+    if (v.salida != null) hitos.push({ clave: `parada:${p.id}:salida`, tipo: 'salida_parada', ts: v.salida, hasta: null, paradaId: p.id, vuelta: p.vuelta, lat: p.lat, lng: p.lng, datos })
+  }
+
+  // ── Paradas no planificadas: quieto (radio ~60 m) más de N minutos fuera de paradas y depósito.
+  type Quieto = { i0: number; i1: number; lat: number; lng: number }
+  const quietos: Quieto[] = []
+  {
+    let i0 = 0
+    for (let i = 1; i <= ps.length; i++) {
+      const fuera = i === ps.length || metrosEntre(ps[i0], ps[i]) > Math.max(60, (ps[i].precision ?? 0) * 1.5)
+      if (!fuera) continue
+      const i1 = i - 1
+      const sigue = i === ps.length && !e.finReal
+      const largo = ps[i1].ts - ps[i0].ts + (sigue ? Math.max(0, e.ahora - ps[i1].ts) : 0)
+      if (largo >= aj.paradaNoPlanificadaMin * 60_000) {
+        let lat = 0
+        let lng = 0
+        for (let k = i0; k <= i1; k++) {
+          lat += ps[k].lat / (i1 - i0 + 1)
+          lng += ps[k].lng / (i1 - i0 + 1)
+        }
+        quietos.push({ i0, i1, lat, lng })
+      }
+      i0 = i
+    }
+  }
+  const noPlanificadas: Quieto[] = []
+  const enNoPlan = new Set<number>()
+  for (const q of quietos) {
+    const lugar = { lat: q.lat, lng: q.lng }
+    if (e.deposito && metrosEntre(lugar, e.deposito) <= aj.radioDepositoM) continue
+    if (paradasGeo.some((p) => metrosEntre(lugar, p) <= aj.radioParadaM * 1.5)) continue
+    let k = q.i0
+    for (; k <= q.i1; k++) if (!enVisita.has(k) && !enDeposito.has(k)) break
+    if (k > q.i1) continue
+    noPlanificadas.push(q)
+    for (let i = q.i0; i <= q.i1; i++) enNoPlan.add(i)
+    const sigue = q.i1 === ps.length - 1 && !e.finReal
+    const desde = ps[q.i0].ts
+    const hasta = sigue ? null : ps[q.i1].ts
+    const mins = r1(minutos((hasta ?? e.ahora) - desde))
+    const minDia = minutoDelDia(e.fecha, desde)
+    const posible = mins >= 20 && mins <= 80 && minDia >= 690 && minDia <= 900 ? 'almuerzo' : mins < 10 ? 'breve' : null
+    hitos.push({ clave: `noplan:${desde}`, tipo: 'parada_no_planificada', ts: desde, hasta, paradaId: null, vuelta: null, lat: q.lat, lng: q.lng, datos: { minutos: mins, posible } })
+  }
+
+  // ── Desvíos de la ruta planificada.
+  const indice = e.planGeometria?.length ? new IndiceRuta(e.planGeometria, Math.max(100, aj.desvioM / 2)) : null
+  let desvioActual: ResultadoAnalisis['desvio'] = null
+  if (indice && !indice.vacio) {
+    let ini: number | null = null
+    let max = 0
+    const cerrar = (fin: number, sigue: boolean) => {
+      if (ini == null) return
+      const desde = ps[ini].ts
+      const hastaTs = sigue ? e.ahora : ps[fin].ts
+      if (hastaTs - desde >= aj.desvioMin * 60_000) {
+        const medio = ps[Math.floor((ini + fin) / 2)]
+        hitos.push({ clave: `desvio:${desde}`, tipo: 'desvio', ts: desde, hasta: sigue ? null : ps[fin].ts, paradaId: null, vuelta: null, lat: medio.lat, lng: medio.lng, datos: { metrosMax: Math.round(max), minutos: r1(minutos(hastaTs - desde)) } })
+        if (sigue) desvioActual = { desde, metros: Math.round(max), minutos: r1(minutos(hastaTs - desde)) }
+      }
+      ini = null
+      max = 0
+    }
+    for (let i = 0; i < ps.length; i++) {
+      const lejos = zonas[i].tipo === 'ruta' && !enNoPlan.has(i) ? indice.distancia(ps[i]) : 0
+      if (lejos > aj.desvioM) {
+        if (ini == null) ini = i
+        max = Math.max(max, Number.isFinite(lejos) ? lejos : aj.desvioM * 2)
+      } else if (ini != null) cerrar(i - 1, false)
+    }
+    if (ini != null) cerrar(ps.length - 1, !e.finReal && e.ahora - ps[ps.length - 1].ts < aj.huecoSeg * 1000)
+  }
+
+  // ── Exceso de velocidad (sostenido).
+  let excesoActual: ResultadoAnalisis['exceso'] = null
+  {
+    const lim = aj.velocidadMaximaKmh / 3.6
+    let ini: number | null = null
+    let max = 0
+    for (let i = 0; i <= ps.length; i++) {
+      if (i < ps.length && vel[i] > lim) {
+        if (ini == null) ini = i
+        max = Math.max(max, vel[i])
+        continue
+      }
+      if (ini != null) {
+        const fin = i - 1
+        if (ps[fin].ts - ps[ini].ts >= aj.excesoMinSeg * 1000) {
+          const sigue = i === ps.length && !e.finReal && e.ahora - ps[fin].ts < 30_000
+          hitos.push({ clave: `exceso:${ps[ini].ts}`, tipo: 'exceso_velocidad', ts: ps[ini].ts, hasta: sigue ? null : ps[fin].ts, paradaId: null, vuelta: null, lat: ps[ini].lat, lng: ps[ini].lng, datos: { maxKmh: Math.round(max * 3.6), segundos: Math.round((ps[fin].ts - ps[ini].ts) / 1000) } })
+          if (sigue) excesoActual = { desde: ps[ini].ts, maxKmh: Math.round(max * 3.6) }
+        }
+        ini = null
+        max = 0
+      }
+    }
+  }
+
+  // ── Sin señal (los puntos llegaron tarde, juntos): el recorrido está, pero logística no lo vio en vivo.
+  {
+    let ini: number | null = null
+    let atraso = 0
+    let n = 0
+    for (let i = 0; i <= ps.length; i++) {
+      const p = ps[i]
+      const tarde = p && p.recibido != null && p.recibido - p.ts >= aj.atrasoSinSenalSeg * 1000
+      if (tarde) {
+        if (ini == null) ini = i
+        atraso = Math.max(atraso, p.recibido! - p.ts)
+        n++
+        continue
+      }
+      if (ini != null) {
+        const fin = i - 1
+        hitos.push({ clave: `senal:${ps[ini].ts}`, tipo: 'sin_senal', ts: ps[ini].ts, hasta: ps[fin].ts, paradaId: null, vuelta: null, lat: ps[ini].lat, lng: ps[ini].lng, datos: { atrasoMaxSeg: Math.round(atraso / 1000), puntos: n, recuperado: true } })
+        ini = null
+        atraso = 0
+        n = 0
+      }
+    }
+  }
+
+  // ── Huecos sin datos: ¿GPS apagado, app cerrada o sin señal?
+  const clasificarHueco = (desde: number, hasta: number): EstadoSeguimiento => {
+    const ls = latidos.filter((l) => l.ts > desde && l.ts <= hasta)
+    if (!ls.length) return hasta >= e.ahora - 1000 ? 'sin_senal' : 'app_cerrada'
+    if (ls.some((l) => l.gps === false)) return 'gps_apagado'
+    if (ls.some((l) => l.primerPlano === false && l.app === 'web')) return 'app_cerrada'
+    return 'gps_apagado'
+  }
+  const huecos: { desde: number; hasta: number; estado: EstadoSeguimiento; enCurso: boolean }[] = []
+  for (let i = 1; i < ps.length; i++) {
+    if (ps[i].ts - ps[i - 1].ts > aj.huecoSeg * 1000) huecos.push({ desde: ps[i - 1].ts, hasta: ps[i].ts, estado: clasificarHueco(ps[i - 1].ts, ps[i].ts), enCurso: false })
+  }
+  const ultimo = ps.at(-1) ?? null
+  if (!e.finReal) {
+    const desde = ultimo?.ts ?? Math.max(citacion, latidos[0]?.ts ?? citacion)
+    if (e.ahora - desde > aj.huecoSeg * 1000 && (ultimo || latidos.length)) {
+      // En curso: lo dice el último latido (si es reciente).
+      const reciente = latidos.filter((l) => l.ts > desde && e.ahora - l.ts <= aj.huecoSeg * 1000).at(-1)
+      const estado: EstadoSeguimiento = !reciente ? 'sin_senal' : reciente.gps === false ? 'gps_apagado' : reciente.primerPlano === false && reciente.app === 'web' ? 'app_cerrada' : 'gps_apagado'
+      huecos.push({ desde, hasta: e.ahora, estado, enCurso: true })
+    }
+  }
+  for (const h of huecos) {
+    const p = ps.find((x) => x.ts === h.desde) ?? null
+    hitos.push({ clave: `hueco:${h.desde}`, tipo: h.estado === 'sin_senal' ? 'sin_senal' : h.estado === 'gps_apagado' ? 'gps_apagado' : 'app_cerrada', ts: h.desde, hasta: h.enCurso ? null : h.hasta, paradaId: null, vuelta: null, lat: p?.lat ?? null, lng: p?.lng ?? null, datos: { minutos: r1(minutos(h.hasta - h.desde)), sinDatos: true } })
+  }
+
+  // ── Estados en el tiempo.
+  const estadoPunto = (i: number): { estado: EstadoSeguimiento; paradaId?: number | null } => {
+    if (enDeposito.has(i)) return { estado: 'en_deposito' }
+    if (enVisita.has(i)) return { estado: 'en_cliente', paradaId: zonas[i].tipo === 'parada' ? zonas[i].id : null }
+    if (enNoPlan.has(i)) return { estado: 'detenido' }
+    return { estado: 'manejando' }
+  }
+  const segmentos: SegmentoEstado[] = []
+  const agregar = (s: SegmentoEstado) => {
+    const u = segmentos.at(-1)
+    if (u && u.estado === s.estado && (u.paradaId ?? null) === (s.paradaId ?? null) && Math.abs(u.hasta - s.desde) < 1000) u.hasta = s.hasta
+    else if (s.hasta > s.desde) segmentos.push(s)
+  }
+  for (let i = 0; i < ps.length; i++) {
+    const hasta = i + 1 < ps.length ? ps[i + 1].ts : e.finReal ?? Math.min(e.ahora, ps[i].ts + aj.huecoSeg * 1000)
+    const hueco = huecos.find((h) => h.desde === ps[i].ts)
+    if (hueco) {
+      agregar({ ...estadoPunto(i), desde: ps[i].ts, hasta: ps[i].ts + 1000 })
+      agregar({ estado: hueco.estado, desde: hueco.desde, hasta: hueco.hasta })
+      continue
+    }
+    agregar({ ...estadoPunto(i), desde: ps[i].ts, hasta: Math.max(hasta, ps[i].ts) })
+  }
+  if (!ultimo) {
+    const hueco = huecos.find((h) => h.enCurso)
+    if (hueco) agregar({ estado: hueco.estado, desde: hueco.desde, hasta: hueco.hasta })
+  }
+  if (e.finReal && segmentos.length) agregar({ estado: 'terminada', desde: e.finReal, hasta: Math.max(e.finReal + 1000, e.ahora) })
+
+  // ── Estado actual.
+  let estado: EstadoSeguimiento = 'sin_datos'
+  let estadoDesde: number | null = null
+  if (e.finReal) {
+    estado = 'terminada'
+    estadoDesde = e.finReal
+  } else {
+    const enCurso = huecos.find((h) => h.enCurso)
+    if (enCurso) {
+      estado = enCurso.estado
+      estadoDesde = enCurso.desde
+    } else if (ultimo) {
+      const u = segmentos.at(-1)
+      estado = u?.estado ?? 'manejando'
+      estadoDesde = u?.desde ?? ultimo.ts
+    }
+  }
+  let paradaActualId: number | null = null
+  if (estado === 'en_cliente' && ultimo) {
+    const z = zonas[ps.length - 1]
+    paradaActualId = z.tipo === 'parada' ? z.id : null
+  }
+
+  // ── Entregas fuera de secuencia (en el orden en que llegó, contra el del plan; misma vuelta).
+  const fueraDeSecuencia: number[] = []
+  {
+    const llegadas = e.paradas
+      .map((p) => ({ p, t: visitaDe.get(p.id)?.llegada ?? p.llegadaBoton ?? (estaCerradaTxt(p.estado) && p.salidaBoton != null ? p.salidaBoton : null) }))
+      .filter((x): x is { p: ParadaSeguimiento; t: number } => x.t != null)
+    for (const { p, t } of llegadas) {
+      const antes = llegadas.find((o) => o.p.vuelta === p.vuelta && o.p.orden < p.orden && o.t > t)
+      if (antes) {
+        fueraDeSecuencia.push(p.id)
+        hitos.push({ clave: `secuencia:${p.id}`, tipo: 'fuera_de_secuencia', ts: t, hasta: null, paradaId: p.id, vuelta: p.vuelta, lat: p.lat, lng: p.lng, datos: { ordenPlan: p.orden, antesQue: antes.p.id, nombre: p.nombre } })
+      }
+    }
+  }
+
+  // ── Tramos: manejo planificado contra real (sin las paradas no planificadas del medio).
+  const tramos: TramoReal[] = []
+  {
+    type Evento = { tipo: 'dep' | 'par'; id: number; vuelta: number; llegada: number; salida: number | null }
+    const evs: Evento[] = [
+      ...vueltas.filter((v) => v.salida != null).map((v) => ({ tipo: 'dep' as const, id: v.numero, vuelta: v.numero, llegada: v.llegadaDeposito ?? v.salida!, salida: v.salida })),
+      ...[...visitaDe.values()].map((v) => ({ tipo: 'par' as const, id: v.paradaId, vuelta: e.paradas.find((p) => p.id === v.paradaId)?.vuelta ?? 1, llegada: v.llegada, salida: v.salida })),
+    ].sort((a, b) => a.llegada - b.llegada)
+    for (let k = 1; k < evs.length; k++) {
+      const desde = evs[k - 1]
+      const hasta = evs[k]
+      if (hasta.tipo !== 'par' || desde.salida == null || hasta.llegada <= desde.salida) continue
+      const p = e.paradas.find((x) => x.id === hasta.id)!
+      const previo = e.paradas.find((x) => x.vuelta === p.vuelta && x.orden === p.orden - 1)
+      const esComoElPlan = p.orden === 1 ? desde.tipo === 'dep' : desde.tipo === 'par' && previo?.id === desde.id
+      const parado = noPlanificadas.filter((q) => ps[q.i0].ts >= desde.salida! && ps[q.i1].ts <= hasta.llegada).reduce((s, q) => s + (ps[q.i1].ts - ps[q.i0].ts), 0)
+      const realMin = r1(minutos(hasta.llegada - desde.salida - parado))
+      const salidaMin = minutoDelDia(e.fecha, desde.salida)
+      let planMin: number | null = null
+      let libreMin: number | null = null
+      if (esComoElPlan && p.manejoPlanMin != null && p.manejoPlanMin > 0) {
+        planMin = r1(p.manejoPlanMin)
+        const salidaPlan = (p.etaLlegada ?? salidaMin) - p.manejoPlanMin
+        libreMin = r1(p.manejoPlanMin / factorTrafico(e.trafico, salidaPlan))
+      }
+      const metrosTramo = kmLimpios(ps.filter((x) => x.ts >= desde.salida! && x.ts <= hasta.llegada)).metros
+      const t: TramoReal = {
+        desde: desde.tipo === 'dep' ? `deposito:${desde.id}` : `parada:${desde.id}`,
+        hasta: p.id,
+        salida: desde.salida,
+        llegada: hasta.llegada,
+        salidaMin: Math.round(salidaMin),
+        realMin,
+        planMin,
+        libreMin,
+        factorObservado: libreMin && libreMin > 0.5 ? Math.round((realMin / libreMin) * 100) / 100 : null,
+        metros: Math.round(metrosTramo),
+      }
+      tramos.push(t)
+      hitos.push({ clave: `tramo:${t.desde}:${p.id}`, tipo: 'tramo', ts: t.salida, hasta: t.llegada, paradaId: p.id, vuelta: p.vuelta, lat: null, lng: null, datos: { ...t } })
+    }
+  }
+
+  // ── Recorrido: velocidad máxima (sostenida unos segundos) y promedio en movimiento.
+  let velMax = 0
+  for (let i = 1; i < ps.length; i++) {
+    if (ps[i].ts - ps[i - 1].ts > 60_000) continue
+    velMax = Math.max(velMax, Math.min(vel[i], vel[i - 1]))
+  }
+  // Promedio en movimiento: la velocidad de los puntos andando (> 4 km/h), pesada por el tiempo.
+  let tMov = 0
+  let vMov = 0
+  for (let i = 1; i < ps.length; i++) {
+    const dt = ps[i].ts - ps[i - 1].ts
+    if (dt > 60_000 || vel[i] < 1.1) continue
+    tMov += dt
+    vMov += vel[i] * dt
+  }
+
+  // ── Lo que está pasando ahora.
+  const ultimaNoPlan = noPlanificadas.at(-1)
+  const detenido =
+    ultimaNoPlan && ultimaNoPlan.i1 === ps.length - 1 && !e.finReal && estado === 'detenido'
+      ? { desde: ps[ultimaNoPlan.i0].ts, lat: ultimaNoPlan.lat, lng: ultimaNoPlan.lng, minutos: r1(minutos(e.ahora - ps[ultimaNoPlan.i0].ts)) }
+      : null
+
+  return {
+    hitos,
+    segmentos,
+    visitas: [...visitaDe.values()],
+    vueltas,
+    tramos,
+    estado,
+    estadoDesde,
+    paradaActualId,
+    ultimaPosicion: ultimo,
+    metros: Math.round(metros),
+    velMaxKmh: Math.round(velMax * 3.6),
+    velPromKmh: tMov > 30_000 ? Math.round((vMov / tMov) * 3.6 * 10) / 10 : 0,
+    citacion: { llegada: llegadaCitacion, puntualidadMin: llegadaCitacion != null ? r1(minutos(llegadaCitacion - citacion)) : null },
+    detenido,
+    desvio: desvioActual,
+    exceso: excesoActual,
+    fueraDeSecuencia,
+    noPlanificadas: noPlanificadas.length,
+  }
+}
+
+const estaCerradaTxt = (e: string) => e === 'entregada' || e === 'parcial' || e === 'no_entregada'
+
+/** Minuto del día (Buenos Aires) del plan de `fecha`, para un instante. */
+export function minutoDelDia(fecha: string, ms: number): number {
+  return (ms - instanteBA(fecha, 0).getTime()) / 60_000
+}
+
+// ───────────────────────────── ETA en vivo ─────────────────────────────
+
+/** Un nodo de lo que falta: una parada o el depósito (volver a cargar / terminar ahí). */
+export type NodoEta = { tipo: 'parada'; id: number; atencionMin: number; ventanas: Ventana[]; etaPlan: number | null } | { tipo: 'deposito'; cargaMin: number }
+
+export type EtaParada = { id: number; llegada: number; salida: number; atrasoMin: number | null; fueraDeVentana: boolean }
+
+export type EtaVivo = {
+  calculado: number
+  paradas: EtaParada[]
+  /** Fin proyectado (ms) y en minutos del día. */
+  fin: number
+  finMin: number
+  extraMin: number
+  extraPagaMin: number
+  costoExtra: number
+}
+
+/**
+ * ETA de lo que falta desde donde está ahora. `segundos[i]` es el manejo en calle libre del nodo
+ * i−1 (la posición actual para i = 0) al nodo i; el tráfico se aplica por franja como en el plan.
+ * Si ya está en la primera parada (`enCliente`), arranca terminando su atención.
+ */
+export function calcularEtaVivo(d: {
+  ahora: number
+  fecha: string
+  inicioMin: number
+  pagasMin: number
+  redondeo: RedondeoExtra
+  costoHoraExtra: number
+  trafico: FranjaTrafico[]
+  nodos: NodoEta[]
+  segundos: number[]
+  enCliente: { llegada: number } | null
+  finModo: FinModo
+}): EtaVivo {
+  const base = instanteBA(d.fecha, 0).getTime()
+  const aMin = (ms: number) => (ms - base) / 60_000
+  let t = aMin(d.ahora)
+  const paradas: EtaParada[] = []
+  d.nodos.forEach((n, i) => {
+    const enEsta = i === 0 && d.enCliente != null && n.tipo === 'parada'
+    if (!enEsta) {
+      const libre = d.segundos[i] ?? 0
+      t += manejo({ duracion: [[0, libre], [libre, 0]], distancia: [[0, 0], [0, 0]] }, d.trafico, 0, 1, t)
+    }
+    if (n.tipo === 'deposito') {
+      t += n.cargaMin
+      return
+    }
+    const llegada = enEsta ? aMin(d.enCliente!.llegada) : t
+    const [inicio, fuera] = enEsta ? [llegada, false] : inicioAtencion(llegada, n.ventanas)
+    const salida = Math.max(t, inicio + n.atencionMin)
+    paradas.push({
+      id: n.id,
+      llegada: base + llegada * 60_000,
+      salida: base + salida * 60_000,
+      atrasoMin: n.etaPlan != null ? Math.round(llegada - n.etaPlan) : null,
+      fueraDeVentana: fuera,
+    })
+    t = salida
+  })
+  const extraMin = Math.max(0, t - d.inicioMin - d.pagasMin)
+  const extraPagaMin = redondearExtra(extraMin, d.redondeo)
+  return {
+    calculado: d.ahora,
+    paradas,
+    fin: base + t * 60_000,
+    finMin: Math.round(t),
+    extraMin: Math.round(extraMin),
+    extraPagaMin,
+    costoExtra: Math.round((extraPagaMin / 60) * d.costoHoraExtra),
+  }
+}
+
+// ───────────────────────────── Resumen (lo que viaja a En vivo) ─────────────────────────────
+
+export type ResumenSeguimiento = {
+  calculado: number
+  estado: EstadoSeguimiento
+  estadoDesde: number | null
+  paradaActualId: number | null
+  ultimaPosicion: PuntoGps | null
+  /** La última vez que se supo algo del teléfono (posición o latido). */
+  ultimaSenal: number | null
+  ultimoLatido: LatidoGps | null
+  velocidadKmh: number | null
+  metros: number
+  velMaxKmh: number
+  velPromKmh: number
+  citacion: { llegada: number | null; puntualidadMin: number | null }
+  vueltas: VueltaReal[]
+  detenido: ResultadoAnalisis['detenido']
+  desvio: ResultadoAnalisis['desvio']
+  exceso: ResultadoAnalisis['exceso']
+  fueraDeSecuencia: number[]
+  noPlanificadas: number
+  segmentos: SegmentoEstado[]
+  eta: EtaVivo | null
+}
+
+/** Factor de tráfico sugerido por franja a partir de los tramos observados (mediana; hacen falta 5). */
+export function factoresSugeridos(trafico: FranjaTrafico[], tramos: { salidaMin: number; factorObservado: number | null }[]) {
+  return trafico.map((f) => {
+    const obs = tramos.filter((t) => t.factorObservado != null && t.factorObservado > 0.3 && t.factorObservado < 5 && t.salidaMin >= f.desde && t.salidaMin < f.hasta).map((t) => t.factorObservado!)
+    return { desde: f.desde, hasta: f.hasta, factorActual: f.factor, factorSugerido: obs.length >= 5 ? Math.round(mediana(obs) * 100) / 100 : null, observaciones: obs.length, mediana: obs.length ? Math.round(mediana(obs) * 100) / 100 : null }
+  })
+}

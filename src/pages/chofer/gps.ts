@@ -1,0 +1,181 @@
+/**
+ * El GPS mientras la jornada está en curso, en tiempo real.
+ *  - App Android: el servicio nativo (Rastreo) toma un punto cada 3–5 s en movimiento (cada 30 s
+ *    quieto), lo manda enseguida y late cada 60 s, aun con la pantalla apagada; la web sólo escucha
+ *    las posiciones para dibujar "estoy acá".
+ *  - Navegador: watchPosition mientras la pantalla está prendida. Cada punto se manda al toque
+ *    (como mucho cada ~4 s, juntando lo que haya) directo a la API; si no hay señal va a la cola del
+ *    teléfono y sale después. Más un latido cada 60 s (batería, red, GPS, pantalla).
+ */
+import { useEffect, useRef, useState } from 'react'
+import type { PosicionChofer } from '@shared/chofer'
+import { metrosEntre } from '@shared/chofer'
+import { cola } from './cola'
+import { baseApi, pedir } from './conexion'
+import { esNativo, Rastreo } from './nativo'
+
+export type EstadoGps = { posicion: PosicionChofer | null; error: string | null; nativo: boolean }
+
+/** En movimiento: un punto cada 4 s o cada 25 m. Quieto: cada 30 s. */
+const MOVIMIENTO_MS = 4_000
+const MOVIMIENTO_M = 25
+const QUIETO_MS = 30_000
+/** Envío: enseguida, pero no más de una vez cada 2 s; y un barrido cada 5 s por las dudas. */
+const ENVIO_MIN_MS = 2_000
+const ENVIO_CADA_MS = 5_000
+const LATIDO_MS = 60_000
+
+type Bateria = { level: number; charging: boolean }
+
+export function useGps(activo: boolean, sesion: { token: string; jornadaId: number } | null): EstadoGps {
+  const [estado, setEstado] = useState<EstadoGps>({ posicion: null, error: null, nativo: esNativo() })
+  const buffer = useRef<PosicionChofer[]>([])
+  const ultimo = useRef<PosicionChofer | null>(null)
+  const ultimoFix = useRef(0)
+  const gpsOk = useRef<boolean | null>(null)
+  const enviando = useRef(false)
+  const ultimoEnvio = useRef(0)
+  const token = sesion?.token ?? null
+  /** Si el permiso estaba denegado, se vuelve a intentar cada tanto (el chofer puede prenderlo después). */
+  const [intento, setIntento] = useState(0)
+  const jornadaId = sesion?.jornadaId ?? null
+
+  // ── App Android: el servicio nativo
+  useEffect(() => {
+    if (!esNativo() || !token || jornadaId == null) return
+    let quitar: (() => void) | null = null
+    let vivo = true
+    void (async () => {
+      try {
+        if (activo) {
+          const permiso = await Rastreo.pedirPermisos()
+          if (permiso.ubicacion !== 'concedido') setEstado((e) => ({ ...e, error: 'Activá la ubicación de la app (permitir "siempre" o "mientras se usa").' }))
+          const est = await Rastreo.iniciar({ api: baseApi(), token, jornadaId, intervaloSeg: 4 })
+          if (est.ultimaPosicion && vivo) setEstado((e) => ({ ...e, posicion: est.ultimaPosicion }))
+          const h = await Rastreo.addListener('posicion', (p) => vivo && setEstado((e) => ({ ...e, posicion: p, error: null })))
+          quitar = () => void h.remove()
+        } else {
+          await Rastreo.detener()
+        }
+      } catch (err) {
+        if (vivo) setEstado((e) => ({ ...e, error: `GPS: ${(err as Error).message}` }))
+      }
+    })()
+    return () => {
+      vivo = false
+      quitar?.()
+    }
+  }, [activo, token, jornadaId])
+
+  // ── Navegador: watchPosition + envío directo
+  useEffect(() => {
+    if (esNativo() || !activo || !token || !('geolocation' in navigator)) return
+    const enviar = async () => {
+      if (enviando.current || !buffer.current.length) return
+      if (Date.now() - ultimoEnvio.current < ENVIO_MIN_MS) return
+      const lote = buffer.current.splice(0)
+      if (!navigator.onLine) {
+        void cola.agregarPosiciones(lote)
+        return
+      }
+      enviando.current = true
+      ultimoEnvio.current = Date.now()
+      try {
+        await pedir('/api/chofer/posiciones', { cuerpo: { posiciones: lote }, token, ms: 8_000 })
+      } catch {
+        // Sin señal o el servidor no respondió: a la cola del teléfono (se manda sola después).
+        void cola.agregarPosiciones(lote)
+      } finally {
+        enviando.current = false
+      }
+    }
+    let reintento: ReturnType<typeof setTimeout> | null = null
+    const id = navigator.geolocation.watchPosition(
+      (pos) => {
+        const p: PosicionChofer = {
+          ts: pos.timestamp || Date.now(),
+          lat: pos.coords.latitude,
+          lng: pos.coords.longitude,
+          precision: Math.round(pos.coords.accuracy),
+          velocidad: pos.coords.speed,
+          rumbo: pos.coords.heading,
+        }
+        gpsOk.current = true
+        ultimoFix.current = Date.now()
+        setEstado((e) => ({ ...e, posicion: p, error: null }))
+        const u = ultimo.current
+        const movido = u ? metrosEntre(u, p) : Infinity
+        const quieto = (p.velocidad ?? 0) < 1 && movido < 15
+        const espera = quieto ? QUIETO_MS : MOVIMIENTO_MS
+        if (!u || p.ts - u.ts >= espera || (!quieto && movido >= MOVIMIENTO_M)) {
+          ultimo.current = p
+          buffer.current.push(p)
+          void enviar()
+        }
+      },
+      (err) => {
+        gpsOk.current = false
+        setEstado((e) => ({ ...e, error: err.code === err.PERMISSION_DENIED ? 'Activá la ubicación para que logística vea por dónde vas.' : 'Buscando señal de GPS…' }))
+        if (err.code === err.PERMISSION_DENIED) reintento = setTimeout(() => setIntento((n) => n + 1), 10_000)
+      },
+      { enableHighAccuracy: true, maximumAge: 2_000, timeout: 30_000 },
+    )
+    const t = setInterval(() => void enviar(), ENVIO_CADA_MS)
+    return () => {
+      navigator.geolocation.clearWatch(id)
+      clearInterval(t)
+      if (reintento) clearTimeout(reintento)
+      const resto = buffer.current.splice(0)
+      if (resto.length) void cola.agregarPosiciones(resto)
+    }
+  }, [activo, token, intento])
+
+  // ── Navegador: latido cada 60 s (y al ir o volver de segundo plano)
+  useEffect(() => {
+    if (esNativo() || !activo || !token) return
+    let bateria: Bateria | null = null
+    const nav = navigator as Navigator & { getBattery?: () => Promise<Bateria>; connection?: { effectiveType?: string } }
+    void nav.getBattery?.().then((b) => (bateria = b)).catch(() => {})
+    const latir = () => {
+      if (!navigator.onLine) return
+      const gps = gpsOk.current === false ? false : Date.now() - ultimoFix.current < 120_000 ? true : gpsOk.current
+      void pedir('/api/chofer/latido', {
+        token,
+        ms: 8_000,
+        cuerpo: {
+          ts: Date.now(),
+          bateria: bateria ? Math.round(bateria.level * 100) : null,
+          cargando: bateria?.charging ?? null,
+          red: nav.connection?.effectiveType ?? (navigator.onLine ? 'si' : 'ninguna'),
+          gps,
+          primerPlano: document.visibilityState === 'visible',
+          app: 'web',
+        },
+      }).catch(() => {})
+    }
+    latir()
+    const t = setInterval(latir, LATIDO_MS)
+    document.addEventListener('visibilitychange', latir)
+    return () => {
+      clearInterval(t)
+      document.removeEventListener('visibilitychange', latir)
+    }
+  }, [activo, token])
+
+  // ── Pantalla prendida mientras maneja (si el navegador lo permite): el GPS de la web sólo anda así.
+  useEffect(() => {
+    if (esNativo() || !activo || !('wakeLock' in navigator)) return
+    let lock: WakeLockSentinel | null = null
+    const pedirLock = () => {
+      if (document.visibilityState === 'visible') void navigator.wakeLock.request('screen').then((l) => (lock = l)).catch(() => {})
+    }
+    pedirLock()
+    document.addEventListener('visibilitychange', pedirLock)
+    return () => {
+      document.removeEventListener('visibilitychange', pedirLock)
+      void lock?.release().catch(() => {})
+    }
+  }, [activo])
+
+  return estado
+}

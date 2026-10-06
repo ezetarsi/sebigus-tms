@@ -22,6 +22,8 @@ import {
   timestamp,
   uniqueIndex,
 } from 'drizzle-orm/pg-core'
+import type { JornadaReal } from '../../shared/chofer'
+import type { ResumenSeguimiento } from '../../shared/seguimiento'
 import type { FinModo, JornadaPlan, RedondeoExtra, Ventana } from '../../shared/optimizador/tipos'
 import type { DatosCitacionOdoo } from '../../shared/costos'
 
@@ -294,6 +296,10 @@ export const jornadas = pgTable(
     geometria: jsonb('geometria').$type<[number, number][][]>(),
     inicioReal: ts('inicio_real'),
     finReal: ts('fin_real'),
+    /** Lo que pasó de verdad (tiempo pago, extra con el redondeo, entregas): lo recalcula la app del chofer. */
+    real: jsonb('real').$type<JornadaReal>(),
+    /** Seguimiento en vivo (estado actual, km, ETA, tiempos automáticos): lo recalcula el servidor con cada posición. */
+    seguimiento: jsonb('seguimiento').$type<ResumenSeguimiento>(),
     /** Lo que se pagó de verdad (lo cierra el analista o viene de la citación de Odoo). */
     costoRealServicio: doublePrecision('costo_real_servicio'),
     costoRealExtra: doublePrecision('costo_real_extra'),
@@ -392,6 +398,9 @@ export const paradas = pgTable(
     /** Archivo de la foto del remito firmado (relativo a ARCHIVOS_DIR). */
     foto: text('foto'),
     bultosEntregados: doublePrecision('bultos_entregados'),
+    /** Llegada y salida detectadas por el GPS (geocerca), aparte de las de los botones. */
+    llegadaAuto: ts('llegada_auto'),
+    salidaAuto: ts('salida_auto'),
   },
   (t) => [index('paradas_jornada_idx').on(t.jornadaId, t.vuelta, t.orden)],
 )
@@ -412,8 +421,11 @@ export const posiciones = pgTable(
     velocidad: doublePrecision('velocidad'),
     rumbo: doublePrecision('rumbo'),
     bateria: doublePrecision('bateria'),
+    /** Cuándo llegó al servidor (si es mucho después de ts, el teléfono estaba sin señal). */
+    recibido: ts('recibido').notNull().defaultNow(),
   },
-  (t) => [index('posiciones_jornada_ts_idx').on(t.jornadaId, t.ts)],
+  // Única: el mismo punto mandado dos veces (reintentos sin señal, la app y el servicio nativo) entra una sola vez.
+  (t) => [uniqueIndex('posiciones_jornada_ts_idx').on(t.jornadaId, t.ts)],
 )
 
 export type TipoGasto = 'peaje' | 'combustible' | 'uber' | 'estacionamiento' | 'otro'
@@ -435,6 +447,82 @@ export const gastos = pgTable(
     porChofer: boolean('por_chofer').notNull().default(false),
   },
   (t) => [index('gastos_jornada_idx').on(t.jornadaId)],
+)
+
+/**
+ * Lo que mandó la app del chofer, con el id que generó el dispositivo: si llega dos veces (reintentos,
+ * cola sin señal) se aplica una sola vez y se responde lo mismo. `ts` es la hora del dispositivo.
+ */
+export const operacionesChofer = pgTable(
+  'operaciones_chofer',
+  {
+    id: text('id').primaryKey(),
+    jornadaId: integer('jornada_id')
+      .notNull()
+      .references(() => jornadas.id, { onDelete: 'cascade' }),
+    tipo: text('tipo').notNull(),
+    paradaId: integer('parada_id'),
+    ts: ts('ts').notNull(),
+    recibido: ts('recibido').notNull().defaultNow(),
+    datos: jsonb('datos'),
+    resultado: jsonb('resultado'),
+  },
+  (t) => [index('operaciones_chofer_jornada_idx').on(t.jornadaId, t.ts)],
+)
+
+/**
+ * Latidos del teléfono del chofer (cada ~60 s aunque esté quieto): batería, red, GPS prendido y app
+ * en primer plano. Con esto En vivo distingue "sin señal" de "GPS apagado" de "app cerrada".
+ */
+export const latidos = pgTable(
+  'latidos',
+  {
+    id: bigserial('id', { mode: 'number' }).primaryKey(),
+    jornadaId: integer('jornada_id')
+      .notNull()
+      .references(() => jornadas.id, { onDelete: 'cascade' }),
+    ts: ts('ts').notNull(),
+    recibido: ts('recibido').notNull().defaultNow(),
+    bateria: doublePrecision('bateria'),
+    cargando: boolean('cargando'),
+    /** 'wifi' | '4g' | '3g' | '2g' | 'celular' | 'ninguna' | … */
+    red: text('red'),
+    gps: boolean('gps'),
+    primerPlano: boolean('primer_plano'),
+    /** 'android' | 'web' */
+    app: text('app'),
+    version: text('version'),
+  },
+  (t) => [index('latidos_jornada_ts_idx').on(t.jornadaId, t.ts)],
+)
+
+/**
+ * Hitos del seguimiento: lo que detecta el servidor solo con el GPS (llegada al depósito y
+ * puntualidad, carga, salida y regreso de cada vuelta, llegada y salida de cada parada, paradas no
+ * planificadas, desvíos, exceso de velocidad, huecos sin señal o con el GPS apagado, entregas fuera
+ * de secuencia, tramos plan contra real). La `clave` es estable: se recalcula sin duplicar.
+ */
+export const hitos = pgTable(
+  'hitos',
+  {
+    id: bigserial('id', { mode: 'number' }).primaryKey(),
+    jornadaId: integer('jornada_id')
+      .notNull()
+      .references(() => jornadas.id, { onDelete: 'cascade' }),
+    clave: text('clave').notNull(),
+    tipo: text('tipo').notNull(),
+    ts: ts('ts').notNull(),
+    hasta: ts('hasta'),
+    paradaId: integer('parada_id'),
+    vuelta: integer('vuelta'),
+    lat: doublePrecision('lat'),
+    lng: doublePrecision('lng'),
+    /** 'auto' (GPS) | 'boton' (lo tocó el chofer). */
+    origen: text('origen').notNull().default('auto'),
+    datos: jsonb('datos'),
+    actualizado: ts('actualizado').notNull().defaultNow(),
+  },
+  (t) => [uniqueIndex('hitos_jornada_clave_idx').on(t.jornadaId, t.clave), index('hitos_tipo_ts_idx').on(t.tipo, t.ts)],
 )
 
 /** Bitácora de todo lo que pasa (quién, qué, cuándo). */
