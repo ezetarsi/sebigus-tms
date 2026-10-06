@@ -16,6 +16,7 @@ import { z } from 'zod'
 import type { Contexto } from '../contexto'
 import { config as tablaConfig, depositos, destinos, hitos, jornadas, latidos, paradas, pedidos, planes, posiciones } from '../db/schema'
 import { atencionEstimada, leerParametros, type Parametros } from '../parametros'
+import { enSegundoPlano } from '../trabajos'
 import { calcularAlertas, CERRADAS, proyectar, type AlertaVivo, type NivelAlerta } from '../../shared/chofer'
 import {
   AJUSTES_SEGUIMIENTO,
@@ -208,7 +209,7 @@ export class Seguimiento {
     const espera = Math.max(0, this.intervaloMs - (Date.now() - c.ultimoAnalisis))
     c.timer = setTimeout(() => {
       c.timer = null
-      void this.analizar(jornadaId).catch((err) => this.ctx.log.error(`Seguimiento de la jornada ${jornadaId}`, err))
+      enSegundoPlano(this.ctx, `Seguimiento de la jornada ${jornadaId}`, this.analizar(jornadaId))
     }, espera)
     c.timer.unref?.()
   }

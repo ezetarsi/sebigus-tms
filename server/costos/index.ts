@@ -19,6 +19,7 @@ import type { AppEnv, Contexto } from '../contexto'
 import { destinos, eventos, gastos, jornadas, odooHojasRuta, odooHojasRutaLineas, paradas, pedidos, planes, vehiculos } from '../db/schema'
 import { leerParametros } from '../parametros'
 import { ultimaLectura } from '../odoo/sincronizar'
+import { enSegundoPlano, seEstaCerrando } from '../trabajos'
 import { deHhmm, fechaBA, instanteBA } from '../../shared/tiempo'
 import { AREAS, rangoTemporada, type Agrupacion, type Area, type FilaCosto, type Grupo, type ResumenCostos } from '../../shared/costos'
 import { filasDeCostos, type FiltroCostos } from './consultas'
@@ -96,9 +97,11 @@ export function importarHistoria(ctx: Contexto): Promise<ResumenHistoria | null>
       const r = await importarHistoriaOdoo(ctx.database.db, lectura, await leerParametros(ctx.database.db))
       if (r.nuevas || r.quitadas) ctx.log.info(`Costos: ${r.nuevas} citación(es) nueva(s) de Odoo, ${r.actualizadas} actualizada(s), ${r.conDudas} con datos dudosos (${r.ms} ms)`)
       ctx.bus.publicar({ canal: 'costos', tipo: 'historia-importada', datos: r })
-      void estimarRegresos(ctx)
-        .then((n) => n && ctx.bus.publicar({ canal: 'costos', tipo: 'regresos-estimados', datos: { jornadas: n } }))
-        .catch((err) => ctx.log.error('Costos: estimando regresos', err))
+      enSegundoPlano(
+        ctx,
+        'Costos: estimando regresos',
+        estimarRegresos(ctx).then((n) => n && ctx.bus.publicar({ canal: 'costos', tipo: 'regresos-estimados', datos: { jornadas: n } })),
+      )
       return r
     } finally {
       importando = null
@@ -330,12 +333,17 @@ export function registrarCostos(app: Hono<AppEnv>, ctx: Contexto): void {
   // Si la base ya tenía datos de antes (no hay primera sincronización), la historia se importa sola al arrancar.
   if (ctx.odoo.modo !== 'apagado') {
     setTimeout(() => {
-      void (async () => {
-        const [{ n }] = await db.select({ n: count() }).from(jornadas).where(eq(jornadas.origen, 'odoo'))
-        const [{ p }] = await db.select({ p: count() }).from(pedidos)
-        if (n === 0 && p > 0) await importarHistoria(ctx)
-        else if (n > 0) await estimarRegresos(ctx, { geocodificar: true })
-      })().catch((err) => ctx.log.error('Costos: historia al arrancar', err))
+      if (seEstaCerrando(ctx)) return
+      enSegundoPlano(
+        ctx,
+        'Costos: historia al arrancar',
+        (async () => {
+          const [{ n }] = await db.select({ n: count() }).from(jornadas).where(eq(jornadas.origen, 'odoo'))
+          const [{ p }] = await db.select({ p: count() }).from(pedidos)
+          if (n === 0 && p > 0) await importarHistoria(ctx)
+          else if (n > 0) await estimarRegresos(ctx, { geocodificar: true })
+        })(),
+      )
     }, 2_000).unref()
   }
 }

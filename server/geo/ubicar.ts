@@ -9,6 +9,7 @@ import type { Contexto } from '../contexto'
 import { destinosSinUbicar } from '../odoo/sincronizar'
 import { fueraDeZona, type ZonaReparto } from '../../shared/alcance'
 import { leerZona } from '../zona'
+import { seEstaCerrando } from '../trabajos'
 import type { ResultadoGeo } from './tipos'
 
 let corriendo: Promise<number> | null = null
@@ -38,6 +39,8 @@ export function ubicarPendientes(ctx: Contexto): Promise<number> {
       const lista = await destinosSinUbicar(ctx.database.db)
       if (lista.length) ctx.log.info(`Ubicando ${lista.length} destinos en el mapa…`)
       for (const d of lista) {
+        // Al apagarse el servidor: los que faltan se ubican en el próximo arranque.
+        if (seEstaCerrando(ctx)) break
         const r = await ctx.geocodificador.geocodificar({ texto: d.direccion, localidad: d.localidad, cp: d.cp, provincia: d.provincia })
         await ctx.database.db.update(destinos).set(cambiosDeGeo(d, r, await leerZona(ctx.database.db))).where(eq(destinos.id, d.id))
         if (!r) continue

@@ -16,6 +16,7 @@ import { depositos, destinos, geocache, jornadas, odooHojasRuta, odooHojasRutaLi
 import { dentroDeAmba, normalizarClave } from '../geo/geocodificador'
 import type { LatLng } from '../geo/tipos'
 import { leerParametros } from '../parametros'
+import { seEstaCerrando } from '../trabajos'
 import { factorTrafico } from '../../shared/optimizador/evaluar'
 import { deHoraOdoo } from '../../shared/tiempo'
 import type { PuntoParada, RegresoEstimado } from '../../shared/costos'
@@ -94,6 +95,8 @@ async function estimar(ctx: Contexto, geocodificar: boolean): Promise<number> {
   let avisoGeo = false
 
   for (const j of js) {
+    // Al apagarse el servidor: lo que falta se calcula en el próximo arranque (sólo recalcula lo que no está al día).
+    if (seEstaCerrando(ctx)) break
     if (!j.odoo) continue
     const ls = deJornada.get(j.id) ?? []
     // Una parada por dirección y vuelta.

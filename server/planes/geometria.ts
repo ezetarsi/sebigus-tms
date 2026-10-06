@@ -9,6 +9,7 @@ import type { GeometriaVuelta, PedidoGeometria } from '../../shared/planes/tipos
 import type { Contexto } from '../contexto'
 import { depositos, destinos, jornadas, paradas, planes } from '../db/schema'
 import type { LatLng } from '../geo/tipos'
+import { enSegundoPlano, seEstaCerrando } from '../trabajos'
 
 type Coords = [number, number][]
 
@@ -40,7 +41,8 @@ class Dibujante {
       for (const ps of faltan) {
         const k = clavePuntos(ps)
         try {
-          this.cache.set(k, await this.ctx.motor.geometria(ps))
+          // Al apagarse el servidor no pide más: lo que falte se dibuja la próxima vez que se abra el plan.
+          if (!seEstaCerrando(this.ctx)) this.cache.set(k, await this.ctx.motor.geometria(ps))
         } catch (err) {
           this.ctx.log.warn('No pude dibujar una vuelta por calle', (err as Error)?.message ?? err)
         } finally {
@@ -150,7 +152,7 @@ export async function geometriaDelPlan(ctx: Contexto, planId: number): Promise<G
       else faltan.push(v.puntos)
     })
   }
-  if (faltan.length) void dibujarPlan(ctx, planId)
+  if (faltan.length) enSegundoPlano(ctx, 'Dibujando las vueltas', dibujarPlan(ctx, planId))
   return salida
 }
 

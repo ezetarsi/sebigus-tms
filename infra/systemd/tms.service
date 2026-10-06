@@ -28,7 +28,8 @@ Environment=COOKIE_SECURE=true
 ExecStart=/opt/tms/node/bin/node dist-server/index.js
 Restart=on-failure
 RestartSec=5
-# El servidor cierra prolijo (termina lo que está escribiendo en Odoo) y tiene 20 s de margen propio.
+# El servidor cierra prolijo: corta los streams de En vivo, espera hasta 15 s los pedidos en curso (confirmar un plan
+# escribe en Odoo y después guarda los ids) y hasta 17 s los trabajos en segundo plano; a los 20 s sale igual.
 TimeoutStopSec=30
 # Techo de memoria para no competir con Odoo.
 MemoryMax=2G

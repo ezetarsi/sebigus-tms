@@ -11,6 +11,7 @@ import type { AsignacionJornada, ParadaDia, PlanDia, RespuestaAsignacion } from 
 import type { Contexto } from '../contexto'
 import type { Executor } from '../db/client'
 import { jornadas, paradas, pedidos } from '../db/schema'
+import { enSegundoPlano } from '../trabajos'
 import type { LatLng } from '../geo/tipos'
 import { evaluar, matrizDelPlan, planificables } from './calculo'
 import { anotar, exigirBorrador, publicarPlan, subirVersion, type Autor } from './comun'
@@ -202,6 +203,6 @@ export async function guardarAsignacion(ctx: Contexto, fecha: string, version: n
   })
 
   publicarPlan(ctx, plan, salida.version, autor)
-  void dibujarPlan(ctx, plan.id).catch((err) => ctx.log.error('Dibujando las vueltas', err))
+  enSegundoPlano(ctx, 'Dibujando las vueltas', dibujarPlan(ctx, plan.id))
   return { version: salida.version, planes: Object.fromEntries(planesJ), paradas: salida.paradas, descartados }
 }
