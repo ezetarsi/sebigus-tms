@@ -10,6 +10,7 @@ import { cn } from '@/lib/cn'
 import { aplicarTema, aplicarTemaMapa, useTema, useTemaMapa, useTemaMapaElegido, type TemaMapa } from '@/lib/tema'
 import { api } from '@/lib/api'
 import { Pista } from '@/ui/Pista'
+import { BotonDemo, CortinaDemo, FranjaDemo, PanelDemo } from '@/demo/PanelDemo'
 
 export const SECCIONES = [
   { ruta: '/planificar', nombre: 'Planificar', icono: Route },
@@ -58,6 +59,8 @@ export function Layout({ children }: { children: ReactNode }) {
           )
         })}
         <div className="flex-1" />
+        {/* El modo demo (admin y analista): datos de mentira para mostrar el TMS, sólo para quien lo prende. */}
+        <BotonDemo />
         {/* Dos interruptores: el tema de toda la interfaz y, aparte, el del mapa. */}
         <Pista texto={oscuro ? 'Interfaz clara' : 'Interfaz oscura'} lado="right">
           <button onClick={cambiarTema} className="flex size-11 items-center justify-center rounded-xl text-tenue hover:bg-superficie-2 hover:text-texto" aria-label="Cambiar el tema de la interfaz">
@@ -87,7 +90,13 @@ export function Layout({ children }: { children: ReactNode }) {
           </Menu.Portal>
         </Menu.Root>
       </nav>
-      <main className="relative min-w-0 flex-1 overflow-hidden">{children}</main>
+      {/* Con la demo prendida, arriba la franja que lo dice (y el panel flotante de la demo). */}
+      <div className="flex min-w-0 flex-1 flex-col">
+        <FranjaDemo />
+        <main className="relative min-h-0 min-w-0 flex-1 overflow-hidden">{children}</main>
+      </div>
+      <PanelDemo />
+      <CortinaDemo />
     </div>
   )
 }

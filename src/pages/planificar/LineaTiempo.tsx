@@ -6,10 +6,10 @@
 import { ChevronDown, ChevronUp } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState, type CSSProperties } from 'react'
 import type { JornadaPlan } from '@shared/optimizador/tipos'
-import { minutoBA } from '@shared/tiempo'
 import type { DestinoPlan, JornadaDia, JornadaReferencia } from '@shared/planes/tipos'
 import { cn } from '@/lib/cn'
-import { duracion, fechaBA, hhmm, numero } from '@/lib/formato'
+import { hoyBA, minutoAhora } from '@/lib/reloj'
+import { duracion, hhmm, numero } from '@/lib/formato'
 import { Panel } from '@/ui/Panel'
 import { ANCHO_TEXTO_EXTRA, ejeTiempo, tramos, type Tramo } from './modelo'
 
@@ -94,7 +94,7 @@ export function LineaTiempo({
   const x = (m: number) => `${((m - desde) / total) * 100}%`
   const w = (a: number, b: number) => `${(Math.max(0, b - a) / total) * 100}%`
   const horas = Array.from({ length: total / 60 + 1 }, (_, i) => desde + i * 60)
-  const ahora = fecha === fechaBA() ? minutoBA() : null
+  const ahora = fecha === hoyBA() ? minutoAhora() : null
 
   const mostrar = (e: React.MouseEvent, j: JornadaDia, plan: JornadaPlan, t: Tramo | 'extra' | 'banda') => {
     const r = caja.current!.getBoundingClientRect()
