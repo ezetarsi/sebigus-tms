@@ -228,7 +228,6 @@ function PantallaJornada({ sesion, oscuro, alternarTema, alVencer, alSalir }: { 
       const textos: Partial<Record<OpChofer['tipo'], string>> = {
         entregada: '¡Entrega registrada!',
         no_entregada: 'Quedó registrado que no se entregó',
-        gasto: 'Gasto guardado',
         llegue: 'Llegada marcada',
         iniciar: '¡Buen viaje!',
       }

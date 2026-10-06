@@ -2,10 +2,12 @@
  * Los formularios cortos del chofer: Entregué (remitos, bultos, quién recibe, foto del remito
  * firmado), No pude (motivo) y Gastos (peaje, estacionamiento…). Todo va a la cola: anda sin señal.
  */
-import { Camera, Check, CircleDollarSign, ImagePlus, Minus, Plus, RotateCcw } from 'lucide-react'
+import { AnimatePresence, motion } from 'motion/react'
+import { Camera, Check, CheckCircle2, CircleDollarSign, ImagePlus, Minus, Plus, RotateCcw } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { cn } from '@/lib/cn'
 import { MOTIVOS, TIPOS_GASTO, type GastoChofer, type MotivoNoEntrega, type OpChofer, type ParadaChofer, type TipoGastoChofer } from '@shared/chofer'
+import { cola } from './cola'
 import { nuevoId } from './conexion'
 import { achicarFoto } from './foto'
 import { esEntregaParcial, leerBultos, leerImporte, pesosExactos, redondearBultos, sumaBultos, textoBultos } from './numeros'
@@ -331,6 +333,11 @@ export function HojaGastos({ gastos, abierta, alCerrar, hacer }: { gastos: Gasto
   const [nota, setNota] = useState('')
   const [foto, setFoto] = useState<Blob | null>(null)
   const [guardando, setGuardando] = useState(false)
+  // La confirmación queda adentro de la hoja (el aviso del mapa queda tapado): así no se carga dos veces.
+  const [guardado, setGuardado] = useState<{ texto: string; sinSenal: boolean; n: number } | null>(null)
+  useEffect(() => {
+    if (!abierta) setGuardado(null)
+  }, [abierta])
   // "1.850,50" y "1850.50" (el punto del teclado numérico) son lo mismo: mil ochocientos cincuenta con cincuenta.
   const leido = leerImporte(importe)
   const valor = leido ?? 0
@@ -341,6 +348,8 @@ export function HojaGastos({ gastos, abierta, alCerrar, hacer }: { gastos: Gasto
     setGuardando(true)
     try {
       await hacer({ tipo: 'gasto', id: nuevoId(), ts: Date.now(), gasto: tipo, importe: valor, nota: nota.trim() || null }, foto)
+      const nombre = TIPOS_GASTO.find((t) => t.id === tipo)?.texto ?? 'Gasto'
+      setGuardado({ texto: `${nombre} de ${pesosExactos(valor)}`, sinSenal: !navigator.onLine || cola.actual.sinConexion, n: Date.now() })
       setImporte('')
       setNota('')
       setFoto(null)
@@ -357,9 +366,29 @@ export function HojaGastos({ gastos, abierta, alCerrar, hacer }: { gastos: Gasto
       titulo="Gastos"
       subtitulo="Peajes, estacionamiento y lo que pagues en el día."
       pie={
-        <BotonGrande onClick={guardar} cargando={guardando} disabled={!valido} icono={<CircleDollarSign className="size-6" />}>
-          {valido ? `Guardar ${pesosExactos(valor)}` : 'Poné el importe'}
-        </BotonGrande>
+        <div className="space-y-2">
+          <AnimatePresence initial={false}>
+            {guardado && !importe && (
+              <motion.div
+                key={guardado.n}
+                role="status"
+                initial={{ opacity: 0, y: 8 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={{ opacity: 0 }}
+                className="flex items-start gap-2.5 rounded-2xl border-2 border-verde/50 bg-verde/12 px-4 py-3"
+              >
+                <CheckCircle2 className="mt-0.5 size-6 shrink-0 text-verde" />
+                <div>
+                  <div className="text-lg leading-tight font-bold">{guardado.texto}: guardado</div>
+                  <div className="text-sm text-suave">{guardado.sinSenal ? 'Sin señal: se manda solo cuando vuelva. ' : ''}Ya está en la lista de abajo. Podés cargar otro o cerrar.</div>
+                </div>
+              </motion.div>
+            )}
+          </AnimatePresence>
+          <BotonGrande onClick={guardar} cargando={guardando} disabled={!valido} icono={<CircleDollarSign className="size-6" />}>
+            {valido ? `Guardar ${pesosExactos(valor)}` : 'Poné el importe'}
+          </BotonGrande>
+        </div>
       }
     >
       <div className="space-y-5">
