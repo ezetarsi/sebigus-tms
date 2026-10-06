@@ -16,6 +16,8 @@ import {
   extraDelDia,
   queNoEntra,
   desdeDiasHabiles,
+  ejeTiempo,
+  ANCHO_TEXTO_EXTRA,
   filtrar,
   filtrarFuera,
   filtrosAlEntrar,
@@ -498,5 +500,23 @@ describe('la propuesta del sugerido', () => {
       ['Ningún camión del día cumple lo que pide: No entra semi', [1]],
       ['No entra en ningún camión sin pasarse de horas, capacidad u horario', [2, 3]],
     ])
+  })
+})
+
+describe('el eje de la línea de tiempo', () => {
+  const fila = { inicioMin: 420, pagasMin: 480, hasta: 15 * 60, finExtra: null }
+  it('de 6 a 19 como mínimo, en horas enteras', () => {
+    expect(ejeTiempo([fila], [], 600)).toEqual([360, 1140])
+    expect(ejeTiempo([{ ...fila, inicioMin: 330 }], [{ inicioMin: 400, finMin: 1210 }], 600)).toEqual([300, 1260])
+  })
+  it('con una extra que termina tarde deja lugar para su texto a la derecha', () => {
+    // Termina 23:18 (más el regreso que no se paga): el texto empieza en 23:48.
+    const tarde = { inicioMin: 930, pagasMin: 60, hasta: 23 * 60 + 48, finExtra: 23 * 60 + 48 }
+    for (const ancho of [584, 744, 1224]) {
+      const [desde, hasta] = ejeTiempo([fila, tarde], [], ancho)
+      const libre = ((hasta - tarde.finExtra) / (hasta - desde)) * ancho
+      expect(libre).toBeGreaterThanOrEqual(ANCHO_TEXTO_EXTRA)
+      expect(hasta % 60).toBe(0)
+    }
   })
 })

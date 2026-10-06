@@ -11,7 +11,7 @@ import type { DestinoPlan, JornadaDia, JornadaReferencia } from '@shared/planes/
 import { cn } from '@/lib/cn'
 import { duracion, fechaBA, hhmm, numero } from '@/lib/formato'
 import { Panel } from '@/ui/Panel'
-import { tramos, type Tramo } from './modelo'
+import { ANCHO_TEXTO_EXTRA, ejeTiempo, tramos, type Tramo } from './modelo'
 
 const ETIQUETA = 200
 
@@ -50,11 +50,16 @@ export function LineaTiempo({
 }) {
   const [abierta, setAbierta] = useState(true)
   const [detalle, setDetalle] = useState<Detalle | null>(null)
+  const [anchoPista, setAnchoPista] = useState(0)
   const caja = useRef<HTMLDivElement>(null)
 
   useEffect(() => {
     if (!caja.current) return
-    const ro = new ResizeObserver(([e]) => alMedir(e.borderBoxSize?.[0]?.blockSize ?? e.contentRect.height))
+    const ro = new ResizeObserver(([e]) => {
+      alMedir(e.borderBoxSize?.[0]?.blockSize ?? e.contentRect.height)
+      // La pista: lo que queda a la derecha de los nombres (menos el margen de los costados).
+      setAnchoPista(Math.max(0, e.contentRect.width - ETIQUETA - 24))
+    })
     ro.observe(caja.current)
     return () => ro.disconnect()
   }, [alMedir])
@@ -68,21 +73,21 @@ export function LineaTiempo({
     [jornadas, planes],
   )
 
-  // Eje: de 6 a 19 como mínimo, más lo que haga falta.
-  const [desde, hasta] = useMemo(() => {
-    let a = 6 * 60
-    let b = 19 * 60
-    for (const f of filas) {
-      a = Math.min(a, f.j.inicioMin - 30)
-      b = Math.max(b, f.j.inicioMin + f.j.pagasMin + 30)
-      for (const t of f.tramos) b = Math.max(b, t.hasta + 20)
-    }
-    for (const r of referencia) {
-      a = Math.min(a, r.inicioMin - 30)
-      if (r.finMin != null) b = Math.max(b, r.finMin + 20)
-    }
-    return [Math.floor(a / 60) * 60, Math.ceil(b / 60) * 60]
-  }, [filas, referencia])
+  // Eje: de 6 a 19 como mínimo, más lo que haga falta (y el lugar para el texto de la extra).
+  const [desde, hasta] = useMemo(
+    () =>
+      ejeTiempo(
+        filas.map(({ j, plan, tramos: ts }) => ({
+          inicioMin: j.inicioMin,
+          pagasMin: j.pagasMin,
+          hasta: ts.length ? Math.max(...ts.map((t) => t.hasta)) : null,
+          finExtra: plan?.paradas && plan.fin > j.inicioMin + j.pagasMin + 0.5 ? plan.fin + (plan.regresoNoPagoMin || 0) : null,
+        })),
+        referencia,
+        anchoPista,
+      ),
+    [filas, referencia, anchoPista],
+  )
   const total = hasta - desde
   const x = (m: number) => `${((m - desde) / total) * 100}%`
   const w = (a: number, b: number) => `${(Math.max(0, b - a) / total) * 100}%`
@@ -217,7 +222,7 @@ export function LineaTiempo({
                               if (t.destinoId != null) alEnfocar(t.destinoId)
                             }}
                           >
-                            {t.tipo === 'fantasma' && t.hasta - t.desde > 35 && <span className="absolute inset-0 flex items-center justify-center text-[9px] whitespace-nowrap text-tenue">no se paga</span>}
+                            {t.tipo === 'fantasma' && ((t.hasta - t.desde) / total) * anchoPista > 52 && <span className="absolute inset-0 flex items-center justify-center text-[9px] whitespace-nowrap text-tenue">no se paga</span>}
                           </div>
                         ))}
                       {plan && fin != null && fin > finPago + 0.5 && (
@@ -230,7 +235,7 @@ export function LineaTiempo({
                       {plan && fin != null && fin > finPago + 0.5 && (
                         <span
                           className="pointer-events-none absolute top-1/2 -translate-y-1/2 pl-1 text-[10px] font-semibold whitespace-nowrap text-rojo numeros"
-                          style={{ left: `min(${x(fin + (plan.regresoNoPagoMin || 0))}, calc(100% - 64px))` }}
+                          style={{ left: `min(${x(fin + (plan.regresoNoPagoMin || 0))}, calc(100% - ${ANCHO_TEXTO_EXTRA}px))` }}
                         >
                           +{duracion(plan.extraMin)}
                         </span>

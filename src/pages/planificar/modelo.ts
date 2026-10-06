@@ -437,6 +437,42 @@ export function tramos(plan: JornadaPlan): Tramo[] {
   return salida
 }
 
+/** Lo que ocupa (px) el texto de la extra ("+12 h 30 min") a la derecha de su fila. */
+export const ANCHO_TEXTO_EXTRA = 78
+
+/**
+ * El eje de la línea de tiempo [desde, hasta] en minutos, en horas enteras: de 6 a 19 como mínimo, más
+ * lo que haga falta. Si una fila termina con extra, deja lugar a la derecha para su texto (que empieza en
+ * `finExtra`), así no queda encima de la barra roja. `anchoPista` son los px de la pista (0 = sin medir).
+ */
+export function ejeTiempo(
+  filas: { inicioMin: number; pagasMin: number; hasta: number | null; finExtra: number | null }[],
+  referencia: { inicioMin: number; finMin: number | null }[],
+  anchoPista: number,
+): [number, number] {
+  let a = 6 * 60
+  let b = 19 * 60
+  let finExtra = 0
+  for (const f of filas) {
+    a = Math.min(a, f.inicioMin - 30)
+    b = Math.max(b, f.inicioMin + f.pagasMin + 30)
+    if (f.hasta != null) b = Math.max(b, f.hasta + 20)
+    if (f.finExtra != null) finExtra = Math.max(finExtra, f.finExtra)
+  }
+  for (const r of referencia) {
+    a = Math.min(a, r.inicioMin - 30)
+    if (r.finMin != null) b = Math.max(b, r.finMin + 20)
+  }
+  const desde = Math.floor(a / 60) * 60
+  let hasta = Math.ceil(b / 60) * 60
+  if (finExtra) {
+    // (hasta − finExtra) / (hasta − desde) ≥ texto / pista  →  hasta ≥ (finExtra − p·desde) / (1 − p)
+    const p = anchoPista > ANCHO_TEXTO_EXTRA * 2 ? ANCHO_TEXTO_EXTRA / anchoPista : 0.12
+    hasta = Math.max(hasta, Math.ceil((finExtra - p * desde) / (1 - p) / 60) * 60)
+  }
+  return [desde, hasta]
+}
+
 // ───────────────────────────── La extra del día ─────────────────────────────
 
 export type TonoExtra = 'rojo' | 'naranja' | 'verde'
