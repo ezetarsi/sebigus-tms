@@ -8,7 +8,7 @@
 import { redondearExtra } from './optimizador/evaluar'
 import type { FinModo, RedondeoExtra, Ventana } from './optimizador/tipos'
 import { instanteBA } from './tiempo'
-import { AJUSTES_SEGUIMIENTO, TEXTO_ESTADO, type AjustesSeguimiento, type HitoSeguimiento, type ResumenSeguimiento, type SegmentoEstado } from './seguimiento'
+import { AJUSTES_SEGUIMIENTO, kmLimpios, TEXTO_ESTADO, type AjustesSeguimiento, type HitoSeguimiento, type ResumenSeguimiento, type SegmentoEstado } from './seguimiento'
 
 // ───────────────────────────── Catálogos ─────────────────────────────
 
@@ -295,22 +295,14 @@ export function metrosEntre(a: { lat: number; lng: number }, b: { lat: number; l
   return 2 * 6_371_000 * Math.asin(Math.sqrt(s))
 }
 
-/** Metros recorridos según el GPS (ignora puntos imprecisos y saltos imposibles). Las posiciones, ordenadas por hora. */
-export function metrosRecorridos(pos: { ts: number; lat: number; lng: number; precision?: number | null }[]): number {
-  let total = 0
-  let prev: (typeof pos)[number] | null = null
-  for (const p of pos) {
-    if (p.precision != null && p.precision > 100) continue
-    if (prev) {
-      const m = metrosEntre(prev, p)
-      const seg = Math.max(1, (p.ts - prev.ts) / 1000)
-      // Más de 150 km/h es un salto del GPS, no un viaje.
-      if (m / seg < 42) total += m
-      else continue
-    }
-    prev = p
-  }
-  return total
+/**
+ * Metros recorridos según el GPS. Las posiciones, ordenadas por hora. Es la misma cuenta que el seguimiento
+ * (kmLimpios): descarta puntos imprecisos y saltos imposibles, y sólo suma cuando se alejó del último punto
+ * contado más que el error del GPS. Así el ida y vuelta entre dos teléfonos de la misma cabina (el del chofer
+ * y el del acompañante, a unos metros) o el temblor estando quieto no se cuentan como kilómetros.
+ */
+export function metrosRecorridos(pos: { ts: number; lat: number; lng: number; precision?: number | null; velocidad?: number | null }[]): number {
+  return kmLimpios(pos.map((p) => ({ ts: p.ts, lat: p.lat, lng: p.lng, precision: p.precision ?? null, velocidad: p.velocidad ?? null }))).metros
 }
 
 // ───────────────────────────── En vivo: proyección y alertas ─────────────────────────────

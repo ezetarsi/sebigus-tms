@@ -202,7 +202,7 @@ describe('app del chofer', () => {
     expect(await e.db.$count(posiciones)).toBe(5)
   })
 
-  it('gastos: el peaje suma a la jornada, con su foto, una sola vez', async () => {
+  it('gastos: el peaje queda como gasto de la jornada, con su foto, una sola vez', async () => {
     const yo = await ingresar(e)
     const op = { id: nuevoId(), ts: a(600), gasto: 'peaje', importe: 1850, nota: 'Riccheri' }
     await yo.multipart('/api/chofer/gastos', op, fotoJpeg())
@@ -213,8 +213,9 @@ describe('app del chofer', () => {
       ['peaje', 1850, true],
       ['estacionamiento', 500, false],
     ])
+    // El peaje de la citación (jornadas.peajes) es otra cosa: el del chofer vive sólo en los gastos (Costos no lo duplica).
     const [j] = await e.db.select().from(jornadas)
-    expect(j.peajes).toBe(1850)
+    expect(j.peajes).toBe(0)
   })
 
   it('terminar: cierra la jornada, lo que quedó sin visitar no se entregó, calcula lo real y avisa a Odoo', async () => {

@@ -313,12 +313,13 @@ export async function procesarOperacion(ctx: Contexto, jornadaId: number, op: Op
         break
       }
       case 'gasto': {
+        // El peaje vive sólo en `gastos` (lo que leen Costos, lo real y el cierre en Odoo): `jornadas.peajes` es el
+        // de la citación de Odoo o el que carga el analista. Sumarlo a los dos lo contaba dos veces.
         const archivo = foto ? await guardarFoto(ctx, jornadaId, `gasto-${op.id}`, foto) : null
         const [g] = await tx
           .insert(gastos)
           .values({ jornadaId, tipo: op.gasto, importe: op.importe, nota: op.nota?.trim() || null, comprobante: archivo, creado: ts, porChofer: true })
           .returning({ id: gastos.id })
-        if (op.gasto === 'peaje') await tx.update(jornadas).set({ peajes: sql`${jornadas.peajes} + ${op.importe}` }).where(eq(jornadas.id, jornadaId))
         await bitacora(tx, jornadaId, 'chofer.gasto', 'gasto', g.id, { ts, tipo: op.gasto, importe: op.importe })
         resultado = { ok: true, repetida: false, gastoId: g.id }
         break
@@ -443,21 +444,34 @@ export async function recalcularReal(db: Executor, jornadaId: number, ahora = ne
   if (!f) return null
   const { j } = f
   const ps = await db
-    .select({
-      estado: paradas.estado,
-      llegadaReal: paradas.llegadaReal,
-      salidaReal: paradas.salidaReal,
-      bultosEntregados: paradas.bultosEntregados,
-      bultos: sql<number>`coalesce((select sum(${pedidos.bultos}) from ${pedidos} where ${pedidos.paradaId} = ${paradas.id}), 0)::float8`,
-    })
+    .select({ id: paradas.id, estado: paradas.estado, llegadaReal: paradas.llegadaReal, salidaReal: paradas.salidaReal, bultosEntregados: paradas.bultosEntregados })
     .from(paradas)
     .where(eq(paradas.jornadaId, jornadaId))
+  // Los bultos de cada parada, aparte (una subconsulta correlacionada dentro del select de una sola tabla sale sin el
+  // nombre de la tabla y compara el id del pedido). Lo que Odoo anuló no cuenta.
+  const bultosDe = new Map<number, number>()
+  if (ps.length) {
+    const filas = await db
+      .select({ paradaId: pedidos.paradaId, bultos: sql<number>`coalesce(sum(${pedidos.bultos}), 0)::float8` })
+      .from(pedidos)
+      .where(
+        and(
+          inArray(
+            pedidos.paradaId,
+            ps.map((p) => p.id),
+          ),
+          ne(pedidos.estado, 'anulado'),
+        ),
+      )
+      .groupBy(pedidos.paradaId)
+    for (const x of filas) bultosDe.set(x.paradaId!, Number(x.bultos))
+  }
   const gs = await db.select({ tipo: gastos.tipo, importe: gastos.importe }).from(gastos).where(eq(gastos.jornadaId, jornadaId))
   const filtroPos = [eq(posiciones.jornadaId, jornadaId)]
   if (j.inicioReal) filtroPos.push(gte(posiciones.ts, new Date(j.inicioReal.getTime() - 10 * 60_000)))
   if (j.finReal) filtroPos.push(lte(posiciones.ts, j.finReal))
   const pos = await db
-    .select({ ts: posiciones.ts, lat: posiciones.lat, lng: posiciones.lng, precision: posiciones.precision })
+    .select({ ts: posiciones.ts, lat: posiciones.lat, lng: posiciones.lng, precision: posiciones.precision, velocidad: posiciones.velocidad })
     .from(posiciones)
     .where(and(...filtroPos))
     .orderBy(asc(posiciones.ts))
@@ -473,8 +487,9 @@ export async function recalcularReal(db: Executor, jornadaId: number, ahora = ne
       costoRegresoOperario: j.costoRegresoOperario,
       inicioReal: j.inicioReal,
       finReal: j.finReal,
-      paradas: ps.map((p) => ({ ...p, bultos: Number(p.bultos) })),
+      paradas: ps.map((p) => ({ estado: p.estado, llegadaReal: p.llegadaReal, salidaReal: p.salidaReal, bultosEntregados: p.bultosEntregados, bultos: bultosDe.get(p.id) ?? 0 })),
       gastos: gs,
+      // Con la misma cuenta que el seguimiento: dos teléfonos en la cabina no duplican los km.
       metrosGps: metrosRecorridos(pos.map((p) => ({ ...p, ts: p.ts.getTime() }))),
       plan: j.plan ? { pagoMin: j.plan.pagoMin, extraPagaMin: j.plan.extraPagaMin, regresoNoPagoMin: j.plan.regresoNoPagoMin } : null,
     },

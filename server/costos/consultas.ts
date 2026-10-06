@@ -2,7 +2,7 @@
  * De la base a las filas de costos: junta cada jornada con su vehículo, su transportista, lo que
  * llevó (renglones de las hojas de ruta de Odoo, o paradas y remitos del TMS) y sus gastos.
  */
-import { and, between, eq, inArray, ne, notExists, or, sql } from 'drizzle-orm'
+import { and, between, eq, inArray, notExists, notInArray, or, sql } from 'drizzle-orm'
 import { alias } from 'drizzle-orm/pg-core'
 import type { Executor } from '../db/client'
 import { gastos, jornadas, odooHojasRuta, odooHojasRutaLineas, paradas, pedidos, planes, transportistas, vehiculos } from '../db/schema'
@@ -113,7 +113,10 @@ export async function filasDeCostos(db: Executor, f: FiltroCostos): Promise<Fila
   }
 
   // ── Jornadas del TMS: sus paradas y los remitos de cada una. Los remitos que Odoo anuló después de
-  // planificar no cuentan (tampoco van en la hoja de carga), ni la parada a la que no le queda ninguno.
+  // planificar no cuentan (tampoco van en la hoja de carga), ni la parada a la que no le queda ninguno. Lo que
+  // el chofer no entregó tampoco: como en las jornadas de Odoo, que no cuentan los renglones cancelados (que es
+  // lo que el TMS escribe al no entregar). Así el costo por bulto es por lo entregado, y la fila no cambia
+  // cuando ese remito se vuelve a planificar otro día (cambia de parada).
   const idsTms = conArea.filter((x) => x.j.origen === 'tms').map((x) => x.j.id)
   if (idsTms.length) {
     const ps = await db
@@ -127,7 +130,7 @@ export async function filasDeCostos(db: Executor, f: FiltroCostos): Promise<Fila
         conImporte: sql<number>`count(${pedidos.importe}) filter (where ${pedidos.importe} > 0)::int`,
       })
       .from(paradas)
-      .leftJoin(pedidos, and(eq(pedidos.paradaId, paradas.id), ne(pedidos.estado, 'anulado')))
+      .leftJoin(pedidos, and(eq(pedidos.paradaId, paradas.id), notInArray(pedidos.estado, ['anulado', 'no_entregado'])))
       .where(inArray(paradas.jornadaId, idsTms))
       .groupBy(paradas.jornadaId)
     for (const p of ps) {

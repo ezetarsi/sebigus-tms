@@ -143,4 +143,24 @@ describe('utilidades', () => {
     ]
     expect(Math.round(metrosRecorridos(pos))).toBe(334)
   })
+
+  it('metrosRecorridos: dos teléfonos en la misma cabina (a 18 m) no suman el ida y vuelta entre ellos', () => {
+    // 2 km en línea recta en 4 min (un punto cada 4 s), después 30 min quieto en una parada (cada 30 s); los puntos
+    // del chofer y los del acompañante, corrido 18 m, intercalados.
+    const pos: { ts: number; lat: number; lng: number; precision: number; velocidad: number }[] = []
+    const grado = 1 / 111_320
+    for (let i = 0; i <= 60; i++) {
+      const lat = -34.6 - i * (2000 / 60) * grado
+      pos.push({ ts: i * 4000, lat, lng: -58.4, precision: 8, velocidad: 8.3 })
+      pos.push({ ts: i * 4000 + 1500, lat, lng: -58.4 + 18 * grado * 1.2, precision: 8, velocidad: 8.3 })
+    }
+    for (let i = 1; i <= 60; i++) {
+      const lat = -34.6 - 2000 * grado
+      pos.push({ ts: 240_000 + i * 30_000, lat, lng: -58.4, precision: 8, velocidad: 0 })
+      pos.push({ ts: 240_000 + i * 30_000 + 1500, lat, lng: -58.4 + 18 * grado * 1.2, precision: 8, velocidad: 0 })
+    }
+    const metros = metrosRecorridos(pos)
+    expect(metros).toBeGreaterThan(1900)
+    expect(metros).toBeLessThan(2100)
+  })
 })
