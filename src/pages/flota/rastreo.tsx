@@ -3,7 +3,7 @@
  * y colores, y el selector para ponerle un rastreador a un camión (Planificar, la pantalla de los códigos, En vivo).
  */
 import * as Popover from '@radix-ui/react-popover'
-import { BatteryLow, BatteryMedium, Check, ChevronDown, Loader2, Satellite, SatelliteDish, X } from 'lucide-react'
+import { BatteryCharging, BatteryLow, BatteryMedium, Check, ChevronDown, Loader2, Satellite, SatelliteDish, X } from 'lucide-react'
 import { useEffect, useState } from 'react'
 import { toast } from 'sonner'
 import { ErrorApi, get } from '@/lib/api'
@@ -60,12 +60,16 @@ export function hace(ms: number | null, ahora = ahoraMs()): string {
   return m < 60 ? `hace ${m} min` : m < 48 * 60 ? `hace ${duracion(m)}` : `hace ${Math.round(m / 1440)} días`
 }
 
-/** Cómo está mandando: al día (verde), callado un rato (naranja), callado hace mucho (rojo), nunca mandó. */
-export function senalDe(r: Pick<RastreadorVista, 'ultimaSenal' | 'activo'>, ahora = ahoraMs()): Senal {
+/**
+ * Cómo está mandando: al día (verde) o callado (naranja un rato, rojo hace mucho) si lo lleva un camión. Sin camión,
+ * callado es lo normal (apagado o cargando en el depósito): no se marca como problema.
+ */
+export function senalDe(r: Pick<RastreadorVista, 'ultimaSenal' | 'activo'> & { jornada?: unknown; cargando?: boolean | null }, ahora = ahoraMs()): Senal {
   if (!r.activo) return { tono: 'neutro', texto: 'Dado de baja' }
   if (!r.ultimaSenal) return { tono: 'neutro', texto: 'Todavía no mandó nada' }
   const min = (ahora - Date.parse(r.ultimaSenal)) / 60_000
   if (min < 6) return { tono: 'verde', texto: 'Mandando' }
+  if (!r.jornada) return { tono: 'neutro', texto: r.cargando ? 'Cargando' : 'Guardado' }
   if (min < 60) return { tono: 'naranja', texto: `Callado ${hace(Date.parse(r.ultimaSenal), ahora)}` }
   return { tono: 'rojo', texto: `Callado ${hace(Date.parse(r.ultimaSenal), ahora)}` }
 }
@@ -77,9 +81,9 @@ export function Bateria({ pct, cargando, className }: { pct: number | null; carg
   if (pct == null) return <span className={cn('text-tenue', className)}>batería ?</span>
   const baja = pct <= 20 && !cargando
   return (
-    <span className={cn('inline-flex items-center gap-1 numeros', baja && 'font-semibold text-rojo', className)}>
-      {baja ? <BatteryLow className="size-3.5" /> : <BatteryMedium className="size-3.5" />}
-      {Math.round(pct)} %{cargando ? ' (cargando)' : ''}
+    <span className={cn('inline-flex items-center gap-1 numeros', baja && 'font-semibold text-rojo', className)} title={cargando ? 'Cargando' : undefined}>
+      {cargando ? <BatteryCharging className="size-3.5 text-verde" /> : baja ? <BatteryLow className="size-3.5" /> : <BatteryMedium className="size-3.5" />}
+      {Math.round(pct)} %
     </span>
   )
 }
@@ -206,7 +210,7 @@ export function ElegirRastreador({
                     {enOtro ? (
                       <span className="text-naranja">En el {enOtro.vehiculo}</span>
                     ) : (
-                      <>{s.tono === 'verde' ? `Libre · mandó ${hace(r.ultimaSenal ? Date.parse(r.ultimaSenal) : null, ahora)}` : s.texto}</>
+                      <>{s.tono === 'verde' ? `Libre · mandó ${hace(r.ultimaSenal ? Date.parse(r.ultimaSenal) : null, ahora)}` : r.ultimaSenal && r.activo ? `Libre · ${s.texto.toLowerCase()}` : s.texto}</>
                     )}
                   </span>
                 </span>

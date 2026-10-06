@@ -249,7 +249,7 @@ function Tarjeta({ r, ahora, radioM, elegido, alAbrir, alVer }: { r: RastreadorV
         )}
       </div>
       <div className="mt-auto grid grid-cols-3 gap-2 border-t border-borde/70 pt-2.5 pl-1 text-xs">
-        <Mini etiqueta="Dónde">{donde ?? <span className="text-tenue">no se sabe</span>}</Mini>
+        <Mini etiqueta="Dónde">{donde ? <span title={donde}>{donde}</span> : <span className="text-tenue">no se sabe</span>}</Mini>
         <Mini etiqueta="Batería">
           <Bateria pct={r.bateria} cargando={r.cargando} />
         </Mini>
