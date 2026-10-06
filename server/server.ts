@@ -2,6 +2,8 @@
  * Arranque: base, servicios, usuarios iniciales, depósito, la app HTTP y la sincronización
  * periódica con Odoo.
  */
+import type { Server } from 'node:http'
+import type { AddressInfo } from 'node:net'
 import { serve } from '@hono/node-server'
 import { sql } from 'drizzle-orm'
 import { crearApp } from './app'
@@ -18,8 +20,15 @@ import type { Logger } from './log'
 import { OdooApagado, OdooSnapshot } from './odoo/snapshot'
 import type { OdooTms } from './odoo/tipos'
 import { sincronizarYUbicar } from './rutas/sistema'
+import { cortarVivo } from './rutas/vivo'
 import { marcarZona } from './zona'
 import path from 'node:path'
+
+/** Espera la promesa, pero no más de `ms`. */
+function esperar(p: Promise<unknown>, ms: number): Promise<void> {
+  let t: NodeJS.Timeout | undefined
+  return Promise.race([p.then(() => undefined), new Promise<void>((ok) => (t = setTimeout(ok, ms)))]).finally(() => clearTimeout(t))
+}
 
 export type RunningServer = { port: number; database: Database; ctx: Contexto; close: () => Promise<void> }
 
@@ -80,21 +89,41 @@ export async function startServer({ config, log }: { config: Config; log: Logger
     s.once('error', reject)
   })
 
+  // Las lecturas de Odoo que lanza el servidor se anotan: al cerrar se esperan antes de cerrar la
+  // base (si no, terminan contra una base cerrada y la sincronización queda "en curso" para siempre).
+  const trabajos = new Set<Promise<unknown>>()
+  const seguir = (p: Promise<unknown>, que: string) => {
+    const t = p.catch((err) => log.error(que, err))
+    trabajos.add(t)
+    void t.finally(() => trabajos.delete(t))
+  }
+
   // Primera lectura de Odoo si la base está vacía; después, cada ODOO_CADA_MIN minutos.
   const [{ n }] = (await database.db.select({ n: sql<number>`count(*)::int` }).from(pedidos)) as { n: number }[]
-  if (n === 0 && ctx.odoo.modo !== 'apagado') void sincronizarYUbicar(ctx, 'arranque').catch((err) => log.error('Primera lectura de Odoo', err))
+  if (n === 0 && ctx.odoo.modo !== 'apagado') seguir(sincronizarYUbicar(ctx, 'arranque'), 'Primera lectura de Odoo')
   let timer: NodeJS.Timeout | null = null
   if (config.odoo.cadaMin > 0) {
-    timer = setInterval(() => void sincronizarYUbicar(ctx, 'automatica').catch((err) => log.error('Lectura periódica de Odoo', err)), config.odoo.cadaMin * 60_000)
+    timer = setInterval(() => seguir(sincronizarYUbicar(ctx, 'automatica'), 'Lectura periódica de Odoo'), config.odoo.cadaMin * 60_000)
   }
 
   return {
-    port: config.port,
+    port: (server.address() as AddressInfo | null)?.port ?? config.port,
     database,
     ctx,
     close: async () => {
       if (timer) clearInterval(timer)
-      await new Promise<void>((ok) => server.close(() => ok()))
+      // server.close() espera a que terminen todas las conexiones. Los streams de /api/vivo no
+      // terminan solos (son de una pestaña abierta): se cortan; las conexiones que van quedando
+      // libres se cierran enseguida y lo que siga abierto a los 5 s se corta igual.
+      cortarVivo(ctx)
+      const http = server as Server
+      const cerrado = new Promise<void>((ok) => http.close(() => ok()))
+      const libres = setInterval(() => http.closeIdleConnections?.(), 100)
+      const corte = setTimeout(() => http.closeAllConnections?.(), 5_000)
+      await cerrado
+      clearInterval(libres)
+      clearTimeout(corte)
+      await esperar(Promise.allSettled([...trabajos]), 10_000)
       await database.close()
     },
   }
