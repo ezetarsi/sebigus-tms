@@ -44,6 +44,7 @@ import { Confirmar } from './Confirmar'
 import { BotonAgregar, Dock, type AccionesDock } from './Dock'
 import { EditarJornada } from './EditarJornada'
 import { Hojas } from './Hojas'
+import { Leyenda } from './Leyenda'
 import { LineaTiempo } from './LineaTiempo'
 import { MenuParada, type AccionesMenu, type EstadoMenu } from './MenuParada'
 import { alternarFija, fechaValida, filtrar, FILTROS_INICIALES, filtrosAlEntrar, iguales, indiceBusqueda, limpia, moverSobre, nuevaVuelta, ordenMasCorto, propuestaSinCambios, quitar, reemplazarVueltas, sumar, vaciar, vueltaDesde, type Filtros } from './modelo'
@@ -697,7 +698,8 @@ function PantallaPlan({ fecha }: { fecha: string }) {
         />
       )}
 
-      {/* Abajo */}
+      {/* Abajo: qué es cada punto (arriba de la línea de tiempo, a la izquierda) y la línea de tiempo */}
+      {dia && !arrastrando && <Leyenda className="absolute z-10" style={{ left: IZQ + MARGEN * 2, bottom: altoTiempo + MARGEN * 2 }} />}
       {dia && (
         <LineaTiempo
           className="absolute z-10"
