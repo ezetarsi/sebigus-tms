@@ -99,6 +99,18 @@ describe('costos', () => {
     expect(d.porVehiculo).toHaveLength(2)
   })
 
+  it('un período largo trae la curva entera; uno demasiado largo se rechaza con un mensaje claro', async () => {
+    const r = await pedir('/api/costos?desde=2024-06-01&hasta=2026-10-05')
+    expect(r.status).toBe(200)
+    const d = (await json(r)) as ResumenCostos
+    expect(d.serie).toHaveLength(857)
+    expect(d.serie.find((p) => p.fecha === '2026-09-01')).toMatchObject({ jornadas: 2 })
+    expect(d.serie.reduce((s, p) => s + p.total, 0)).toBe(d.totales.total)
+    const largo = await pedir('/api/costos?desde=2020-01-01&hasta=2026-10-05')
+    expect(largo.status).toBe(400)
+    expect((await json(largo)).error).toMatch(/hasta 1100 días/)
+  })
+
   it('estima el regreso al depósito de las jornadas de Odoo con la matriz', async () => {
     const d = (await json(await pedir('/api/costos?desde=2026-09-01&hasta=2026-09-07'))) as ResumenCostos
     const f101 = d.jornadas.find((f) => f.citacion === 'CT/101')!

@@ -25,7 +25,7 @@ import { filasDeCostos, type FiltroCostos } from './consultas'
 import { csv, libroXlsx, type Columna, type Hoja } from './excel'
 import { importarHistoriaOdoo, type ResumenHistoria } from './importar'
 import { cambiosManuales } from './manuales'
-import { agrupar, serieDiaria, totalizar } from './modelo'
+import { agrupar, DIAS_MAX_SERIE, serieDiaria, totalizar } from './modelo'
 import { depositoPrincipal, estimarRegresos } from './regreso'
 
 const fechaIso = z.string().regex(/^\d{4}-\d{2}-\d{2}$/)
@@ -41,15 +41,21 @@ const esquemaFiltro = z.object({
   transportista: z.coerce.number().int().positive().optional(),
 })
 
-function leerFiltro(q: Record<string, string>): (FiltroCostos & { por?: Agrupacion }) | null {
+function leerFiltro(q: Record<string, string>): (FiltroCostos & { por?: Agrupacion }) | { error: string } {
   const r = esquemaFiltro.safeParse(q)
-  if (!r.success) return null
+  if (!r.success) return { error: 'Rango o filtros inválidos.' }
   const [dDic, hDic] = rangoTemporada('dic', fechaBA())
   const desde = r.data.desde ?? dDic
   const hasta = r.data.hasta ?? hDic
-  if (hasta < desde) return null
+  if (hasta < desde) return { error: 'La fecha "hasta" es anterior a "desde".' }
+  // La curva tiene un punto por día: un período más largo no se recorta sin avisar, se pide achicarlo.
+  if (diasEntre(desde, hasta) + 1 > DIAS_MAX_SERIE) return { error: `El período puede ser de hasta ${DIAS_MAX_SERIE} días (3 años): achicalo.` }
   const areas = (r.data.areas ?? '').split(',').filter((a): a is Area => a in AREAS)
   return { desde, hasta, areas, retiros: r.data.retiros === '1', por: r.data.por, vehiculoId: r.data.vehiculo, transportistaId: r.data.transportista }
+}
+
+function diasEntre(desde: string, hasta: string): number {
+  return Math.round((Date.parse(`${hasta}T00:00:00Z`) - Date.parse(`${desde}T00:00:00Z`)) / 86_400_000)
 }
 
 export async function resumenCostos(ctx: Contexto, f: FiltroCostos & { por?: Agrupacion }): Promise<ResumenCostos> {
@@ -184,13 +190,13 @@ export function registrarCostos(app: Hono<AppEnv>, ctx: Contexto): void {
 
   app.get('/api/costos', requiereUsuario, async (c) => {
     const f = leerFiltro(c.req.query())
-    if (!f) return c.json({ error: 'Rango o filtros inválidos.' }, 400)
+    if ('error' in f) return c.json({ error: f.error }, 400)
     return c.json(await resumenCostos(ctx, f))
   })
 
   app.get('/api/costos/exportar', requiereUsuario, async (c) => {
     const f = leerFiltro(c.req.query())
-    if (!f) return c.json({ error: 'Rango o filtros inválidos.' }, 400)
+    if ('error' in f) return c.json({ error: f.error }, 400)
     const r = await resumenCostos(ctx, f)
     const nombre = `costos-${f.desde}-a-${f.hasta}`
     if (c.req.query('formato') === 'csv') {

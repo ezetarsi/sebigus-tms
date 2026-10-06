@@ -434,13 +434,19 @@ export function agrupar(filas: FilaCosto[], por: Agrupacion): Grupo[] {
   return grupos
 }
 
-/** Un punto por día del rango (los días sin jornadas van en cero: el eje del tiempo no saltea días). */
+/** El período más largo que se puede pedir (la curva tiene un punto por día). */
+export const DIAS_MAX_SERIE = 1100
+
+/**
+ * Un punto por día del rango (los días sin jornadas van en cero: el eje del tiempo no saltea días). El
+ * rango lo limita la API (DIAS_MAX_SERIE): acá no se recorta a escondidas.
+ */
 export function serieDiaria(filas: FilaCosto[], desde: string, hasta: string): PuntoSerie[] {
   const porDia = new Map<string, FilaCosto[]>()
   for (const f of filas) porDia.set(f.fecha, [...(porDia.get(f.fecha) ?? []), f])
   const serie: PuntoSerie[] = []
   const suma = (fs: FilaCosto[], k: (f: FilaCosto) => number) => fs.reduce((s, f) => s + k(f), 0)
-  for (let d = desde, n = 0; d <= hasta && n < 800; d = sumarDias(d, 1), n++) {
+  for (let d = desde, n = 0; d <= hasta && n < DIAS_MAX_SERIE; d = sumarDias(d, 1), n++) {
     const fs = porDia.get(d) ?? []
     serie.push({
       fecha: d,
