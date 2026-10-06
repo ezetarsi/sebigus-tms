@@ -22,6 +22,7 @@ import {
   AJUSTES_SEGUIMIENTO,
   analizarRecorrido,
   calcularEtaVivo,
+  cargasPorVuelta,
   metrosEntre,
   type AjustesSeguimiento,
   type EtaVivo,
@@ -377,43 +378,32 @@ export class Seguimiento {
     this.publicarAlertas(id, this.alertasDe(j, resumen, ahora))
   }
 
-  /** Alertas de una jornada con lo que dice el seguimiento. */
+  /** Alertas de una jornada con lo que dice el seguimiento (las mismas que calcula estadoVivo). */
   alertasDe(j: JornadaCtx, s: ResumenSeguimiento, ahora: number): AlertaVivo[] {
-    const proy = proyectar(
-      {
-        fecha: j.fecha,
-        estado: j.estado as never,
-        inicioMin: j.inicioMin,
-        pagasMin: j.pagasMin,
-        redondeo: j.redondeo,
-        costoHoraExtra: j.costoHoraExtra,
-        inicioReal: j.inicioReal ? new Date(j.inicioReal) : null,
-        finReal: j.finReal ? new Date(j.finReal) : null,
-        planFin: j.planFin,
-        paradas: j.paradas.map((p) => ({ ...p, llegadaReal: p.llegadaBoton ? new Date(p.llegadaBoton) : null, salidaReal: p.salidaBoton ? new Date(p.salidaBoton) : null })),
-      },
-      new Date(ahora),
-    )
+    const datos = {
+      fecha: j.fecha,
+      estado: j.estado as never,
+      inicioMin: j.inicioMin,
+      pagasMin: j.pagasMin,
+      redondeo: j.redondeo,
+      costoHoraExtra: j.costoHoraExtra,
+      inicioReal: j.inicioReal ? new Date(j.inicioReal) : null,
+      finReal: j.finReal ? new Date(j.finReal) : null,
+      planFin: j.planFin,
+      paradas: j.paradas.map((p) => ({ ...p, llegadaReal: p.llegadaBoton ? new Date(p.llegadaBoton) : null, salidaReal: p.salidaBoton ? new Date(p.salidaBoton) : null })),
+    }
     return calcularAlertas(
       {
-        fecha: j.fecha,
-        estado: j.estado as never,
-        inicioMin: j.inicioMin,
-        pagasMin: j.pagasMin,
-        redondeo: j.redondeo,
-        costoHoraExtra: j.costoHoraExtra,
-        inicioReal: j.inicioReal ? new Date(j.inicioReal) : null,
-        finReal: j.finReal ? new Date(j.finReal) : null,
-        planFin: j.planFin,
-        paradas: [],
+        ...datos,
         jornadaId: j.id,
-        proyeccion: proy,
+        proyeccion: proyectar(datos, new Date(ahora)),
         posiciones: [],
-        ultimoContacto: null,
+        ultimoContacto: s.ultimaSenal ? new Date(s.ultimaSenal) : null,
         deposito: j.deposito,
         seguimiento: s,
         ajustes: this.ajustes,
         cargaMin: j.cargaMin,
+        cargasPlan: cargasPorVuelta(j.cargaMin, j.cargaMinPorBulto, j.paradas),
       },
       new Date(ahora),
     )

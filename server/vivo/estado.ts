@@ -20,7 +20,7 @@ import {
   type ResumenLiviano,
   type UltimaPosicion,
 } from '../../shared/chofer'
-import type { ResumenSeguimiento } from '../../shared/seguimiento'
+import { cargasPorVuelta, type ResumenSeguimiento } from '../../shared/seguimiento'
 import { recorridoReal, ultimoContacto } from '../chofer/servicio'
 import type { Seguimiento } from './seguimiento'
 
@@ -131,6 +131,7 @@ export async function estadoVivo(db: Executor, fecha: string, ahora = new Date()
         seguimiento: j.estado === 'en_curso' ? s : null,
         ajustes: seg?.ajustesActuales(),
         cargaMin: j.cargaMin,
+        cargasPlan: cargasPorVuelta(j.cargaMin, j.cargaMinPorBulto, mias.map((x) => ({ vuelta: x.p.vuelta, bultos: Number(x.bultos) }))),
       },
       ahora,
     )
