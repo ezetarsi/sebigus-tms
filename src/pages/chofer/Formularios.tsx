@@ -5,10 +5,11 @@
 import { Camera, Check, CircleDollarSign, ImagePlus, Minus, Plus, RotateCcw } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { cn } from '@/lib/cn'
-import { pesos } from '@/lib/formato'
+import { leerNumero, textoNumero } from '@/lib/formato'
 import { MOTIVOS, TIPOS_GASTO, type GastoChofer, type MotivoNoEntrega, type OpChofer, type ParadaChofer, type TipoGastoChofer } from '@shared/chofer'
 import { nuevoId } from './conexion'
 import { achicarFoto } from './foto'
+import { leerImporte, pesosExactos } from './numeros'
 import { fmtBultos, horaDe } from './TarjetaParada'
 import { BotonGrande, CampoGrande, Hoja, Rotulo } from './ui'
 
@@ -66,6 +67,13 @@ function CampoFoto({ foto, alCambiar, texto }: { foto: Blob | null; alCambiar: (
 
 function Paso({ valor, alCambiar, max }: { valor: number; alCambiar: (n: number) => void; max: number }) {
   const b = 'flex size-16 items-center justify-center rounded-2xl border-2 border-borde bg-superficie active:scale-95 disabled:opacity-40'
+  // Lo que escribe queda como texto ("2," mientras escribe 2,5); el número sale con la coma o con el punto del teclado.
+  const [texto, setTexto] = useState(textoNumero(valor))
+  useEffect(() => {
+    if (leerNumero(texto) !== valor) setTexto(textoNumero(valor))
+    // Sólo cuando el valor cambia desde afuera (+/−, otro remito).
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [valor])
   return (
     <div className="flex items-center gap-3">
       <button className={b} onClick={() => alCambiar(Math.max(0, valor - 1))} disabled={valor <= 0} aria-label="Uno menos">
@@ -73,10 +81,12 @@ function Paso({ valor, alCambiar, max }: { valor: number; alCambiar: (n: number)
       </button>
       <input
         inputMode="decimal"
-        value={String(valor).replace('.', ',')}
+        value={texto}
         onChange={(e) => {
-          const n = Number(e.target.value.replace(',', '.'))
-          if (Number.isFinite(n)) alCambiar(Math.max(0, n))
+          const t = e.target.value.replace(/[^\d.,]/g, '')
+          setTexto(t)
+          const n = leerNumero(t)
+          if (n != null) alCambiar(Math.max(0, n))
         }}
         className="numeros h-16 w-full min-w-0 flex-1 rounded-2xl border-2 border-borde bg-superficie text-center font-display text-3xl font-bold outline-none focus:border-celeste"
         aria-label="Bultos entregados"
@@ -306,8 +316,10 @@ export function HojaGastos({ gastos, abierta, alCerrar, hacer }: { gastos: Gasto
   const [nota, setNota] = useState('')
   const [foto, setFoto] = useState<Blob | null>(null)
   const [guardando, setGuardando] = useState(false)
-  const valor = Number(importe.replace(/\./g, '').replace(',', '.'))
-  const valido = Number.isFinite(valor) && valor > 0
+  // "1.850,50" y "1850.50" (el punto del teclado numérico) son lo mismo: mil ochocientos cincuenta con cincuenta.
+  const leido = leerImporte(importe)
+  const valor = leido ?? 0
+  const valido = leido != null
 
   const guardar = async () => {
     if (!valido) return
@@ -331,7 +343,7 @@ export function HojaGastos({ gastos, abierta, alCerrar, hacer }: { gastos: Gasto
       subtitulo="Peajes, estacionamiento y lo que pagues en el día."
       pie={
         <BotonGrande onClick={guardar} cargando={guardando} disabled={!valido} icono={<CircleDollarSign className="size-6" />}>
-          {valido ? `Guardar ${pesos(valor)}` : 'Poné el importe'}
+          {valido ? `Guardar ${pesosExactos(valor)}` : 'Poné el importe'}
         </BotonGrande>
       }
     >
@@ -375,14 +387,14 @@ export function HojaGastos({ gastos, abierta, alCerrar, hacer }: { gastos: Gasto
 
         {gastos.length > 0 && (
           <section>
-            <Rotulo>Cargados hoy · {pesos(total)}</Rotulo>
+            <Rotulo>Cargados hoy · {pesosExactos(total)}</Rotulo>
             <ul className="divide-y divide-borde rounded-2xl border border-borde bg-superficie">
               {gastos.map((g) => (
                 <li key={g.id} className="flex items-center gap-3 px-4 py-3 text-base">
                   <span className="font-semibold">{TIPOS_GASTO.find((t) => t.id === g.tipo)?.texto ?? g.tipo}</span>
                   <span className="min-w-0 flex-1 truncate text-suave">{g.nota ?? ''}</span>
                   <span className="text-sm text-tenue">{horaDe(g.ts)}</span>
-                  <span className="numeros font-bold">{pesos(g.importe)}</span>
+                  <span className="numeros font-bold">{pesosExactos(g.importe)}</span>
                 </li>
               ))}
             </ul>

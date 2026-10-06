@@ -3,11 +3,12 @@
  */
 import { Check, CheckCircle2, CircleDollarSign, CloudOff, CloudUpload, ImageOff, List, LogOut, Moon, PauseCircle, RefreshCw, Sun, TriangleAlert, XCircle } from 'lucide-react'
 import { cn } from '@/lib/cn'
-import { entero, pesos } from '@/lib/formato'
+import { entero } from '@/lib/formato'
 import { hhmm } from '@shared/tiempo'
 import { textoMotivo, type MiJornada, type OpChofer, type ParadaChofer } from '@shared/chofer'
 import type { ItemCola } from './almacen'
 import { cola, rechazadasDeVerdad, type EstadoCola } from './cola'
+import { pesosExactos } from './numeros'
 import { fmtBultos, horaDe } from './TarjetaParada'
 import { BotonGrande, Hoja } from './ui'
 
@@ -93,7 +94,7 @@ function describir(it: ItemCola, j: MiJornada | null): string {
   const parada = 'paradaId' in op && j ? j.vueltas.flatMap((v) => v.paradas).find((p) => p.id === op.paradaId) : null
   const otra = j && it.jornadaId !== j.id ? ' · de otra jornada' : ''
   if (op.tipo === 'posiciones') return `${NOMBRE_OP.posiciones} (${entero(op.posiciones.length)} puntos)${otra}`
-  return `${NOMBRE_OP[op.tipo]}${parada ? ` · ${parada.destino.nombre}` : ''}${op.tipo === 'gasto' ? ` · ${pesos(op.importe)}` : ''}${it.foto ? ' · con foto' : ''}${otra}`
+  return `${NOMBRE_OP[op.tipo]}${parada ? ` · ${parada.destino.nombre}` : ''}${op.tipo === 'gasto' ? ` · ${pesosExactos(op.importe)}` : ''}${it.foto ? ' · con foto' : ''}${otra}`
 }
 
 /** Chip de la cabecera: lo que no se guardó / en espera / al día / enviando / sin señal. */
