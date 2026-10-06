@@ -719,3 +719,11 @@ export function diasEsperando(d: Pick<DestinoPlan, 'cargaMasVieja'>, fecha: stri
   if (!d.cargaMasVieja) return null
   return Math.max(0, Math.round((Date.parse(`${fecha}T12:00:00Z`) - Date.parse(`${diaBA(d.cargaMasVieja)}T12:00:00Z`)) / 86_400_000))
 }
+
+/** ¿Es una fecha aaaa-mm-dd que existe? ("2026-13-45" no: la pantalla cae al día por defecto). */
+export function fechaValida(s: string | undefined): s is string {
+  if (!s || !/^\d{4}-\d{2}-\d{2}$/.test(s)) return false
+  const [y, m, d] = s.split('-').map(Number)
+  const f = new Date(Date.UTC(y, m - 1, d, 12))
+  return y >= 2000 && y <= 2100 && f.getUTCFullYear() === y && f.getUTCMonth() === m - 1 && f.getUTCDate() === d
+}

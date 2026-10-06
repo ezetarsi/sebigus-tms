@@ -14,6 +14,7 @@ import {
   compararResumen,
   estadoTiempos,
   extraDelDia,
+  fechaValida,
   queNoEntra,
   desdeDiasHabiles,
   ejeTiempo,
@@ -529,5 +530,13 @@ describe('la numeración de la hoja impresa', () => {
     expect(antes).toEqual([0, 3, 6])
     // La primera de la vuelta 2 es la 4, no la 1.
     expect(antes[1] + 1).toBe(4)
+  })
+})
+
+describe('la fecha de la URL', () => {
+  it('sólo una fecha que existe; lo demás cae al día por defecto', () => {
+    expect(fechaValida('2026-10-06')).toBe(true)
+    expect(fechaValida('2028-02-29')).toBe(true)
+    for (const mala of ['2026-13-45', '2026-02-30', '2027-02-29', 'abc', '', undefined, '2026-1-5', '0000-01-01']) expect(fechaValida(mala)).toBe(false)
   })
 })

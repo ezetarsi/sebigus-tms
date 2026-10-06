@@ -46,15 +46,13 @@ import { EditarJornada } from './EditarJornada'
 import { Hojas } from './Hojas'
 import { LineaTiempo } from './LineaTiempo'
 import { MenuParada, type AccionesMenu, type EstadoMenu } from './MenuParada'
-import { alternarFija, filtrar, FILTROS_INICIALES, filtrosAlEntrar, iguales, indiceBusqueda, limpia, moverSobre, nuevaVuelta, ordenMasCorto, propuestaSinCambios, quitar, reemplazarVueltas, sumar, vaciar, vueltaDesde, type Filtros } from './modelo'
+import { alternarFija, fechaValida, filtrar, FILTROS_INICIALES, filtrosAlEntrar, iguales, indiceBusqueda, limpia, moverSobre, nuevaVuelta, ordenMasCorto, propuestaSinCambios, quitar, reemplazarVueltas, sumar, vaciar, vueltaDesde, type Filtros } from './modelo'
 import { ANCHO_PROPUESTA, PanelPropuesta, tituloPropuesta } from './PanelPropuesta'
 import { Pendientes } from './Pendientes'
 import { Segmentado, Tecla, useEvento, useRecordado } from './piezas'
 import { Ruta, type AccionesRuta } from './Ruta'
 import { TarjetaMapa } from './TarjetaMapa'
 import { pedir, usePlan, type EstadoMatriz } from './usePlan'
-
-const RX_FECHA = /^\d{4}-\d{2}-\d{2}$/
 
 /** Medición de rendimiento: en desarrollo, o en producción con localStorage tms:medir = 1. */
 function medir(): boolean {
@@ -85,7 +83,8 @@ function proximoHabil(fecha: string, paso: 1 | -1): string {
 
 export function Planificar() {
   const params = useParams<{ fecha?: string }>()
-  const fecha = params.fecha && RX_FECHA.test(params.fecha) ? params.fecha : fechaPorDefecto()
+  // Una fecha que no existe ("2026-13-45") o cualquier otra cosa en la URL: el día por defecto.
+  const fecha = fechaValida(params.fecha) ? params.fecha : fechaPorDefecto()
   return <PantallaPlan key={fecha} fecha={fecha} />
 }
 
