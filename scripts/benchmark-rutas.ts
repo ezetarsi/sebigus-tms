@@ -32,8 +32,8 @@ import { PARAMETROS_POR_DEFECTO, atencionEstimada } from '../server/parametros'
 
 // ─── Supuestos (todos a la vista) ──────────────────────────────────────────────────────────────
 
-/** El depósito sembrado en server/server.ts. PROVISORIO: todavía no está confirmada la ubicación real. */
-const DEPOSITO: LatLng = { lat: -34.6705, lng: -58.4195 }
+/** El depósito sembrado en server/server.ts: Carlos Pellegrini 1101, Dock Sud (el punto de la calle; el portón exacto se ajusta en Configuración). */
+const DEPOSITO: LatLng = { lat: -34.6383, lng: -58.3547 }
 /** Capacidad por vuelta: el máximo que se vio cargado en una vuelta de reparto (189 bultos). */
 const CAPACIDAD = 190
 const VUELTAS_MAX = 3
@@ -260,7 +260,8 @@ async function matrizDe(puntos: LatLng[]): Promise<Matriz & { motor: string }> {
   if (matrizCache[clave]) return matrizCache[clave]
   let fallo = false
   const log: Logger = { ...silentLogger, warn: () => (fallo = true) }
-  const m = await new MotorOsrm(OSRM_DEMO, log, { demo: true }).matriz(puntos)
+  // OSRM_URL (el propio, p. ej. el local de scripts/osrm/local.ps1) o el público de demostración.
+  const m = await (process.env.OSRM_URL ? new MotorOsrm(process.env.OSRM_URL, log) : new MotorOsrm(OSRM_DEMO, log, { demo: true })).matriz(puntos)
   const r = { ...m, motor: fallo ? 'distancia' : 'osrm' }
   if (!fallo) {
     matrizCache[clave] = r
@@ -692,7 +693,7 @@ function escribir(filas: Fila[], excluidas: { c: Citacion; motivo: string }[], d
   )
   w(`- **Eligiendo cada día la regla que conviene** (la nueva en ${T.diasUlt} de ${n} días): **${pesos(T.mej)}**, ${pct(T.mej, T.mr)} menos que las rutas reales en el modelo y **${pct(T.mej, real.costo)} menos que lo que se pagó** (${pesos((real.costo - T.mej) / n)} por día).`)
   w()
-  w('**Ojo con lo que no sabemos** (detalle abajo): el depósito es provisorio, la capacidad por vuelta es un supuesto, no hay ventanas horarias reales, no sabemos en qué orden se entregó y el modelo, aun calibrado, erra bastante camión por camión. Tomalo como orden de magnitud, no como promesa.')
+  w('**Ojo con lo que no sabemos** (detalle abajo): el punto del depósito es el de su calle (falta ajustarlo al portón), la capacidad por vuelta es un supuesto, no hay ventanas horarias reales, no sabemos en qué orden se entregó y el modelo, aun calibrado, erra bastante camión por camión. Tomalo como orden de magnitud, no como promesa.')
   w()
   w('## Total (modelo calibrado)')
   w()
@@ -758,7 +759,7 @@ function escribir(filas: Fila[], excluidas: { c: Citacion; motivo: string }[], d
   w(
     `- **Camiones**: los mismos que se citaron ese día (mismo servicio y hora de citación) más uno de reserva, ninguno citado de antemano: el optimizador decide cuántos usa. Capacidad **${CAPACIDAD} bultos por vuelta** (el máximo que se vio en una vuelta; Odoo no tiene capacidades), hasta ${VUELTAS_MAX} vueltas, ${P.cargaMin} min de carga por vuelta (+ lo calibrado por bulto), 8 h pagas, extra hasta ${EXTRA_MAX / 60} h al ${P.pctHoraExtra} % del servicio la hora. Con la regla nueva, ${pesos(P.costoRegresoOperario)} de Uber por camión.`,
   )
-  w(`- **Depósito**: el sembrado en \`server/server.ts\` (${DEPOSITO.lat}, ${DEPOSITO.lng}), **PROVISORIO**. Si el real está en otro lado cambian todas las idas y vueltas (y el valor de la regla nueva).`)
+  w(`- **Depósito**: el sembrado en \`server/server.ts\` (${DEPOSITO.lat}, ${DEPOSITO.lng}): Carlos Pellegrini 1101, Dock Sud, con el punto de la calle en OpenStreetMap (Georef no tiene esa numeración). Unos cientos de metros de diferencia casi no mueven los tiempos.`)
   w(`- **Mapa**: ${motores.includes('osrm') ? 'OSRM público (calle libre, auto)' : 'estimación por distancia'} con el tráfico por franja de los parámetros (×1,45 a la mañana, ×1,3 al mediodía, ×1,5 a la tarde).`)
   w('- **Sin ventanas horarias**: no las conocemos. Si los expresos reciben sólo en ciertos horarios, el ahorro baja.')
   w('- **Orden real**: Odoo no guarda en qué orden se entregó; las rutas reales en el modelo usan el mejor orden posible de cada vuelta, o sea que lo real "en el modelo" ya sale favorecido: el ahorro de rutear es, si algo, conservador.')
@@ -769,7 +770,7 @@ function escribir(filas: Fila[], excluidas: { c: Citacion; motivo: string }[], d
   w('## Qué tan confiable es')
   w()
   w('- **El orden de magnitud, sí**: rutear todo el día junto (hoy cada camión sale con lo suyo, varios días vuelven a cargar con camiones a medio llenar) baja camiones y horas extra aun con las horas calibradas a lo real y con las rutas reales favorecidas por el mejor orden.')
-  w('- **El número exacto, no**: hay ubicaciones aproximadas, el depósito es provisorio, la capacidad es un supuesto, no hay ventanas ni orden real, y el modelo erra mucho camión por camión. Con 12 días, un día raro pesa.')
+  w('- **El número exacto, no**: hay ubicaciones aproximadas, la capacidad es un supuesto, no hay ventanas ni orden real, y el modelo erra mucho camión por camión. Con 12 días, un día raro pesa.')
   w('- **La regla de la última entrega** depende de dónde esté el depósito y de cuánto cueste el regreso del operario: con estos supuestos conviene decidirla por día (o por camión), no siempre.')
   w('- **Para mejorarlo**: confirmar el depósito y la capacidad de cada camión, corregir los destinos mal ubicados, cargar las ventanas de los expresos que las tengan, y volver a correr esto con las llegadas reales del GPS de la app del chofer para calibrar tráfico, carga y atención por destino.')
   w()

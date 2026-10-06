@@ -103,7 +103,7 @@ export async function cargarMiJornada(db: Db, jornadaId: number): Promise<MiJorn
     regresoNoPagoMin: j.plan?.regresoNoPagoMin ?? 0,
     inicioReal: j.inicioReal?.toISOString() ?? null,
     finReal: j.finReal?.toISOString() ?? null,
-    deposito: dep ? { nombre: dep.nombre, direccion: dep.direccion, lat: dep.lat, lng: dep.lng } : { nombre: 'Depósito', direccion: '', lat: -34.6705, lng: -58.4195 },
+    deposito: dep ? { nombre: dep.nombre, direccion: dep.direccion, lat: dep.lat, lng: dep.lng } : { nombre: 'Depósito', direccion: '', lat: -34.6383, lng: -58.3547 },
     vueltas: numeros.map((n, i) => {
       const vp = vueltasPlan.find((v) => v.numero === n) ?? vueltasPlan[i]
       return { numero: n, salida: vp?.salida ?? null, regreso: vp?.regreso ?? null, paradas: lista.filter((p) => p.vuelta === n) }
