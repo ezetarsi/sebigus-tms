@@ -47,7 +47,7 @@ import { Hojas } from './Hojas'
 import { LineaTiempo } from './LineaTiempo'
 import { MenuParada, type AccionesMenu, type EstadoMenu } from './MenuParada'
 import { alternarFija, filtrar, FILTROS_INICIALES, filtrosAlEntrar, iguales, indiceBusqueda, limpia, moverSobre, nuevaVuelta, ordenMasCorto, quitar, reemplazarVueltas, sumar, vaciar, vueltaDesde, type Filtros } from './modelo'
-import { PanelPropuesta } from './PanelPropuesta'
+import { ANCHO_PROPUESTA, PanelPropuesta } from './PanelPropuesta'
 import { Pendientes } from './Pendientes'
 import { Segmentado, Tecla, useEvento, useRecordado } from './piezas'
 import { Ruta, type AccionesRuta } from './Ruta'
@@ -599,7 +599,7 @@ function PantallaPlan({ fecha }: { fecha: string }) {
         />
       )}
 
-      {/* Aviso del modo */}
+      {/* Aviso del modo: entre los paneles (el de la propuesta ocupa la derecha); si no entra, en dos renglones. */}
       <AnimatePresence>
         {(ubicando != null || propuesta) && (
           <motion.div
@@ -608,18 +608,21 @@ function PantallaPlan({ fecha }: { fecha: string }) {
             animate={{ opacity: 1, y: 0 }}
             exit={{ opacity: 0, y: -6 }}
             className="pointer-events-none absolute z-10 flex justify-center"
-            style={{ top: 92, left: IZQ + MARGEN * 2, right: derecha ? IZQ + MARGEN * 2 : MARGEN }}
+            style={{ top: 92, left: IZQ + MARGEN * 2, right: propuesta ? ANCHO_PROPUESTA + MARGEN * 2 : derecha ? IZQ + MARGEN * 2 : MARGEN }}
           >
-            <div className="vidrio pointer-events-auto flex items-center gap-2 rounded-full px-3.5 py-1.5 text-xs shadow-flota">
+            <div className="vidrio pointer-events-auto flex max-w-full items-center gap-2 rounded-[18px] px-3.5 py-1.5 text-xs leading-snug shadow-flota">
               {ubicando != null ? (
                 <>
-                  <Crosshair className="size-3.5 text-naranja" />
-                  Tocá el mapa donde queda <b>{plan.destinosPorId.get(ubicando)?.nombre}</b>
-                  <Tecla>Esc</Tecla>
+                  <Crosshair className="size-3.5 shrink-0 text-naranja" />
+                  <span className="min-w-0">
+                    Tocá el mapa donde queda <b>{plan.destinosPorId.get(ubicando)?.nombre}</b>
+                  </span>
+                  <Tecla className="shrink-0">Esc</Tecla>
                 </>
               ) : (
                 <>
-                  <span className="size-2 animate-pulse rounded-full bg-celeste" /> Vista previa de la propuesta: nada se guarda hasta que la apliques
+                  <span className="size-2 shrink-0 animate-pulse rounded-full bg-celeste" />
+                  <span className="min-w-0">Vista previa de la propuesta: nada se guarda hasta que la apliques</span>
                 </>
               )}
             </div>

@@ -132,7 +132,7 @@ export function Ruta({
         <div className="mt-3 grid grid-cols-3 gap-x-3 gap-y-2 text-[11px]">
           <Dato etiqueta="Citación" valor={hhmm(jornada.inicioMin)} />
           <Dato etiqueta={jornada.finModo === 'ultima_entrega' ? 'Se libera' : 'Vuelve'} valor={usada ? hhmm(plan!.fin) : '—'} tono={pasado ? 'rojo' : extra > 0.5 ? 'naranja' : undefined} />
-          <Dato etiqueta="Extra" valor={extraRuta?.valor ?? '—'} tono={extraRuta?.tono} detalle={extraRuta?.detalle} />
+          <Dato etiqueta="Extra" valor={extraRuta?.valor ?? '—'} tono={extraRuta?.tono} detalle={extraRuta?.tono === 'naranja' ? 'no se paga' : extraRuta?.detalle} titulo={extraRuta?.detalle} />
           <Dato etiqueta="Costo" valor={usada ? pesos(plan!.costo.total) : '—'} />
           <Dato etiqueta="Productivo" valor={usada ? pct(plan!.productividad) : '—'} />
           <Dato etiqueta="Recorrido" valor={usada ? km(plan!.metros) : '—'} />
@@ -227,9 +227,9 @@ export function Ruta({
   )
 }
 
-function Dato({ etiqueta, valor, tono, detalle }: { etiqueta: string; valor: string; tono?: 'rojo' | 'naranja' | 'verde'; detalle?: string }) {
+function Dato({ etiqueta, valor, tono, detalle, titulo }: { etiqueta: string; valor: string; tono?: 'rojo' | 'naranja' | 'verde'; detalle?: string; titulo?: string }) {
   return (
-    <div className="min-w-0">
+    <div className="min-w-0" title={titulo}>
       <div className="text-[10px] font-medium tracking-wide text-tenue uppercase">{etiqueta}</div>
       <div className={cn('font-display numeros truncate text-[13px] font-semibold', tono === 'rojo' && 'text-rojo', tono === 'naranja' && 'text-naranja', tono === 'verde' && 'text-verde')}>{valor}</div>
       {detalle && <div className="truncate text-[10px] text-tenue">{detalle}</div>}

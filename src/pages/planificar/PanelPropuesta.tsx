@@ -11,6 +11,9 @@ import { duracion, entero, km, pesos } from '@/lib/formato'
 import { Boton } from '@/ui/Boton'
 import { Panel } from '@/ui/Panel'
 
+/** Ancho del panel (el aviso de arriba le deja el lugar). */
+export const ANCHO_PROPUESTA = 420
+
 const TITULOS: Record<Propuesta['modo'], string> = {
   completar: 'Completar lo que falta',
   reoptimizar: 'Reoptimizar respetando lo fijado',
@@ -47,7 +50,7 @@ export function PanelPropuesta({
   const { antes, despues } = propuesta
   return (
     <motion.div initial={{ opacity: 0, y: -8 }} animate={{ opacity: 1, y: 0 }} className={className} style={style}>
-      <Panel className="w-[420px] p-4">
+      <Panel className="p-4" style={{ width: ANCHO_PROPUESTA }}>
         <div className="flex items-start gap-2.5">
           <span className="flex size-8 items-center justify-center rounded-lg bg-celeste/15 text-celeste">
             <Sparkles className="size-4" />
