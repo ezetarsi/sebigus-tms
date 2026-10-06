@@ -6,6 +6,7 @@ import type { FeatureCollection } from 'geojson'
 import maplibregl from 'maplibre-gl'
 import { useEffect, useMemo, useRef } from 'react'
 import { useCapa, useFuente, useMapa } from '@/mapa/Mapa'
+import { CAPA_PUNTOS } from './clic'
 import { ESTADOS_GEO, estadoGeo, type Candidato, type FilaDestino } from './tipos'
 
 export function CapasDestinos({
@@ -51,7 +52,7 @@ export function CapasDestinos({
     },
   })
   useCapa({
-    id: 'libreta-punto',
+    id: CAPA_PUNTOS,
     type: 'circle',
     source: 'libreta',
     filter: ['!', ['get', 'elegido']],
@@ -83,13 +84,13 @@ export function CapasDestinos({
     }
     const entrar = () => (mapa.getCanvas().style.cursor = 'pointer')
     const salir = () => (mapa.getCanvas().style.cursor = '')
-    mapa.on('click', 'libreta-punto', clic)
-    mapa.on('mouseenter', 'libreta-punto', entrar)
-    mapa.on('mouseleave', 'libreta-punto', salir)
+    mapa.on('click', CAPA_PUNTOS, clic)
+    mapa.on('mouseenter', CAPA_PUNTOS, entrar)
+    mapa.on('mouseleave', CAPA_PUNTOS, salir)
     return () => {
-      mapa.off('click', 'libreta-punto', clic)
-      mapa.off('mouseenter', 'libreta-punto', entrar)
-      mapa.off('mouseleave', 'libreta-punto', salir)
+      mapa.off('click', CAPA_PUNTOS, clic)
+      mapa.off('mouseenter', CAPA_PUNTOS, entrar)
+      mapa.off('mouseleave', CAPA_PUNTOS, salir)
     }
   }, [mapa])
   return null

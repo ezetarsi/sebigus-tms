@@ -15,6 +15,7 @@ import { CapaZona, useZona } from '@/mapa/CapaZona'
 import { Mapa, useMapa } from '@/mapa/Mapa'
 import { MensajeError } from '@/ui/Estados'
 import { CapaCandidatos, CapasDestinos, PinArrastrable } from './CapasDestinos'
+import { clicParaMarcar, consultable } from './clic'
 import { Ficha } from './Ficha'
 import { Lista } from './Lista'
 import { ESTADOS_GEO, estadoGeo, pasaFiltro, plano, type Candidato, type Destino, type FilaDestino, type Filtro } from './tipos'
@@ -178,7 +179,7 @@ export function Destinos() {
   )
 }
 
-/** Un destino sin punto: el clic en el mapa lo marca. */
+/** Un destino sin punto: el clic en el mapa lo marca (salvo que caiga sobre otro destino: ése lo elige). */
 function MarcarConClic({ activo, alMarcar }: { activo: boolean; alMarcar: (p: { lat: number; lng: number }) => void }) {
   const { mapa } = useMapa()
   const marcar = useRef(alMarcar)
@@ -186,7 +187,7 @@ function MarcarConClic({ activo, alMarcar }: { activo: boolean; alMarcar: (p: { 
   useEffect(() => {
     if (!mapa || !activo) return
     mapa.getCanvas().style.cursor = 'crosshair'
-    const clic = (e: { lngLat: { lat: number; lng: number } }) => marcar.current({ lat: e.lngLat.lat, lng: e.lngLat.lng })
+    const clic = clicParaMarcar(consultable(mapa), (p) => marcar.current(p))
     mapa.on('click', clic)
     return () => {
       mapa.off('click', clic)
