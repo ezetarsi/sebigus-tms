@@ -20,6 +20,9 @@ const parada = (id: number, vuelta = 1, remitos = [{ id: id * 10, bultos: 5 }]):
   nota: null,
   bultosEntregados: null,
   conFoto: false,
+  fotos: [],
+  fotosEsperadas: 0,
+  sinFoto: null,
 })
 
 const jornada = (): MiJornada => ({

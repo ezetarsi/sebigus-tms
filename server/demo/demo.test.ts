@@ -14,7 +14,7 @@ import { Bus } from '../bus'
 import { loadConfig } from '../config'
 import type { Contexto } from '../contexto'
 import { openDatabase } from '../db/client'
-import { depositos, jornadas, paradas, pedidos, planes, posiciones, rastreadorAsignaciones, rastreadores, sesiones, transportistas, vehiculos } from '../db/schema'
+import { depositos, fotosParadas, jornadas, paradas, pedidos, planes, posiciones, rastreadorAsignaciones, rastreadores, sesiones, transportistas, vehiculos } from '../db/schema'
 import { MotorDistancia } from '../geo/motores'
 import { consoleLogger, silentLogger } from '../log'
 import { OdooApagado } from '../odoo/snapshot'
@@ -159,6 +159,15 @@ describe('modo demo', () => {
     expect(vigentes).toHaveLength(2)
     const [{ n: delRastreador }] = await dbDemo.select({ n: sql<number>`count(*)::int` }).from(posiciones).where(sql`${posiciones.dispositivo} like 'gps:%'`)
     expect(delRastreador).toBeGreaterThan(20)
+    // Cada entrega lleva la foto de su remito firmado (o, la del guion, el motivo por el que no la tiene): ninguna queda
+    // "sin foto" porque la app no la mandó. La foto es un PNG de verdad, en la carpeta de la demo.
+    const entregadas = await dbDemo.select({ id: paradas.id, sinFoto: paradas.sinFoto, esperadas: paradas.fotosEsperadas }).from(paradas).where(inArray(paradas.estado, ['entregada', 'parcial']))
+    const fotos = await dbDemo.select().from(fotosParadas)
+    expect(fotos.length).toBeGreaterThan(0)
+    for (const p of entregadas) expect(p.sinFoto?.motivo === 'sin_firma' || p.esperadas > 0).toBe(true)
+    expect(entregadas.some((p) => p.sinFoto?.motivo === 'no_informado')).toBe(false)
+    const png = fs.readFileSync(path.join(base.ctx.config.archivosDir, fotos.at(-1)!.archivo))
+    expect([...png.subarray(0, 4)]).toEqual([0x89, 0x50, 0x4e, 0x47])
 
     // Nada de esto pasó en la base real.
     const [{ n: planesReales }] = await s.db.select({ n: sql<number>`count(*)::int` }).from(planes)
@@ -169,7 +178,7 @@ describe('modo demo', () => {
     // Y lo real no está en la demo.
     const [real] = await dbDemo.select({ id: pedidos.id }).from(pedidos).where(eq(pedidos.nombre, 'R-REAL-1'))
     expect(real).toBeUndefined()
-  }, 90_000)
+  }, 150_000)
 
   it('la historia: 10 días hábiles anteriores, terminados y en Costos, sin tocar lo real', async () => {
     const dbDemo = s.demo.baseAbierta!.ctx.database.db
@@ -184,6 +193,16 @@ describe('modo demo', () => {
       .where(sql`${planes.fecha} < ${hoy}::date`)
     expect(js.length).toBeGreaterThanOrEqual(20)
     expect(js.every((j) => j.estado === 'terminada' && j.real)).toBe(true)
+    // Las entregas de la historia también tienen la foto del remito (la hoja del día de cada camión).
+    const entregadas = await dbDemo
+      .select({ id: paradas.id, sinFoto: paradas.sinFoto })
+      .from(paradas)
+      .innerJoin(jornadas, eq(jornadas.id, paradas.jornadaId))
+      .innerJoin(planes, eq(planes.id, jornadas.planId))
+      .where(and(sql`${planes.fecha} < ${hoy}::date`, inArray(paradas.estado, ['entregada', 'parcial'])))
+    const conFoto = new Set((await dbDemo.select({ p: fotosParadas.paradaId }).from(fotosParadas)).map((f) => f.p))
+    expect(entregadas.length).toBeGreaterThan(20)
+    expect(entregadas.filter((p) => !conFoto.has(p.id) && p.sinFoto?.motivo !== 'sin_firma')).toEqual([])
     const desde = pasados.map((p) => p.fecha).sort()[0]
     const c = await s.pedir<{ totales: { jornadas: number; costo?: number } }>(`/api/costos?desde=${desde}&hasta=${hoy}`, { cookie: ana })
     expect(c.status).toBe(200)
@@ -305,7 +324,7 @@ describe('modo demo', () => {
     expect(flota.length).toBeGreaterThanOrEqual(4)
     expect(nueva.simulador.camiones).toHaveLength(0)
     expect(base.reloj).not.toBe(nueva.reloj)
-  }, 90_000)
+  }, 150_000)
 
   it('el reloj: velocidad y pausa', async () => {
     const v = await s.pedir<{ reloj: { velocidad: number; pausado: boolean } }>('/api/demo/reloj', { metodo: 'PUT', cookie: ana, cuerpo: { velocidad: 20 } })

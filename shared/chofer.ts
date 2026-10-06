@@ -43,6 +43,54 @@ export const TIPOS_GASTO: { id: TipoGastoChofer; texto: string }[] = [
   { id: 'otro', texto: 'Otro' },
 ]
 
+// ───────────────────────────── Fotos de los remitos ─────────────────────────────
+
+/**
+ * Por qué una entrega se cerró sin la foto del remito firmado. Los tres primeros los elige el operario ("No puedo
+ * sacar la foto"); 'no_subio' lo pone la app cuando el servidor no aceptó la foto (no parecía una foto, era enorme) y
+ * 'no_informado' el servidor, con una app vieja que no pide el motivo.
+ */
+export type MotivoSinFoto = 'sin_firma' | 'camara' | 'otro' | 'no_subio' | 'no_informado'
+
+export type SinFotoRemito = { motivo: MotivoSinFoto; texto?: string | null }
+
+/** Lo que elige el operario en "No puedo sacar la foto". */
+export const MOTIVOS_SIN_FOTO: { id: 'sin_firma' | 'camara' | 'otro'; texto: string; detalle: string }[] = [
+  { id: 'sin_firma', texto: 'No me firmaron el remito', detalle: 'No quisieron o no pudieron firmar' },
+  { id: 'camara', texto: 'La cámara no anda', detalle: 'No abre, se cuelga o sale negra' },
+  { id: 'otro', texto: 'Otro motivo', detalle: 'Contalo en una línea' },
+]
+
+/** "No le firmaron el remito", "La cámara no andaba"… (para logística). */
+export function textoSinFoto(s: SinFotoRemito | null | undefined): string {
+  if (!s) return ''
+  const texto = s.texto?.trim()
+  switch (s.motivo) {
+    case 'sin_firma':
+      return `No le firmaron el remito${texto ? ` (${texto})` : ''}`
+    case 'camara':
+      return `La cámara no andaba${texto ? ` (${texto})` : ''}`
+    case 'no_subio':
+      return `La foto no se pudo subir${texto ? `: ${texto.replace(/[.\s]+$/, '')}` : ''}`
+    case 'no_informado':
+      return 'La app no mandó la foto (versión vieja de la app)'
+    default:
+      return texto || 'Otro motivo'
+  }
+}
+
+/** 'entrega': el remito firmado. 'no_entrega': la del lugar, al no poder entregar (opcional). */
+export type TipoFoto = 'entrega' | 'no_entrega'
+
+/** Una foto de una parada, para logística (las URL piden sesión). `mini`: la miniatura que hizo el teléfono. */
+export type FotoParada = { id: number; url: string; mini: string | null; tipo: TipoFoto; ts: string; orden: number }
+
+/** Una foto de una parada que ya llegó al servidor, para la app del chofer (las URL piden el token de la jornada). */
+export type FotoChofer = { id: number; url: string; mini: string | null; tipo: TipoFoto }
+
+/** Fotos del remito por entrega (una por remito, o varios remitos en una) y lo que pesa cada operación. */
+export const MAX_FOTOS_POR_ENTREGA = 20
+
 export type EstadoParadaChofer = 'pendiente' | 'en_camino' | 'en_destino' | 'entregada' | 'parcial' | 'no_entregada'
 export type EstadoJornadaChofer = 'borrador' | 'confirmada' | 'en_curso' | 'terminada' | 'cancelada'
 
@@ -89,7 +137,14 @@ export type ParadaChofer = {
   motivo: string | null
   nota: string | null
   bultosEntregados: number | null
+  /** Tiene alguna foto en el servidor (lo leen las apps viejas). */
   conFoto: boolean
+  /** Las fotos que ya llegaron al servidor (del remito y, si no se entregó, del lugar). */
+  fotos: FotoChofer[]
+  /** Cuántas fotos del remito mandó (o anunció) el teléfono: si llegaron menos, las demás se están subiendo. */
+  fotosEsperadas: number
+  /** Se entregó sin la foto del remito: por qué. */
+  sinFoto: SinFotoRemito | null
 }
 
 export type VueltaChofer = { numero: number; salida: number | null; regreso: number | null; paradas: ParadaChofer[] }
@@ -143,15 +198,35 @@ export type PosicionChofer = {
 
 type Base = { id: string; ts: number; lat?: number | null; lng?: number | null; precision?: number | null }
 
-/** Cada acción lleva un id generado en el dispositivo (idempotencia) y su hora (funciona sin señal). */
+/**
+ * Cada acción lleva un id generado en el dispositivo (idempotencia) y su hora (funciona sin señal).
+ *
+ * Las fotos de una entrega (o de un "no pude") viajan aparte, detrás de su marca, por la misma cola: la marca dice
+ * cuántas son (`fotos`) y cada una es una operación 'foto' con el id de la marca (`opId`) y su lugar (`orden`). Así la
+ * entrega se cierra en el servidor apenas hay un poco de señal y cada foto se reintenta sola. Una app vieja manda una
+ * sola foto dentro de la marca (multipart): también vale.
+ *
+ * `fotos` en la entrega es además la señal de la app nueva: sin fotos tiene que decir por qué (`sinFoto`).
+ */
 export type OpChofer =
   | (Base & { tipo: 'iniciar' })
   | (Base & { tipo: 'llegue'; paradaId: number })
-  | (Base & { tipo: 'entregada'; paradaId: number; bultosEntregados?: number | null; receptor?: string | null; nota?: string | null; remitosNoEntregados?: number[] })
-  | (Base & { tipo: 'no_entregada'; paradaId: number; motivo: MotivoNoEntrega; nota?: string | null })
+  | (Base & {
+      tipo: 'entregada'
+      paradaId: number
+      bultosEntregados?: number | null
+      receptor?: string | null
+      nota?: string | null
+      remitosNoEntregados?: number[]
+      fotos?: number
+      sinFoto?: SinFotoRemito | null
+    })
+  | (Base & { tipo: 'no_entregada'; paradaId: number; motivo: MotivoNoEntrega; nota?: string | null; fotos?: number })
   | (Base & { tipo: 'gasto'; gasto: TipoGastoChofer; importe: number; nota?: string | null })
   | (Base & { tipo: 'terminar' })
   | { tipo: 'posiciones'; id: string; ts: number; posiciones: PosicionChofer[] }
+  /** Una foto de la marca `opId` (su entrega o su "no pude"), la número `orden` (desde 0) de `total`. */
+  | { tipo: 'foto'; id: string; ts: number; paradaId: number; opId: string; de: 'entregada' | 'no_entregada'; orden: number; total: number }
 
 export type TipoOp = OpChofer['tipo']
 
@@ -172,11 +247,13 @@ export function rutaDeOp(op: OpChofer): string {
       return '/api/chofer/terminar'
     case 'posiciones':
       return '/api/chofer/posiciones'
+    case 'foto':
+      return `/api/chofer/paradas/${op.paradaId}/fotos`
   }
 }
 
-/** Lo que admite foto (va como multipart: `datos` JSON + `foto`). */
-export const OPS_CON_FOTO: readonly TipoOp[] = ['entregada', 'no_entregada', 'gasto']
+/** Lo que admite foto (va como multipart: `datos` JSON + `foto`, y la `miniatura` en las fotos sueltas). */
+export const OPS_CON_FOTO: readonly TipoOp[] = ['entregada', 'no_entregada', 'gasto', 'foto']
 
 // ───────────────────────────── Lo real de una jornada ─────────────────────────────
 
@@ -469,14 +546,35 @@ export type ParadaDetalle = {
   bultos: number
   bultosEntregados: number | null
   remitos: { id: number; nombre: string; bultos: number; estado: string }[]
-  /** URL de la foto (para usuarios logueados). */
+  /** URL de la primera foto del remito (para usuarios logueados; la leían las pantallas de antes). */
   foto: string | null
+  /** Todas las fotos de la parada: los remitos firmados y, si no se entregó, la del lugar. */
+  fotos: FotoParada[]
+  /** Cuántas fotos del remito anunció el teléfono (si llegaron menos, faltan subir). */
+  fotosEsperadas: number
+  /** Se entregó sin la foto del remito: por qué. */
+  sinFoto: SinFotoRemito | null
   /** Lo que detectó el GPS (geocerca). */
   llegadaAuto: string | null
   salidaAuto: string | null
   /** Cuando lo marcado con los botones no coincide con el GPS. */
   discrepancias: string[]
 }
+
+/**
+ * Cómo quedó una parada (lo que marcó el operario y sus fotos), para mirarla desde Planificar sin cargar todo el
+ * detalle de En vivo: GET /api/vivo/jornadas/:id/entregas.
+ */
+export type EntregaParada = Pick<
+  ParadaDetalle,
+  'id' | 'estado' | 'nombre' | 'direccion' | 'llegadaReal' | 'salidaReal' | 'receptor' | 'motivo' | 'nota' | 'bultos' | 'bultosEntregados' | 'remitos' | 'fotos' | 'fotosEsperadas' | 'sinFoto'
+> & { destinoId: number }
+
+/** Fotos del remito que llegaron de una parada (las del lugar, al no poder entregar, no cuentan). */
+export const fotosDelRemito = <F extends { tipo: TipoFoto }>(fotos: F[]): F[] => fotos.filter((f) => f.tipo === 'entrega')
+
+/** Cuántas fotos del remito faltan llegar (el teléfono las está subiendo, o se quedó sin señal). */
+export const fotosQueFaltan = (p: { fotos: { tipo: TipoFoto }[]; fotosEsperadas: number }) => Math.max(0, p.fotosEsperadas - fotosDelRemito(p.fotos).length)
 
 export type HitoDetalle = Omit<HitoSeguimiento, 'ts' | 'hasta'> & { ts: string; hasta: string | null; origen: string }
 

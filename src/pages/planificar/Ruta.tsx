@@ -5,6 +5,9 @@
  *
  * La lista es una sola (encabezados de vuelta + paradas): arrastrar una parada debajo del
  * encabezado de otra vuelta la cambia de vuelta.
+ *
+ * Con la ruta ya en la calle, cada parada dice cómo quedó (entregada a qué hora, sus fotos, "sin foto")
+ * y tocarla abre el detalle con las fotos de los remitos firmados (DetalleParada).
  */
 import {
   closestCenter,
@@ -18,7 +21,8 @@ import {
 import { arrayMove, SortableContext, sortableKeyboardCoordinates, useSortable, verticalListSortingStrategy } from '@dnd-kit/sortable'
 import { CSS } from '@dnd-kit/utilities'
 import { AlertTriangle, Ellipsis, GripVertical, Lock, Plus, Settings2, Trash2, Truck, WandSparkles, X } from 'lucide-react'
-import { memo, useMemo, type CSSProperties, type ReactNode } from 'react'
+import { memo, useCallback, useMemo, useState, type CSSProperties, type ReactNode } from 'react'
+import type { EntregaParada } from '@shared/chofer'
 import type { JornadaPlan, ParadaPlan, VueltaPlan } from '@shared/optimizador/tipos'
 import type { DestinoPlan, ItemAsignacion, JornadaDia, PedidoPlan } from '@shared/planes/tipos'
 import { cn } from '@/lib/cn'
@@ -27,6 +31,8 @@ import { anunciosArrastre, INSTRUCCIONES_ARRASTRE } from '@/ui/arrastre'
 import { Boton } from '@/ui/Boton'
 import { Panel } from '@/ui/Panel'
 import { Pista } from '@/ui/Pista'
+import { DetalleParada } from '../vivo/DetalleParada'
+import { LineaEntrega, useEntregas } from './Entregas'
 import { extraDelDia, numeroDeVuelta, vueltaDelPlan } from './modelo'
 import { BarraCarga } from './piezas'
 
@@ -85,6 +91,10 @@ export function Ruta({
     return anunciosArrastre(nombre, lugar)
   }, [destinos, vueltas])
   const paradasPlan = useMemo(() => new Map((plan?.vueltas ?? []).flatMap((v) => v.paradas.map((p) => [Number(p.id), p] as const))), [plan])
+  // Lo que pasó en cada parada, si la ruta ya salió (las fotos de los remitos, las entregas sin foto).
+  const entregas = useEntregas(jornada.id, jornada.estado === 'confirmada' || jornada.estado === 'en_curso' || jornada.estado === 'terminada')
+  const [detalle, setDetalle] = useState<{ destinoId: number; numero: number } | null>(null)
+  const verEntrega = useCallback((destinoId: number, numero: number) => setDetalle({ destinoId, numero }), [])
   const usada = !!plan?.paradas
   const extra = plan?.extraMin ?? 0
   const pasado = extra > jornada.extraMaxMin + 0.5
@@ -223,6 +233,8 @@ export function Ruta({
                       editable={editable}
                       resaltada={hover === it.destinoId}
                       acciones={acciones}
+                      entrega={entregas.get(it.destinoId)}
+                      alVerEntrega={verEntrega}
                     />
                   )
                 })}
@@ -239,6 +251,7 @@ export function Ruta({
           </button>
         )}
       </div>
+      <DetalleParada e={detalle ? (entregas.get(detalle.destinoId) ?? null) : null} numero={detalle?.numero ?? null} alCerrar={() => setDetalle(null)} />
     </Panel>
   )
 }
@@ -324,6 +337,8 @@ const Fila = memo(function Fila({
   editable,
   resaltada,
   acciones,
+  entrega,
+  alVerEntrega,
 }: {
   id: string
   numero: number
@@ -335,6 +350,9 @@ const Fila = memo(function Fila({
   editable: boolean
   resaltada: boolean
   acciones: AccionesRuta
+  /** Cómo quedó (la ruta ya salió). */
+  entrega?: EntregaParada
+  alVerEntrega: (destinoId: number, numero: number) => void
 }) {
   const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({ id, disabled: !editable })
   if (!d) return null
@@ -390,6 +408,7 @@ const Fila = memo(function Fila({
           )}
           {espera > 0.5 && <span className="shrink-0 text-amarillo">espera {duracion(espera)}</span>}
         </div>
+        {entrega && <LineaEntrega e={entrega} alAbrir={() => alVerEntrega(d.id, n)} />}
       </div>
       <div className="shrink-0 text-right numeros">
         <div className={cn('font-display text-[13px] leading-tight font-semibold', pp?.fueraDeVentana && 'text-rojo')}>{pp ? hhmm(pp.inicio) : '—'}</div>

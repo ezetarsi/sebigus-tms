@@ -2,14 +2,18 @@
  * Línea de tiempo de una jornada, plan contra real: la banda de las horas pagas (y la extra en rojo),
  * los estados según el GPS (depósito, manejando, cliente, detenido, sin señal…), las paradas según el
  * plan, lo que detectó el GPS en cada una y lo que marcó el chofer con los botones, más la hora de
- * ahora (o la que se está repitiendo). Abajo, el detalle parada por parada.
+ * ahora (o la que se está repitiendo). Abajo, el detalle parada por parada, con las fotos de los remitos firmados
+ * (miniaturas que abren el visor) y las entregas sin foto con su motivo.
  */
-import { AlertTriangle, Camera } from 'lucide-react'
+import { AlertTriangle } from 'lucide-react'
+import { useState } from 'react'
 import { cn } from '@/lib/cn'
 import { contraPlan } from '@/lib/formato'
 import { duracion, hhmm } from '@shared/tiempo'
 import { estaCerrada, minutoDelPlan, textoMotivo, type DetalleJornada, type JornadaVivo } from '@shared/chofer'
 import { TEXTO_ESTADO, type EstadoSeguimiento } from '@shared/seguimiento'
+import { DetalleParada } from './DetalleParada'
+import { FotosEnFila, SinFoto } from './FotosParada'
 
 const COLOR_REAL: Record<string, string> = { entregada: 'bg-verde', parcial: 'bg-verde', no_entregada: 'bg-rojo', en_destino: 'bg-naranja' }
 
@@ -41,6 +45,9 @@ export function LineaTiempo({ d, j, ahora, repitiendo = false }: { d: DetalleJor
   const pasoH = hasta - desde > 900 ? 120 : 60
   for (let h = Math.ceil(desde / pasoH) * pasoH; h <= hasta; h += pasoH) marcas.push(h)
   const mostrarAhora = ahoraMin > desde && ahoraMin < hasta && (repitiendo || d.estado === 'en_curso' || d.estado === 'confirmada')
+  // La parada abierta en el diálogo (lo que marcó el operario y las fotos de los remitos, en grande).
+  const [abierta, setAbierta] = useState<number | null>(null)
+  const iAbierta = d.paradas.findIndex((p) => p.id === abierta)
 
   return (
     <div className="flex h-full min-h-0 flex-col">
@@ -148,8 +155,7 @@ export function LineaTiempo({ d, j, ahora, repitiendo = false }: { d: DetalleJor
               <th className="py-1.5 pr-2 text-right font-medium">Llegó (GPS)</th>
               <th className="py-1.5 pr-2 text-right font-medium">Contra el plan</th>
               <th className="py-1.5 pr-2 text-right font-medium">En el cliente</th>
-              <th className="py-1.5 pr-2 font-medium">Qué pasó</th>
-              <th className="py-1.5 font-medium" />
+              <th className="min-w-56 py-1.5 pr-2 font-medium">Qué pasó</th>
             </tr>
           </thead>
           <tbody className="numeros divide-y divide-borde">
@@ -161,7 +167,9 @@ export function LineaTiempo({ d, j, ahora, repitiendo = false }: { d: DetalleJor
                 <tr key={p.id} className={cn(j.seguimiento?.fueraDeSecuencia.includes(p.id) && 'bg-celeste/5')}>
                   <td className="py-1.5 pr-2 text-tenue">{i + 1}</td>
                   <td className="max-w-56 truncate py-1.5 pr-2 font-medium" title={p.direccion}>
-                    {p.nombre}
+                    <button onClick={() => setAbierta(p.id)} className="max-w-full truncate text-left hover:text-celeste hover:underline" title={`${p.direccion} · ver lo que marcó y las fotos`}>
+                      {p.nombre}
+                    </button>
                     {j.seguimiento?.fueraDeSecuencia.includes(p.id) && <span className="ml-1 text-[10px] text-celeste">fuera de secuencia</span>}
                   </td>
                   <td className="py-1.5 pr-2 text-right text-suave">{p.etaLlegada != null ? hhmm(p.etaLlegada) : '—'}</td>
@@ -175,18 +183,14 @@ export function LineaTiempo({ d, j, ahora, repitiendo = false }: { d: DetalleJor
                     <EstadoParada estado={p.estado} />
                     {p.estado === 'no_entregada' && p.motivo && <span className="ml-1.5 text-rojo">{textoMotivo(p.motivo)}</span>}
                     {p.receptor && <span className="ml-1.5 text-suave">· {p.receptor}</span>}
+                    {/* Las fotos del remito (y la del lugar), al lado de lo que pasó: tocarlas abre el visor. */}
+                    <FotosEnFila p={p} nombre={p.nombre} className="ml-1.5 align-middle" />
+                    <SinFoto p={p} conMotivo />
                     {p.discrepancias.map((x) => (
                       <span key={x} className="ml-1.5 inline-flex items-center gap-0.5 text-naranja" title={x}>
                         <AlertTriangle className="size-3" /> {x}
                       </span>
                     ))}
-                  </td>
-                  <td className="py-1.5 text-right">
-                    {p.foto && (
-                      <a href={p.foto} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1 text-celeste hover:underline">
-                        <Camera className="size-3.5" /> foto
-                      </a>
-                    )}
                   </td>
                 </tr>
               )
@@ -194,6 +198,7 @@ export function LineaTiempo({ d, j, ahora, repitiendo = false }: { d: DetalleJor
           </tbody>
         </table>
       </div>
+      <DetalleParada e={iAbierta >= 0 ? d.paradas[iAbierta] : null} numero={iAbierta >= 0 ? iAbierta + 1 : null} alCerrar={() => setAbierta(null)} />
     </div>
   )
 }

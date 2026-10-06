@@ -1,7 +1,9 @@
 /**
  * Lo que la app del chofer guarda en el teléfono (IndexedDB): la última jornada que mandó el
- * servidor (para abrir sin señal) y la cola de lo que falta enviar, con sus fotos. Si IndexedDB no
- * está (modo privado raro), queda en memoria: la app anda igual mientras no se cierre.
+ * servidor (para abrir sin señal), la cola de lo que falta enviar con sus fotos, y las fotos que
+ * sacó para una entrega que todavía no confirmó (si Android cierra la app mientras la cámara está
+ * abierta, no se pierden). Si IndexedDB no está (modo privado raro), queda en memoria: la app anda
+ * igual mientras no se cierre.
  */
 import type { OpChofer } from '@shared/chofer'
 
@@ -14,7 +16,10 @@ export type ItemCola = {
    */
   token?: string | null
   op: OpChofer
+  /** La foto: la de una foto suelta de una entrega ('foto'), o la del ticket de un gasto (y la de las apps viejas). */
   foto: Blob | null
+  /** La miniatura de una foto suelta (la que muestra logística en las listas). */
+  miniatura?: Blob | null
   creado: number
   intentos: number
   /** Último error al intentar mandarlo (para mostrar). */
@@ -106,6 +111,30 @@ export async function colaAgregar(item: ItemCola): Promise<ItemCola> {
   const { seq: _, ...sinSeq } = item
   const seq = (await pedido(db.transaction('cola', 'readwrite').objectStore('cola').add(sinSeq))) as number
   return { ...item, seq }
+}
+
+/** Varias cosas juntas, todas o ninguna (una entrega con sus fotos): devuelve cada una con su número. */
+export async function colaAgregarVarias(items: ItemCola[]): Promise<ItemCola[]> {
+  const db = await abrir()
+  if (!db) {
+    const nuevos = items.map((it) => ({ ...it, seq: ++memSeq }))
+    memCola.push(...nuevos)
+    return nuevos
+  }
+  const tx = db.transaction('cola', 'readwrite')
+  const almacen = tx.objectStore('cola')
+  const pedidos = items.map((it) => {
+    const { seq: _, ...sinSeq } = it
+    return pedido(almacen.add(sinSeq)) as Promise<number>
+  })
+  const fin = new Promise<void>((ok, mal) => {
+    tx.oncomplete = () => ok()
+    tx.onerror = () => mal(tx.error)
+    tx.onabort = () => mal(tx.error ?? new Error('No se pudo guardar en el teléfono'))
+  })
+  const seqs = await Promise.all(pedidos)
+  await fin
+  return items.map((it, i) => ({ ...it, seq: seqs[i] }))
 }
 
 export async function colaActualizar(item: ItemCola): Promise<void> {

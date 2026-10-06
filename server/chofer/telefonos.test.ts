@@ -7,7 +7,7 @@ import path from 'node:path'
 import { eq } from 'drizzle-orm'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { crearUsuario, reiniciarFrenos } from '../auth'
-import { eventos, paradas, pedidos } from '../db/schema'
+import { eventos, fotosParadas, paradas, pedidos } from '../db/schema'
 import type { JornadaReal } from '../../shared/chofer'
 import { a, crearEntorno, fotoJpeg, ingresar, nuevoId, sembrarJornada, type Entorno } from './prueba'
 import type { TelefonoJornada } from './telefonos'
@@ -55,11 +55,14 @@ describe('dos teléfonos en la misma parada', () => {
     const r = await a1.multipart<Resp>(`/api/chofer/paradas/${p.id}/no-entregada`, { id: nuevoId(), ts: a(540), motivo: 'cerrado' }, fotoJpeg())
     expect(r.json.estado).toBe('entregada')
     const [fila] = await e.db.select().from(paradas).where(eq(paradas.id, p.id))
-    expect(fila.foto).toBeNull()
+    expect(fila.estado).toBe('entregada')
     const [ev] = await e.db.select().from(eventos).where(eq(eventos.tipo, 'chofer.marca_vieja'))
-    const foto = (ev.datos as { foto: string | null }).foto
+    const [foto] = (ev.datos as { archivos: string[] }).archivos
     expect(foto).toBeTruthy()
-    expect(fs.existsSync(path.join(e.archivosDir, foto!))).toBe(true)
+    expect(fs.existsSync(path.join(e.archivosDir, foto))).toBe(true)
+    // Es la foto del lugar del "no pude" (aunque la parada quedó entregada): queda con las fotos de la parada.
+    const fotos = await e.db.select().from(fotosParadas).where(eq(fotosParadas.paradaId, p.id))
+    expect(fotos.map((f) => [f.archivo, f.tipo])).toEqual([[foto, 'no_entrega']])
   })
 })
 

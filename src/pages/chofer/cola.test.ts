@@ -184,16 +184,148 @@ describe('cola del chofer: lo que el servidor no acepta', () => {
     expect(cola.actual.pausas).toEqual([])
   })
 
-  it('si la foto no pasa (400), la entrega se guarda igual sin la foto y queda el aviso', async () => {
+  it('si una foto de la entrega no pasa (400), queda el aviso y lo demás sigue', async () => {
+    const s = servidorFalso()
+    s.automatico((l) => (l.cuerpo instanceof FormData && datosDe(l).orden === 0 ? [400, { error: 'El archivo no parece una foto.' }] : ok))
+    cola.configurar('tok', 5)
+    await cola.agregar({ tipo: 'entregada', id: 'op-entrega-3', ts: 3, paradaId: 7, receptor: 'Ana' }, [foto('no es una foto'), foto('remito')])
+    await hasta(() => !cola.actual.enviando && !cola.actual.items.length)
+    expect(s.llamadas.map((l) => l.url)).toEqual(['/api/chofer/paradas/7/entregada', '/api/chofer/paradas/7/fotos', '/api/chofer/paradas/7/fotos'])
+    expect(s.llamadas[0].cuerpo).toMatchObject({ id: 'op-entrega-3', paradaId: 7, receptor: 'Ana', fotos: 2 })
+    expect(mod.rechazadasDeVerdad(cola.actual)).toEqual([])
+    expect(cola.actual.rechazadas.map((x) => [x.op.tipo, x.rechazo])).toEqual([['foto', { tipo: 'sin_foto', error: 'El archivo no parece una foto.', ts: expect.any(Number) }]])
+    // Se subió una de las dos.
+    expect(mod.progresoFotos(cola.actual)).toEqual({ pendientes: 0, subidas: 1, total: 1, subiendo: null })
+  })
+
+  it('la entrega de una app vieja (con la foto adentro) que no pasa: sale sin la foto, con el motivo, y queda el aviso', async () => {
+    // Lo que dejó en el teléfono la versión anterior de la app (la foto adentro de la entrega).
+    await almacen.colaAgregar({ jornadaId: 5, token: 'tok', op: { tipo: 'entregada', id: 'op-entrega-vieja', ts: 3, paradaId: 7, receptor: 'Ana' }, foto: new Blob(['no es una foto']), creado: 1, intentos: 0 })
     const s = servidorFalso()
     s.automatico((l) => (l.cuerpo instanceof FormData ? [400, { error: 'El archivo no parece una foto.' }] : ok))
+    await cola.iniciar()
     cola.configurar('tok', 5)
-    await cola.agregar({ tipo: 'entregada', id: 'op-entrega-3', ts: 3, paradaId: 7, receptor: 'Ana' }, new Blob(['no es una foto']))
     await hasta(() => !cola.actual.enviando && !cola.actual.items.length)
     expect(s.llamadas).toHaveLength(2)
-    expect(s.llamadas[1].cuerpo).toMatchObject({ id: 'op-entrega-3', paradaId: 7, receptor: 'Ana' })
+    expect((s.llamadas[0].cuerpo as FormData).get('foto')).toBeInstanceOf(Blob)
+    expect(s.llamadas[1].cuerpo).toMatchObject({ id: 'op-entrega-vieja', paradaId: 7, receptor: 'Ana', fotos: 0, sinFoto: { motivo: 'no_subio', texto: 'El archivo no parece una foto.' } })
     expect(mod.rechazadasDeVerdad(cola.actual)).toEqual([])
     expect(cola.actual.rechazadas.map((x) => x.rechazo)).toEqual([{ tipo: 'sin_foto', error: 'El archivo no parece una foto.', ts: expect.any(Number) }])
+  })
+})
+
+/** Una foto achicada (con o sin miniatura), como la deja prepararFoto. */
+const foto = (contenido: string, conMiniatura = false) => ({ foto: new Blob([contenido], { type: 'image/jpeg' }), miniatura: conMiniatura ? new Blob(['mini'], { type: 'image/jpeg' }) : null })
+/** Los datos de una foto suelta, como los recibe el servidor. */
+const datosDe = (l: Llamada) => JSON.parse(String((l.cuerpo as FormData).get('datos'))) as { opId: string; orden: number; total: number; paradaId: number; de: string }
+/** Lo que se mandó, en orden: la ruta, o "foto N" para las fotos sueltas. */
+const orden = (ls: Llamada[]) => ls.map((l) => (l.cuerpo instanceof FormData && l.url.endsWith('/fotos') ? `foto ${datosDe(l).orden}` : l.url))
+
+describe('cola del chofer: las fotos de los remitos', () => {
+  it('la entrega sale primero (dice cuántas fotos) y después cada foto, con su lugar y su miniatura', async () => {
+    const s = servidorFalso()
+    s.automatico(() => ok)
+    cola.configurar('tok', 5)
+    await cola.agregar({ tipo: 'entregada', id: 'op-entrega-10', ts: 10, paradaId: 7, receptor: 'Ana' }, [foto('uno', true), foto('dos'), foto('tres', true)])
+    await hasta(() => !cola.actual.enviando && !cola.actual.items.length)
+    expect(s.llamadas.map((l) => l.url)).toEqual(['/api/chofer/paradas/7/entregada', ...Array(3).fill('/api/chofer/paradas/7/fotos')])
+    expect(s.llamadas[0].cuerpo).toMatchObject({ id: 'op-entrega-10', fotos: 3 })
+    const fotos = s.llamadas.slice(1)
+    expect(fotos.map((l) => datosDe(l))).toEqual([0, 1, 2].map((n) => expect.objectContaining({ opId: 'op-entrega-10', orden: n, total: 3, paradaId: 7 })))
+    expect(fotos.map((l) => (l.cuerpo as FormData).has('miniatura'))).toEqual([true, false, true])
+    expect(await Promise.all(fotos.map((l) => ((l.cuerpo as FormData).get('foto') as Blob).text()))).toEqual(['uno', 'dos', 'tres'])
+    expect(fotos.every((l) => l.token === 'tok')).toBe(true)
+    expect(mod.progresoFotos(cola.actual)).toEqual({ pendientes: 0, subidas: 3, total: 3, subiendo: null })
+    expect(await almacen.colaListar()).toEqual([])
+  })
+
+  it('"Subiendo 2 de 3 fotos": la cuenta sigue a la foto que está saliendo', async () => {
+    const s = servidorFalso()
+    cola.configurar('tok', 5)
+    await cola.agregar({ tipo: 'entregada', id: 'op-entrega-11', ts: 11, paradaId: 7 }, [foto('a'), foto('b'), foto('c')])
+    await hasta(() => s.pendientes.length === 1)
+    s.pendientes.shift()!.responder() // la entrega
+    await hasta(() => s.pendientes.length === 1)
+    expect(mod.progresoFotos(cola.actual)).toEqual({ pendientes: 3, subidas: 0, total: 3, subiendo: 1 })
+    s.pendientes.shift()!.responder()
+    await hasta(() => s.pendientes.length === 1)
+    expect(mod.progresoFotos(cola.actual)).toEqual({ pendientes: 2, subidas: 1, total: 3, subiendo: 2 })
+    // Se corta la señal con la segunda en el aire: quedan dos por subir y ninguna "subiendo".
+    s.pendientes.shift()!.cortar()
+    await hasta(() => !cola.actual.enviando && cola.actual.sinConexion)
+    expect(mod.progresoFotos(cola.actual)).toEqual({ pendientes: 2, subidas: 1, total: 3, subiendo: null })
+    // Otra entrega mientras quedan fotos de la anterior: la tanda sigue sumando (no vuelve a 0).
+    await cola.agregar({ tipo: 'entregada', id: 'op-entrega-12', ts: 12, paradaId: 8 }, [foto('d')])
+    expect(mod.progresoFotos(cola.actual)).toMatchObject({ pendientes: 3, subidas: 1, total: 4 })
+  })
+
+  it('sin señal la entrega y sus fotos quedan guardadas (aunque se cierre la app) y salen cuando vuelve', async () => {
+    const s = servidorFalso()
+    s.automatico(() => 'red')
+    cola.configurar('tok', 5)
+    await cola.agregar({ tipo: 'entregada', id: 'op-entrega-13', ts: 13, paradaId: 7, receptor: 'Ana' }, [foto('uno', true), foto('dos', true)])
+    await hasta(() => !cola.actual.enviando && cola.actual.sinConexion)
+    // La entrega y sus dos fotos, guardadas en el teléfono (con la foto y su miniatura).
+    const guardado = await almacen.colaListar()
+    expect(guardado.map((x) => x.op.tipo)).toEqual(['entregada', 'foto', 'foto'])
+    expect(guardado.slice(1).map((x) => [x.foto instanceof Blob, x.miniatura instanceof Blob])).toEqual([
+      [true, true],
+      [true, true],
+    ])
+    // Se cierra la app (o se reinicia el teléfono): la que abre de nuevo encuentra todo.
+    const otra = new mod.Cola()
+    await otra.iniciar()
+    expect(otra.actual.items.map((x) => x.op.id)).toEqual(['op-entrega-13', 'op-entrega-13-f0', 'op-entrega-13-f1'])
+    expect(mod.progresoFotos(otra.actual)).toEqual({ pendientes: 2, subidas: 0, total: 2, subiendo: null })
+    // Vuelve la señal.
+    s.automatico(() => ok)
+    otra.configurar('tok', 5)
+    await hasta(() => !otra.actual.enviando && !otra.actual.items.length)
+    expect(orden(s.llamadas.filter((l) => l.status === 200))).toEqual(['/api/chofer/paradas/7/entregada', 'foto 0', 'foto 1'])
+    expect(mod.progresoFotos(otra.actual)).toEqual({ pendientes: 0, subidas: 2, total: 2, subiendo: null })
+    expect(await almacen.colaListar()).toEqual([])
+  })
+
+  it('las marcas salen antes que las fotos que esperan (el "Llegué" de la parada siguiente no queda atrás)', async () => {
+    const s = servidorFalso()
+    cola.configurar('tok', 5)
+    await cola.agregar({ tipo: 'entregada', id: 'op-entrega-14', ts: 14, paradaId: 7 }, [foto('a'), foto('b')])
+    await hasta(() => s.pendientes.length === 1)
+    s.pendientes.shift()!.responder() // la entrega
+    await hasta(() => s.pendientes.length === 1) // la primera foto, en el aire
+    await cola.agregar(llegue('op-llegue-15', 8))
+    s.automatico(() => ok)
+    await hasta(() => !cola.actual.enviando && !cola.actual.items.length)
+    expect(orden(s.llamadas)).toEqual(['/api/chofer/paradas/7/entregada', 'foto 0', '/api/chofer/paradas/8/llegue', 'foto 1'])
+  })
+
+  it('una foto que el teléfono ya no puede leer queda como aviso (no se reintenta para siempre como si no hubiera señal)', async () => {
+    class FotoRota extends Blob {
+      override arrayBuffer(): Promise<ArrayBuffer> {
+        return Promise.reject(new Error('NotReadableError'))
+      }
+    }
+    const s = servidorFalso()
+    s.automatico(() => ok)
+    cola.configurar('tok', 5)
+    await cola.agregar({ tipo: 'entregada', id: 'op-entrega-16', ts: 16, paradaId: 7 }, [{ foto: new FotoRota(['x']), miniatura: null }, foto('buena')])
+    await hasta(() => !cola.actual.enviando && !cola.actual.items.length)
+    expect(orden(s.llamadas)).toEqual(['/api/chofer/paradas/7/entregada', 'foto 1'])
+    expect(cola.actual.sinConexion).toBe(false)
+    expect(cola.actual.rechazadas.map((x) => [x.op.id, x.rechazo?.tipo])).toEqual([['op-entrega-16-f0', 'sin_foto']])
+  })
+
+  it('el "no pude" también lleva su foto (la del lugar) detrás; el gasto, la del ticket adentro', async () => {
+    const s = servidorFalso()
+    s.automatico(() => ok)
+    cola.configurar('tok', 5)
+    await cola.agregar({ tipo: 'no_entregada', id: 'op-nopude-17', ts: 17, paradaId: 7, motivo: 'cerrado' }, [foto('persiana')])
+    await cola.agregar({ tipo: 'gasto', id: 'op-gasto-18', ts: 18, gasto: 'peaje', importe: 1850 }, new Blob(['ticket'], { type: 'image/jpeg' }))
+    await hasta(() => !cola.actual.enviando && !cola.actual.items.length)
+    expect(s.llamadas.map((l) => l.url)).toEqual(['/api/chofer/paradas/7/no-entregada', '/api/chofer/gastos', '/api/chofer/paradas/7/fotos'])
+    expect(s.llamadas[0].cuerpo).toMatchObject({ motivo: 'cerrado', fotos: 1 })
+    expect(datosDe(s.llamadas[2])).toMatchObject({ opId: 'op-nopude-17', de: 'no_entregada', orden: 0 })
+    expect(JSON.parse(String((s.llamadas[1].cuerpo as FormData).get('datos')))).toMatchObject({ gasto: 'peaje', importe: 1850 })
   })
 })
 

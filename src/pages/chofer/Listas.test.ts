@@ -9,7 +9,7 @@ import type { MiJornada } from '@shared/chofer'
 import type { EstadoCola } from './cola'
 import { ChipEnvio, HojaPendientes } from './Listas'
 
-const base: EstadoCola = { items: [], rechazadas: [], enviando: false, ultimoOk: 1, sinConexion: false, tokenVencido: null, pausas: [], proximoIntento: null }
+const base: EstadoCola = { items: [], rechazadas: [], enviando: false, ultimoOk: 1, sinConexion: false, tokenVencido: null, pausas: [], proximoIntento: null, enVuelo: null, fotosSubidas: 0 }
 const item = (seq: number, rechazo: ItemCola['rechazo'] = null, jornadaId = 5): ItemCola => ({ seq, jornadaId, token: 't', op: { tipo: 'llegue', id: `op-${seq}-xxxx`, ts: 1, paradaId: 7 }, foto: null, creado: 1, intentos: 1, rechazo })
 const chip = (c: EstadoCola) => renderToStaticMarkup(createElement(ChipEnvio, { c, token: 't', jornadaId: 5, alTocar: () => {} }))
 const pausa = (jornadaId: number, estado: 'borrador' | 'cancelada' = 'borrador') => ({ jornadaId, estado, desde: 1, hasta: 2 })

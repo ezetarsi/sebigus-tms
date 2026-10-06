@@ -20,6 +20,9 @@ const parada = (id: number, lat: number | null, lng: number | null, estado: Esta
   nota: null,
   bultosEntregados: null,
   conFoto: false,
+  fotos: [],
+  fotosEsperadas: 0,
+  sinFoto: null,
 })
 
 // Constitución 2510, 2523 y 2574 (CABA): la misma cuadra.

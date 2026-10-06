@@ -5,8 +5,14 @@
  *   GET  /api/chofer/jornada                     su jornada: vueltas, paradas en orden, remitos, gastos
  *   POST /api/chofer/iniciar                     { id, ts, lat?, lng? }
  *   POST /api/chofer/paradas/:id/llegue          { id, ts, lat?, lng? }
- *   POST /api/chofer/paradas/:id/entregada       JSON o multipart (datos + foto): { id, ts, bultosEntregados?, receptor?, nota?, remitosNoEntregados? }
- *   POST /api/chofer/paradas/:id/no-entregada    JSON o multipart: { id, ts, motivo, nota? }
+ *   POST /api/chofer/paradas/:id/entregada       JSON o multipart (datos + foto): { id, ts, bultosEntregados?, receptor?, nota?, remitosNoEntregados?,
+ *                                                fotos?, sinFoto? }: `fotos` = cuántas fotos del remito manda aparte (la app nueva
+ *                                                siempre lo dice: sin fotos, `sinFoto` { motivo, texto? } o 422); la app vieja
+ *                                                manda una sola `foto` adentro
+ *   POST /api/chofer/paradas/:id/no-entregada    JSON o multipart: { id, ts, motivo, nota?, fotos? }
+ *   POST /api/chofer/paradas/:id/fotos           multipart (datos + foto + miniatura?): { opId, orden, total? } una foto de esa
+ *                                                marca (la entrega o el "no pude"), detrás de ella; idempotente por (opId, orden)
+ *   GET  /api/chofer/fotos/:archivo              una foto de su jornada (sólo el teléfono de esa jornada)
  *   POST /api/chofer/gastos                      JSON o multipart: { id, ts, gasto, importe, nota? }
  *   POST /api/chofer/posiciones                  { posiciones: [{ ts, lat, lng, precision?, velocidad?, rumbo?, bateria? }] }
  *   POST /api/chofer/terminar                    { id, ts, lat?, lng? }
@@ -30,7 +36,8 @@ import { requiereChofer } from '../auth'
 import { jornadas } from '../db/schema'
 import { ahoraDe, type AppEnv, type Contexto } from '../contexto'
 import { enSegundoPlano, seEstaCerrando } from '../trabajos'
-import { ErrorChofer, MAX_FOTO_BYTES } from './fotos'
+import { MAX_FOTOS_POR_ENTREGA } from '../../shared/chofer'
+import { ErrorChofer, guardarFotoDeParada, leerFoto, MAX_FOTO_BYTES, MAX_MINIATURA_BYTES } from './fotos'
 import { escribirPendientesEnOdoo } from './odoo'
 import { cargarMiJornada, cerrarJornadasVencidas, guardarLatido, guardarPosiciones, procesarOperacion, type OpServidor } from './servicio'
 import { registrarTelefonos } from './telefonos'
@@ -45,6 +52,9 @@ const coordenadas = {
 const base = z.object({ id: idOp, ts: tsDisp, ...coordenadas })
 const texto = (n: number) => z.string().max(n).nullish()
 
+/** Cuántas fotos manda aparte la marca (detrás de ella, por la cola). */
+const cuantasFotos = z.number().int().min(0).max(MAX_FOTOS_POR_ENTREGA).optional()
+
 const esquemas = {
   iniciar: base,
   llegue: base,
@@ -53,11 +63,21 @@ const esquemas = {
     receptor: texto(120),
     nota: texto(1000),
     remitosNoEntregados: z.array(z.number().int()).max(200).optional(),
+    fotos: cuantasFotos,
+    // 'no_informado' lo pone el servidor (app vieja): no se acepta del teléfono.
+    sinFoto: z.object({ motivo: z.enum(['sin_firma', 'camara', 'otro', 'no_subio']), texto: texto(300) }).nullish(),
   }),
-  no_entregada: base.extend({ motivo: z.enum(['cerrado', 'rechazo', 'direccion', 'sin_tiempo', 'otro']), nota: texto(1000) }),
+  no_entregada: base.extend({ motivo: z.enum(['cerrado', 'rechazo', 'direccion', 'sin_tiempo', 'otro']), nota: texto(1000), fotos: cuantasFotos }),
   gasto: base.extend({ gasto: z.enum(['peaje', 'estacionamiento', 'combustible', 'otro']), importe: z.number().positive().max(10_000_000), nota: texto(500) }),
   terminar: base,
 } as const
+
+/** Una foto suelta de una marca (lo demás que manda el teléfono, como el id del renglón de la cola, no se usa). */
+const datosFoto = z.object({
+  opId: idOp,
+  orden: z.number().int().min(0).max(MAX_FOTOS_POR_ENTREGA - 1),
+  total: z.number().int().min(1).max(MAX_FOTOS_POR_ENTREGA).nullish(),
+})
 
 const posicion = z.object({
   ts: tsDisp,
@@ -80,21 +100,24 @@ const latido = z.object({
   version: z.string().max(30).nullish(),
 })
 
-/** Cuerpo JSON, o multipart con `datos` (JSON) y `foto` (archivo). */
-async function leerCuerpo(c: Context<AppEnv>): Promise<{ datos: unknown; foto: File | null }> {
+/** Los archivos de un campo del formulario (puede venir repetido), sin los vacíos. */
+const archivosDe = (x: unknown): File[] => (Array.isArray(x) ? x : [x]).filter((f): f is File => f instanceof File && f.size > 0)
+
+/** Cuerpo JSON, o multipart con `datos` (JSON), `foto` (una o más) y `miniatura` (la de una foto suelta). */
+async function leerCuerpo(c: Context<AppEnv>): Promise<{ datos: unknown; fotos: File[]; miniatura: File | null }> {
   const tipo = c.req.header('content-type') ?? ''
   if (tipo.startsWith('multipart/form-data')) {
-    const form = await c.req.parseBody()
+    const form = await c.req.parseBody({ all: true })
     let datos: unknown = null
     try {
-      datos = typeof form.datos === 'string' ? JSON.parse(form.datos) : null
+      const crudo = Array.isArray(form.datos) ? form.datos[0] : form.datos
+      datos = typeof crudo === 'string' ? JSON.parse(crudo) : null
     } catch {
       datos = null
     }
-    const foto = form.foto instanceof File && form.foto.size > 0 ? form.foto : null
-    return { datos, foto }
+    return { datos, fotos: archivosDe(form.foto), miniatura: archivosDe(form.miniatura)[0] ?? null }
   }
-  return { datos: await c.req.json().catch(() => null), foto: null }
+  return { datos: await c.req.json().catch(() => null), fotos: [], miniatura: null }
 }
 
 function responderError(c: Context<AppEnv>, err: unknown) {
@@ -107,7 +130,8 @@ export function registrarChofer(app: Hono<AppEnv>, ctx: Contexto): void {
 
   app.use(
     '/api/chofer/*',
-    bodyLimit({ maxSize: MAX_FOTO_BYTES + 512 * 1024, onError: (c) => c.json({ error: 'La foto es demasiado grande (máximo 12 MB).' }, 413) }),
+    // Una foto por pedido (la de la app vieja va adentro de la marca; las de la nueva, de a una con su miniatura).
+    bodyLimit({ maxSize: MAX_FOTO_BYTES + MAX_MINIATURA_BYTES + 512 * 1024, onError: (c) => c.json({ error: 'La foto es demasiado grande (máximo 12 MB).' }, 413) }),
   )
 
   app.get('/api/chofer/jornada', requiereChofer(), async (c) => {
@@ -121,7 +145,7 @@ export function registrarChofer(app: Hono<AppEnv>, ctx: Contexto): void {
   const operar =
     <T extends keyof typeof esquemas>(tipo: T, conParada: boolean) =>
     async (c: Context<AppEnv>) => {
-      const { datos, foto } = await leerCuerpo(c)
+      const { datos, fotos } = await leerCuerpo(c)
       const r = esquemas[tipo].safeParse(datos)
       if (!r.success) return c.json({ error: 'Faltan datos o hay algo mal escrito.', detalle: r.error.issues }, 400)
       const paradaId = conParada ? Number(c.req.param('id')) : null
@@ -129,7 +153,7 @@ export function registrarChofer(app: Hono<AppEnv>, ctx: Contexto): void {
       const op = { ...r.data, tipo, ...(conParada ? { paradaId } : {}) } as unknown as OpServidor
       const chofer = c.get('chofer')!
       try {
-        return c.json(await procesarOperacion(ctx, chofer.jornadaId, op, foto, chofer))
+        return c.json(await procesarOperacion(ctx, chofer.jornadaId, op, fotos, chofer))
       } catch (err) {
         return responderError(c, err)
       }
@@ -141,6 +165,32 @@ export function registrarChofer(app: Hono<AppEnv>, ctx: Contexto): void {
   app.post('/api/chofer/paradas/:id/no-entregada', requiereChofer(), operar('no_entregada', true))
   app.post('/api/chofer/gastos', requiereChofer(), operar('gasto', false))
   app.post('/api/chofer/terminar', requiereChofer(), operar('terminar', false))
+
+  // Una foto de una entrega (o de un "no pude"), detrás de su marca: de a una, así cada una se reintenta sola.
+  app.post(
+    '/api/chofer/paradas/:id/fotos',
+    requiereChofer(),
+    async (c) => {
+      const { datos, fotos, miniatura } = await leerCuerpo(c)
+      const r = datosFoto.safeParse(datos)
+      if (!r.success) return c.json({ error: 'Faltan datos de la foto.', detalle: r.error.issues.slice(0, 5) }, 400)
+      const paradaId = Number(c.req.param('id'))
+      if (!Number.isInteger(paradaId)) return c.json({ error: 'Parada inválida' }, 400)
+      if (!fotos[0]) return c.json({ error: 'No llegó la foto.' }, 400)
+      try {
+        return c.json(await guardarFotoDeParada(ctx, c.get('chofer')!.jornadaId, paradaId, r.data, fotos[0], miniatura))
+      } catch (err) {
+        return responderError(c, err)
+      }
+    },
+  )
+
+  // Las fotos de su jornada, para el teléfono (las miniaturas de lo que ya subió). Las de otra jornada no existen para él.
+  app.get('/api/chofer/fotos/:archivo', requiereChofer(), async (c) => {
+    const f = await leerFoto(ctx, c.get('chofer')!.jornadaId, c.req.param('archivo'))
+    if (!f) return c.json({ error: 'No encontré la foto' }, 404)
+    return new Response(new Uint8Array(f.bytes), { headers: { 'Content-Type': f.tipo, 'Cache-Control': 'private, max-age=86400' } })
+  })
 
   app.post('/api/chofer/posiciones', requiereChofer(), async (c) => {
     const r = z.object({ posiciones: z.array(posicion).max(2000) }).safeParse(await c.req.json().catch(() => null))

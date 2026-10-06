@@ -10,6 +10,7 @@
 import { AnimatePresence, motion } from 'motion/react'
 import {
   BatteryLow,
+  CameraOff,
   CircleAlert,
   Clapperboard,
   FastForward,
@@ -139,6 +140,7 @@ const ICONO_INCIDENTE: Record<string, LucideIcon> = {
   corte: WifiOff,
   bateria: BatteryLow,
   no_pude: TriangleAlert,
+  sin_foto: CameraOff,
   demora: Timer,
   tarde: Timer,
   rastreador: Satellite,

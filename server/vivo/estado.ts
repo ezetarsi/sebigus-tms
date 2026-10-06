@@ -13,6 +13,7 @@ import {
   metrosEntre,
   proyectar,
   type DetalleJornada,
+  type EntregaParada,
   type EstadoVivo,
   type JornadaVivo,
   type ParadaProyeccion,
@@ -22,6 +23,7 @@ import {
 } from '../../shared/chofer'
 import { cargasPorVuelta, trazaUnica, type ResumenSeguimiento } from '../../shared/seguimiento'
 import { fuenteDe } from '../../shared/rastreo'
+import { filasDeFotos, fotosParaLogistica, urlFotoVivo } from '../chofer/fotos'
 import { recorridoReal, ultimoContacto } from '../chofer/servicio'
 import { rastreadoresDeJornadas } from '../rastreo/asignaciones'
 import type { Seguimiento } from './seguimiento'
@@ -213,7 +215,7 @@ export async function estadoVivo(db: Executor, fecha: string, ahora = new Date()
   return { fecha, ahora: ahora.toISOString(), deposito, jornadas: salida }
 }
 
-const urlFoto = (rel: string | null) => (rel ? `/api/vivo/${rel}` : null)
+const urlFoto = urlFotoVivo
 const minDif = (a: Date, b: Date) => Math.round((a.getTime() - b.getTime()) / 60_000)
 
 export async function detalleJornada(db: Executor, id: number, seg?: Seguimiento): Promise<DetalleJornada | null> {
@@ -234,6 +236,7 @@ export async function detalleJornada(db: Executor, id: number, seg?: Seguimiento
         .from(pedidos)
         .where(inArray(pedidos.paradaId, filas.map((x) => x.p.id)))
     : []
+  const fotosDe = await filasDeFotos(db, filas.map((x) => x.p.id))
   // Una sola traza aunque hayan mandado dos celulares (sin picos hacia el que quedó en el depósito).
   const pos = trazaUnica(
     (await recorridoReal(db, id, j.finReal ? new Date(j.finReal.getTime() + 5 * 60_000) : null)).map((p) => ({ ...p, ts: p.ts.getTime() })),
@@ -285,6 +288,7 @@ export async function detalleJornada(db: Executor, id: number, seg?: Seguimiento
         const m = metrosEntre({ lat: p.latReal, lng: p.lngReal }, { lat: d.lat, lng: d.lng })
         if (m > 300) dis.push(`Tocó el botón a ${m >= 1000 ? `${(m / 1000).toFixed(1).replace('.', ',')} km` : `${Math.round(m)} m`} del cliente`)
       }
+      const fotos = fotosParaLogistica(p, fotosDe.get(p.id) ?? [])
       return {
         id: p.id,
         vuelta: p.vuelta,
@@ -304,7 +308,10 @@ export async function detalleJornada(db: Executor, id: number, seg?: Seguimiento
         bultos: r.reduce((acc, x) => acc + x.bultos, 0),
         bultosEntregados: p.bultosEntregados,
         remitos: r.map((x) => ({ id: x.id, nombre: x.nombre, bultos: x.bultos, estado: x.estado })),
-        foto: urlFoto(p.foto),
+        foto: fotos.find((f) => f.tipo === 'entrega')?.url ?? fotos[0]?.url ?? null,
+        fotos,
+        fotosEsperadas: p.fotosEsperadas,
+        sinFoto: p.sinFoto ?? null,
         llegadaAuto: p.llegadaAuto?.toISOString() ?? null,
         salidaAuto: p.salidaAuto?.toISOString() ?? null,
         discrepancias: dis,
@@ -328,4 +335,48 @@ export async function detalleJornada(db: Executor, id: number, seg?: Seguimiento
     segmentos: resumen?.segmentos ?? [],
     seguimiento: resumen,
   }
+}
+
+/**
+ * Cómo quedó cada parada de una jornada (lo que marcó el operario y sus fotos), liviano: lo que muestra Planificar en el
+ * detalle de la parada de una ruta que ya salió (sin el recorrido ni los hitos del detalle de En vivo).
+ */
+export async function entregasDeJornada(db: Executor, id: number): Promise<EntregaParada[] | null> {
+  const [j] = await db.select({ id: jornadas.id }).from(jornadas).where(eq(jornadas.id, id))
+  if (!j) return null
+  const filas = await db
+    .select({ p: paradas, d: destinos })
+    .from(paradas)
+    .innerJoin(destinos, eq(destinos.id, paradas.destinoId))
+    .where(eq(paradas.jornadaId, id))
+    .orderBy(asc(paradas.vuelta), asc(paradas.orden))
+  const ids = filas.map((x) => x.p.id)
+  const rem = ids.length
+    ? await db
+        .select({ id: pedidos.id, nombre: pedidos.nombre, bultos: pedidos.bultos, estado: pedidos.estado, paradaId: pedidos.paradaId })
+        .from(pedidos)
+        .where(inArray(pedidos.paradaId, ids))
+    : []
+  const fotosDe = await filasDeFotos(db, ids)
+  return filas.map(({ p, d }) => {
+    const r = rem.filter((x) => x.paradaId === p.id)
+    return {
+      id: p.id,
+      destinoId: d.id,
+      estado: p.estado,
+      nombre: d.nombre,
+      direccion: d.direccion,
+      llegadaReal: p.llegadaReal?.toISOString() ?? null,
+      salidaReal: p.salidaReal?.toISOString() ?? null,
+      receptor: p.receptor,
+      motivo: p.motivo,
+      nota: p.nota,
+      bultos: r.filter((x) => x.estado !== 'anulado').reduce((acc, x) => acc + x.bultos, 0),
+      bultosEntregados: p.bultosEntregados,
+      remitos: r.map((x) => ({ id: x.id, nombre: x.nombre, bultos: x.bultos, estado: x.estado })),
+      fotos: fotosParaLogistica(p, fotosDe.get(p.id) ?? []),
+      fotosEsperadas: p.fotosEsperadas,
+      sinFoto: p.sinFoto ?? null,
+    }
+  })
 }

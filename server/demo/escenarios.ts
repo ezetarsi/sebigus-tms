@@ -7,9 +7,10 @@
  *  - Día completo: los tres de una, desde una demo vacía.
  */
 import { and, asc, eq, inArray, isNull, ne, sql } from 'drizzle-orm'
+import { guardarBytesDeFoto } from '../chofer/fotos'
 import { procesarOperacion, type OpServidor } from '../chofer/servicio'
 import type { Contexto, UsuarioSesion } from '../contexto'
-import { depositos, destinos, jornadas, paradas, pedidos, planes, posiciones, rastreadorAsignaciones, rastreadores, vehiculos } from '../db/schema'
+import { depositos, destinos, fotosParadas, jornadas, paradas, pedidos, planes, posiciones, rastreadorAsignaciones, rastreadores, vehiculos } from '../db/schema'
 import { asignarRastreador } from '../rastreo/asignaciones'
 import { armarRastreador, asegurarRastreadoresDemo, RASTREADORES_DEMO } from './rastreadores'
 import { ubicarPendientes } from '../geo/ubicar'
@@ -29,6 +30,7 @@ import { crearAzar, type Azar } from './azar'
 import type { BaseDemo } from './base'
 import { CHOFERES } from './catalogo'
 import { inventarPedidos, type ResumenPedidos } from './mundo'
+import { remitoFalso } from './remitoFalso'
 import { armarCamion, type CamionSim, type EntradaCamion, type GuionIncidentes, type OpSim } from './simulador'
 
 /** Un error para la persona (sale por la API con su código). */
@@ -193,6 +195,8 @@ export function repartirIncidentes(citaciones: number[], hora: number, azar: Aza
       corte: { desde: cit(B) + 110 * MIN, minutos: azar.entre(11, 14) },
       desvio: { desde: enVivo(B, 5, 70), metros: azar.entre(950, 1250) },
       bateriaBaja: { cruza: enVivo(B, 22, 95) },
+      // Una entrega sin la foto del remito (no se lo firmaron): el aviso llega a En vivo con la demo andando.
+      sinFoto: { desde: enVivo(B, 30, 110) },
       peaje: true,
     }
   }
@@ -223,9 +227,10 @@ async function entradasDelPlan(ctx: Contexto, plan: typeof planes.$inferSelect, 
     : []
   const rem = ps.length
     ? await db
-        .select({ id: pedidos.id, paradaId: pedidos.paradaId, bultos: pedidos.bultos })
+        .select({ id: pedidos.id, paradaId: pedidos.paradaId, bultos: pedidos.bultos, nombre: pedidos.nombre, cliente: pedidos.clienteNombre })
         .from(pedidos)
         .where(and(inArray(pedidos.paradaId, ps.map((x) => x.p.id)), ne(pedidos.estado, 'anulado')))
+        .orderBy(asc(pedidos.nombre))
     : []
   return filas.map((f) => ({
     jornadaId: f.j.id,
@@ -254,6 +259,9 @@ async function entradasDelPlan(ctx: Contexto, plan: typeof planes.$inferSelect, 
           ventanas: x.d.ventanas,
           remitos: suyos.map((r) => r.id),
           esExpreso: x.d.esExpreso,
+          remitosDetalle: suyos.map((r) => ({ id: r.id, nombre: r.nombre, bultos: r.bultos })),
+          cliente: suyos[0]?.cliente || x.d.nombre,
+          direccion: x.d.direccion,
         }
       }),
   }))
@@ -372,7 +380,8 @@ export function diasHabilesAntes(fecha: string, n: number): string[] {
 /** Una marca del itinerario, como la recibe el servidor de la app del chofer (procesarOperacion). */
 export function opDelChofer(o: OpSim): OpServidor | null {
   const m = /^\/api\/chofer\/(?:paradas\/(\d+)\/)?([a-z-]+)$/.exec(o.ruta)
-  if (!m) return null
+  // Las fotos sueltas no son marcas (van por guardarFotoDeParada).
+  if (!m || m[2] === 'fotos') return null
   const tipo = m[2] === 'no-entregada' ? 'no_entregada' : m[2] === 'gastos' ? 'gasto' : m[2]
   return { ...o.cuerpo, tipo, ...(m[1] ? { paradaId: Number(m[1]) } : {}) } as unknown as OpServidor
 }
@@ -385,6 +394,7 @@ function guionDeHistoria(azar: Azar, citacion: number): GuionIncidentes {
   if (azar.chance(0.45)) g.peaje = true
   if (azar.chance(0.1)) g.tarde = true
   if (azar.chance(0.12)) g.detenido = { desde: citacion + azar.entre(120, 300) * MIN, minutos: azar.entre(16, 25) }
+  if (azar.chance(0.1)) g.sinFoto = { desde: citacion + azar.entre(90, 300) * MIN }
   return g
 }
 
@@ -416,6 +426,7 @@ export async function historia(
   await guardarParametros(db, { optimizarMs: 450 }, usuario.id)
   let dias = 0
   let hechas = 0
+  let hojaHistoria: Buffer | null = null
   try {
     for (const [i, fecha] of fechas.entries()) {
       if (corta()) break
@@ -475,11 +486,24 @@ export async function historia(
             .values(puntos.slice(n, n + 500).map(([ts, lat, lng, velocidad, rumbo, precision, bateria]) => ({ jornadaId: e.jornadaId, ts: new Date(ts), lat, lng, velocidad, rumbo, precision, bateria, recibido: new Date(ts + 1_500) })))
             .onConflictDoNothing()
         }
+        // La foto del remito de las entregas de la historia: una sola hoja (hecha una vez), en un archivo por camión y día
+        // que comparten sus entregas. Nadie las mira una por una en Costos, y así la demo no tarda ni ocupa de más.
+        let hojaDelDia: { archivo: string; bytes: number } | null = null
+        const fotosDelDia: (typeof fotosParadas.$inferInsert)[] = []
         for (const op of c.ops) {
+          if (op.foto) {
+            hojaHistoria ??= remitoFalso({ ...op.foto, alto: 640 })
+            hojaDelDia ??= await guardarBytesDeFoto(ctx, e.jornadaId, 'remito-historia', hojaHistoria).catch(() => null)
+            const d = op.cuerpo as { opId: string; orden: number; paradaId: number }
+            if (hojaDelDia) fotosDelDia.push({ jornadaId: e.jornadaId, paradaId: d.paradaId, opId: d.opId, orden: d.orden, tipo: 'entrega', archivo: hojaDelDia.archivo, bytes: hojaDelDia.bytes, ts: new Date(op.ts) })
+            continue
+          }
           const x = opDelChofer(op)
           if (!x) continue
           await procesarOperacion(ctx, e.jornadaId, x, null, {}).catch((err) => ctx.log.warn(`Historia de la demo: ${op.ruta} (${fecha}): ${(err as Error).message}`))
         }
+        // Todas las fotos del camión de una vez (las entregas ya están: las fotos van detrás).
+        if (fotosDelDia.length) await db.insert(fotosParadas).values(fotosDelDia).onConflictDoNothing()
         hechas++
       }
       dias++

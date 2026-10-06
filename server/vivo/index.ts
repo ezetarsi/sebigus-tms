@@ -8,7 +8,8 @@
  *                                              pantalla; después llega por el evento 'ruta-viva')
  *   GET /api/vivo/jornadas/:id                 detalle: paradas plan vs real (botones y GPS), recorrido,
  *                                              hitos automáticos, estados en el tiempo, gastos
- *   GET /api/vivo/fotos/:jornada/:archivo      la foto del remito firmado o del ticket
+ *   GET /api/vivo/jornadas/:id/entregas        cómo quedó cada parada y sus fotos (liviano: lo usa Planificar)
+ *   GET /api/vivo/fotos/:jornada/:archivo      una foto (remito firmado, del lugar o el ticket); ?descargar=1 la baja
  *   GET /api/vivo/ajustes  · PUT (analista)    radios de las geocercas, umbrales de las alertas
  *   GET /api/vivo/trafico?dias=60              factor de tráfico observado por franja contra el configurado
  *
@@ -26,7 +27,7 @@ import { leerParametros } from '../parametros'
 import { enSegundoPlano, seEstaCerrando } from '../trabajos'
 import { fechaBA } from '../../shared/tiempo'
 import { factoresSugeridos } from '../../shared/seguimiento'
-import { detalleJornada, estadoVivo } from './estado'
+import { detalleJornada, entregasDeJornada, estadoVivo } from './estado'
 import { esquemaAjustes, guardarAjustes, jornadasDelDia, leerAjustes, seguimiento } from './seguimiento'
 
 const FECHA = /^\d{4}-\d{2}-\d{2}$/
@@ -59,10 +60,20 @@ export function registrarMonitor(app: Hono<AppEnv>, ctx: Contexto): void {
     return c.json(d)
   })
 
+  app.get('/api/vivo/jornadas/:id/entregas', requiereUsuario, async (c) => {
+    const e = await entregasDeJornada(db, Number(c.req.param('id')))
+    if (!e) return c.json({ error: 'No existe esa jornada' }, 404)
+    return c.json({ paradas: e })
+  })
+
   app.get('/api/vivo/fotos/:jornada/:archivo', requiereUsuario, async (c) => {
-    const f = await leerFoto(ctx, Number(c.req.param('jornada')), c.req.param('archivo'))
+    const archivo = c.req.param('archivo')
+    const f = await leerFoto(ctx, Number(c.req.param('jornada')), archivo)
     if (!f) return c.json({ error: 'No encontré la foto' }, 404)
-    return new Response(new Uint8Array(f.bytes), { headers: { 'Content-Type': f.tipo, 'Cache-Control': 'private, max-age=86400' } })
+    // Con ?descargar=1, el visor la baja con un nombre que dice de qué es ("remito-parada-34-1.jpg").
+    const nombre = archivo.replace(/^parada-(\d+)-.+-(\d+)(\.mini)?\.(\w+)$/, (_, p: string, n: string, _m: string, ext: string) => `remito-parada-${p}-${Number(n) + 1}.${ext}`)
+    const descarga = c.req.query('descargar') === '1' ? { 'Content-Disposition': `attachment; filename="${nombre}"` } : {}
+    return new Response(new Uint8Array(f.bytes), { headers: { 'Content-Type': f.tipo, 'Cache-Control': 'private, max-age=86400', ...descarga } })
   })
 
   app.get('/api/vivo/ajustes', requiereUsuario, async (c) => c.json(await leerAjustes(db)))

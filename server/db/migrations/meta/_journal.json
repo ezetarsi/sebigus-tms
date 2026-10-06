@@ -71,6 +71,13 @@
       "when": 1791315420904,
       "tag": "0009_rastreadores",
       "breakpoints": true
+    },
+    {
+      "idx": 10,
+      "version": "7",
+      "when": 1791318836907,
+      "tag": "0010_fotos-remitos",
+      "breakpoints": true
     }
   ]
 }
