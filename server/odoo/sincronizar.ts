@@ -20,6 +20,7 @@ import type { Logger } from '../log'
 import { normalizarClave, partirDireccion } from '../geo/geocodificador'
 import { metrosEntre } from '../geo/motores'
 import { clasificarEntrega, esRepartoPropio, fueraDeZona, RX_RETIRO } from '../../shared/alcance'
+import { bultosEnteros } from '../../shared/bultos'
 import { fechaBA, minutoBA } from '../../shared/tiempo'
 import { leerZona } from '../zona'
 import { MARCA_RENGLON } from './escrituraRpc'
@@ -302,7 +303,8 @@ export async function aplicarLectura(db: Db, l: LecturaOdoo, opciones: { ahora?:
       clienteOdooId: r.partner_id,
       clienteNombre: texto(cliente?.display_name ?? cliente?.name),
       destinoId,
-      bultos: Math.round((r.cantidad_bultos ?? 0) * 100) / 100,
+      // Odoo los trae con decimales (bultos equivalentes): una caja empezada es una caja.
+      bultos: bultosEnteros(r.cantidad_bultos),
       lineas: r.cantidad_lineas ?? 0,
       expreso: r.carrier_id ? (nombreTransportista.get(r.carrier_id) ?? null) : null,
       expresoOdooId: r.carrier_id,

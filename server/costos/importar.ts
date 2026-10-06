@@ -19,6 +19,7 @@ import { eventos, gastos, jornadas, odooHojasRuta, odooHojasRutaLineas, planes, 
 import type { CitacionOdoo, HojaRutaOdoo, LecturaOdoo, LineaHojaRutaOdoo } from '../odoo/tipos'
 import { COLORES_JORNADA } from '../odoo/sincronizar'
 import type { Parametros } from '../parametros'
+import { bultosEnteros } from '../../shared/bultos'
 import { redondearExtra } from '../../shared/optimizador/evaluar'
 import { hhmm, instanteBA } from '../../shared/tiempo'
 import type { Area, AvisoDato, DatosCitacionOdoo } from '../../shared/costos'
@@ -262,7 +263,7 @@ export async function importarHistoriaOdoo(db: Db, l: LecturaOdoo, p: Parametros
         esRetiro: v.esRetiro,
         mismoDia: (mismoDia.get(`${fecha}|${c.transport_id}`) ?? []).filter((o) => o.id !== c.id).map((o) => o.name),
         hojas: hs.length,
-        bultos: entregas.reduce((s, x) => s + (x.bulk_picking ?? 0), 0),
+        bultos: entregas.reduce((s, x) => s + bultosEnteros(x.bulk_picking), 0),
         lineas: ls.length,
       })
       datos.pctHoraExtra = pct
@@ -405,8 +406,9 @@ export async function importarHistoriaOdoo(db: Db, l: LecturaOdoo, p: Parametros
           partnerOdooId: x.partner_id,
           direccion: x.direction?.replace(/\s+/g, ' ').trim() || null,
           tipo: x.type_roadmap ?? 'delivery',
-          bultosDemandados: x.bulk_defendant ?? 0,
-          bultosPickeados: x.bulk_picking ?? 0,
+          // Enteros, como los remitos (shared/bultos): una caja empezada es una caja.
+          bultosDemandados: bultosEnteros(x.bulk_defendant),
+          bultosPickeados: bultosEnteros(x.bulk_picking),
           cancelada: Boolean(x.is_canceled),
         }))
         await tx

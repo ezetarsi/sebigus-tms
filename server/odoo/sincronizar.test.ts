@@ -316,6 +316,16 @@ describe('lo que Odoo entrega o anula de un camión con el plan confirmado', () 
   })
 })
 
+describe('los bultos', () => {
+  it('Odoo los trae con decimales (bultos equivalentes): cada remito queda entero, redondeado para arriba', async () => {
+    const db = database.db
+    const cs = [contacto(4200, 'BAZAR DE LOS BULTOS', 'Rivadavia 2000')]
+    await aplicarLectura(db, lectura([remito(70, 4200, 'Rivadavia 2000, CABA', { cantidad_bultos: 14.791666666666668 }), remito(71, 4200, 'Rivadavia 2000, CABA', { cantidad_bultos: 0.12 }), remito(72, 4200, 'Rivadavia 2000, CABA', { cantidad_bultos: 30.0000001 })], cs))
+    const bultos = async (odooId: number) => (await db.select({ b: pedidos.bultos }).from(pedidos).where(eq(pedidos.odooId, odooId)))[0].b
+    expect([await bultos(70), await bultos(71), await bultos(72)]).toEqual([15, 1, 30])
+  })
+})
+
 describe('remitos en una hoja de ruta de Odoo', () => {
   const renglon = (id: number, name: string): LineaHojaRutaOdoo => ({
     id,
