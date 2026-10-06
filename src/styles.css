@@ -69,6 +69,11 @@
   color-scheme: dark;
 }
 
+/* Interfaz oscura sobre el mapa claro (lib/tema: data-mapa): el vidrio más tupido, que el blanco del mapa no lo lave. */
+[data-theme='dark'][data-mapa='light'] {
+  --t-vidrio: rgb(27 29 38 / 0.92);
+}
+
 html,
 body,
 #root {

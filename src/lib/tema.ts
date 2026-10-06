@@ -93,6 +93,18 @@ export function suscribirTemaMapa(fn: () => void): () => void {
   }
 }
 
+/**
+ * Deja el tema del mapa en <html data-mapa> y lo mantiene al día, para que el vidrio de los paneles se
+ * ajuste a lo que tiene abajo (styles.css: con la interfaz oscura sobre un mapa claro, más tupido).
+ */
+export function reflejarTemaMapa(): () => void {
+  const poner = () => {
+    document.documentElement.dataset.mapa = temaMapaActual()
+  }
+  poner()
+  return suscribirTemaMapa(poner)
+}
+
 /** El tema con el que se dibuja el mapa, como estado de React. */
 export function useTemaMapa(): 'dark' | 'light' {
   return useSyncExternalStore(suscribirTemaMapa, temaMapaActual, () => 'dark')

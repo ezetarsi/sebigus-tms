@@ -3,7 +3,7 @@
  * el tema que se ve, no el del sistema operativo ni lo que había al dibujarse la primera vez.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { aplicarTema, aplicarTemaMapa, suscribirTema, suscribirTemaMapa, temaActual, temaMapaActual, temaMapaGuardado } from './tema'
+import { aplicarTema, aplicarTemaMapa, reflejarTemaMapa, suscribirTema, suscribirTemaMapa, temaActual, temaMapaActual, temaMapaGuardado } from './tema'
 
 beforeEach(() => {
   const guardado = new Map<string, string>()
@@ -64,5 +64,19 @@ describe('tema del mapa', () => {
     dejar()
     aplicarTemaMapa('igual')
     expect(vistos).toEqual(['light', 'light', 'dark'])
+  })
+
+  it('<html data-mapa> sigue al mapa (el vidrio se ajusta a lo que tiene abajo)', () => {
+    const html = document.documentElement.dataset
+    const dejar = reflejarTemaMapa()
+    expect(html.mapa).toBe('dark')
+    aplicarTemaMapa('light')
+    expect(html.mapa).toBe('light')
+    aplicarTemaMapa('igual')
+    aplicarTema('light')
+    expect(html.mapa).toBe('light')
+    aplicarTema('dark')
+    expect(html.mapa).toBe('dark')
+    dejar()
   })
 })
