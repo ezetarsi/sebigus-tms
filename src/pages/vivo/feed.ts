@@ -13,7 +13,7 @@
  *    Resuelta, queda unos minutos apagada y se va: no quedan alertas viejas que ya no aplican (y si
  *    es un hito que ya terminó, el corte que volvió o el desvío, es la fila de ese hito: no una más).
  */
-import { textoMotivo, type DetalleJornada, type JornadaVivo, type NivelAlerta } from '@shared/chofer'
+import { textoMotivo, type AlertaVivo, type DetalleJornada, type JornadaVivo, type NivelAlerta, type TipoAlerta } from '@shared/chofer'
 
 export type Aviso = {
   clave: string
@@ -86,6 +86,17 @@ export function conAlertaDelEvento(vivas: AlertasVivas, jornadaId: number, a: { 
   const ya = vivas.get(a.clave)
   const desde = a.desde ?? (ya?.resuelta == null ? ya?.desde : null) ?? a.ts
   return new Map(vivas).set(a.clave, { clave: a.clave, jornadaId, tipo: a.tipo ?? ya?.tipo ?? a.clave.split(':')[1] ?? '', nivel: a.nivel, texto: a.texto, desde, recibida: Date.parse(a.ts), resuelta: null })
+}
+
+/**
+ * Una alerta que llegó por el SSE, también en la tarjeta de su camión: la tarjeta la muestra junto con
+ * el aviso emergente y el feed, sin esperar al estado de cada 20 s (que después la deja al día o la saca).
+ */
+export function conAlertaEnJornada(j: JornadaVivo, a: { nivel: NivelAlerta; texto: string; clave?: string | null; tipo?: string; desde?: string | null }): JornadaVivo {
+  if (!a.clave) return j
+  const nueva: AlertaVivo = { clave: a.clave, jornadaId: j.id, tipo: (a.tipo ?? a.clave.split(':')[1] ?? '') as TipoAlerta, nivel: a.nivel, texto: a.texto, desde: a.desde ?? null }
+  const ya = j.alertas.some((x) => x.clave === a.clave)
+  return { ...j, alertas: ya ? j.alertas.map((x) => (x.clave === a.clave ? nueva : x)) : [...j.alertas, nueva] }
 }
 
 // ───────────────────────────── Lo que detectó el GPS ─────────────────────────────

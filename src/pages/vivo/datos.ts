@@ -11,7 +11,7 @@ import { useDatos } from '@/lib/useDatos'
 import { useVivo, type EventoVivo } from '@/lib/vivo'
 import type { DetalleJornada, EstadoVivo, JornadaVivo, NivelAlerta, ProximaVivo, ResumenLiviano } from '@shared/chofer'
 import type { HitoSeguimiento, LatidoGps } from '@shared/seguimiento'
-import { armarFeed, conAlertaDelEvento, conAlertasDelEstado, type AlertasVivas } from './feed'
+import { armarFeed, conAlertaDelEvento, conAlertaEnJornada, conAlertasDelEstado, type AlertasVivas } from './feed'
 
 export type { Aviso } from './feed'
 
@@ -206,6 +206,8 @@ export function useEnVivo(fecha: string) {
     } else if (e.tipo === 'alerta') {
       const a = e.datos as { nivel: NivelAlerta; texto: string; ts: string; clave?: string; tipo?: string; desde?: string }
       setVivas((v) => conAlertaDelEvento(v, id, a))
+      // La tarjeta del camión, a la vez que el aviso y el feed (no con el estado de cada 20 s).
+      cambiarJornada(id, (j) => conAlertaEnJornada(j, a))
       if (a.nivel !== 'info') toast.warning(a.texto, { description: porIdRef.current.get(id)?.vehiculo, duration: 6000 })
     }
   }

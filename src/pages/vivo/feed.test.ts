@@ -6,7 +6,7 @@
 import { describe, expect, it } from 'vitest'
 import type { AlertaVivo, DetalleJornada, JornadaVivo } from '@shared/chofer'
 import { conHito, sinHitos } from './datos'
-import { armarFeed, conAlertaDelEvento, conAlertasDelEstado, GRACIA_RESUELTA_MS, soloAlertas, type AlertasVivas } from './feed'
+import { armarFeed, conAlertaDelEvento, conAlertaEnJornada, conAlertasDelEstado, GRACIA_RESUELTA_MS, soloAlertas, type AlertasVivas } from './feed'
 
 const T = (s: number) => new Date(Date.UTC(2026, 9, 6, 16, 0, s)).toISOString()
 const ms = (s: number) => Date.parse(T(s))
@@ -109,5 +109,20 @@ describe('feed de alertas', () => {
   it('un aviso sin clave no es una alerta que sigue (la no entrega sale de la parada)', () => {
     const v = conAlertaDelEvento(new Map(), 7, { nivel: 'info', texto: 'No pudo entregar en Kiosco', ts: T(5) })
     expect(v.size).toBe(0)
+  })
+})
+
+describe('la tarjeta del camión', () => {
+  it('muestra la alerta que llega por el SSE junto con el aviso (no 20 s después), una sola por clave', () => {
+    const j = jornada([alerta('Se proyecta 1 h de extra', 'atencion', 'extra')])
+    const conGps = conAlertaEnJornada(j, { nivel: 'atencion', texto: 'GPS apagado hace menos de 1 min', clave: '7:gps_apagado', tipo: 'gps_apagado', desde: T(5) })
+    expect(conGps.alertas.map((a) => a.texto)).toEqual(['Se proyecta 1 h de extra', 'GPS apagado hace menos de 1 min'])
+    expect(conGps.alertas[1]).toMatchObject({ clave: '7:gps_apagado', jornadaId: 7, tipo: 'gps_apagado', desde: T(5) })
+    // Se agrava: la misma, al día (no otra).
+    const grave = conAlertaEnJornada(conGps, { nivel: 'grave', texto: 'GPS apagado hace 31 min', clave: '7:gps_apagado', tipo: 'gps_apagado' })
+    expect(grave.alertas).toHaveLength(2)
+    expect(grave.alertas[1]).toMatchObject({ nivel: 'grave', texto: 'GPS apagado hace 31 min' })
+    // Un aviso suelto (sin clave) no es una alerta del camión.
+    expect(conAlertaEnJornada(j, { nivel: 'info', texto: 'algo' })).toBe(j)
   })
 })
