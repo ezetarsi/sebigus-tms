@@ -25,6 +25,9 @@ Leé primero [SPEC.md](SPEC.md). Esto es lo práctico.
 - **Base**: `server/db/schema.ts`. Si de verdad necesitás una columna o tabla, agregala ahí y corré
   `npm run db:generate -- --name <tu-modulo>` para probar; al integrar se regeneran las migraciones
   de todos juntas (no te preocupes por los números).
+- **Modo demo** (`server/demo`, `src/demo`): quien lo prende ve otra base (PGlite en `DATA_DIR/demo`) con la misma
+  app armada por `crearApp`; un despachador elige la app por sesión. Lo que dependa de "ahora" en En vivo o en la app
+  del chofer va con `ahoraDe(ctx)` en el servidor y con `lib/reloj` en la web (la demo tiene su reloj, acelerable).
 - **Odoo**: nunca escribas directo; usá `server/odoo/escribir.ts` (respeta el interruptor
   `ODOO_ESCRITURA`).
 - **Tests**: vitest (`npm test`). `npm run typecheck` tiene que dar limpio antes de cada commit.

@@ -49,7 +49,14 @@ export function crearDespachador(real: { fetch: Fetch }, modo: ModoDemo): Fetch 
       return real.fetch(req, env)
     }
     if (!ruta.startsWith('/api/') || esDeLaReal(ruta)) return real.fetch(req, env)
-    const destino = await modo.destinoDe(req, ruta)
+    let destino: Awaited<ReturnType<ModoDemo['destinoDe']>>
+    try {
+      destino = await modo.destinoDe(req, ruta)
+    } catch (err) {
+      // No se pudo saber (la base real no respondió): a la real, que contesta como siempre (o con su error).
+      modo.log.error('Modo demo: no pude ver a dónde va el pedido', err)
+      destino = null
+    }
     if (!destino) return real.fetch(req, env)
     try {
       const base = await modo.asegurar()

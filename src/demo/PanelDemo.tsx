@@ -22,11 +22,11 @@ import {
   Presentation,
   RotateCcw,
   Route,
-  SignalZero,
   Sparkles,
   Timer,
   TriangleAlert,
   Truck,
+  WifiOff,
   X,
   type LucideIcon,
 } from 'lucide-react'
@@ -135,7 +135,7 @@ export function FranjaDemo() {
 const ICONO_INCIDENTE: Record<string, LucideIcon> = {
   detenido: CircleAlert,
   desvio: MapPinned,
-  corte: SignalZero,
+  corte: WifiOff,
   bateria: BatteryLow,
   no_pude: TriangleAlert,
   demora: Timer,
