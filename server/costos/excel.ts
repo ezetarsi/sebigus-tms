@@ -3,6 +3,7 @@
  * CSV que abre bien en el Excel en castellano (punto y coma, coma decimal, BOM).
  */
 import { deflateRawSync } from 'node:zlib'
+import { hhmm } from '../../shared/tiempo'
 
 export type TipoColumna = 'texto' | 'pesos' | 'numero' | 'entero' | 'pct' | 'fecha' | 'hora'
 export type Columna<T> = { titulo: string; tipo: TipoColumna; ancho?: number; valor: (fila: T) => string | number | null | undefined }
@@ -183,15 +184,21 @@ export function libroXlsx(hojas: Hoja<any>[]): Buffer {
   ])
 }
 
-/** CSV para el Excel en castellano: `;`, coma decimal y BOM (para que entienda los acentos). */
+/**
+ * CSV para el Excel en castellano: `;`, coma decimal y BOM (para que entienda los acentos). Las horas
+ * (minutos del día) van como 07:00. Un texto que empieza con = + - @ (un nombre de vehículo, un aviso…)
+ * va con un apóstrofo adelante: si no, Excel lo ejecuta como fórmula.
+ */
 export function csv<T>(h: Hoja<T>): string {
   const celda = (v: string | number | null | undefined, tipo: TipoColumna): string => {
     if (v == null || (typeof v === 'number' && !Number.isFinite(v))) return ''
     if (typeof v === 'number') {
+      if (tipo === 'hora') return hhmm(v)
       const n = tipo === 'pesos' || tipo === 'entero' ? Math.round(v) : tipo === 'pct' ? Math.round(v * 10000) / 100 : Math.round(v * 100) / 100
       return String(n).replace('.', ',')
     }
-    return /[;"\n\r]/.test(v) ? `"${v.replace(/"/g, '""')}"` : v
+    const t = /^[=+\-@\t\r]/.test(v) ? `'${v}` : v
+    return /[;"\n\r]/.test(t) ? `"${t.replace(/"/g, '""')}"` : t
   }
   const lineas = [h.columnas.map((c) => celda(c.titulo, 'texto')).join(';'), ...h.filas.map((f) => h.columnas.map((c) => celda(c.valor(f), c.tipo)).join(';'))]
   return '﻿' + lineas.join('\r\n') + '\r\n'

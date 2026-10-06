@@ -90,6 +90,7 @@ export type EntradaFila = {
 }
 
 const avisoEstimado = (codigo: string, texto: string): AvisoDato => ({ nivel: 'estimado', codigo, texto })
+const pesos = (n: number) => `$ ${Math.round(n).toLocaleString('es-AR')}`
 
 /** Minutos de regreso de la última vuelta de un plan que vuelve al depósito. */
 function regresoDelPlan(p: JornadaPlan): number | null {
@@ -137,12 +138,15 @@ export function filaCosto(e: EntradaFila): FilaCosto {
       // Las horas de extra pagadas son las que dice la plata (a veces se paga 1 h por 10 min).
       if (e.costoHoraExtra > 0 && extra > 0) extraPagaMin = Math.max(60, Math.round(extra / e.costoHoraExtra) * 60)
     } else if (extraPagaMin > 0) {
+      // La regla es un % del servicio: sin el servicio no hay con qué estimarla ("sin dato", no $0).
       extra = extraPesos(extraPagaMin)
-      extraFuente = 'estimado'
+      extraFuente = e.costoHoraExtra > 0 ? 'estimado' : 'sin_dato'
     } else {
       extra = 0
       extraFuente = 'real'
     }
+    // Volvía al depósito, pero si se cargó un Uber del operario, se pagó.
+    regresoOperario = e.gastos.uber
   } else {
     const p = e.plan
     servicio = e.costoRealServicio ?? p?.costo.servicio ?? e.costoServicio
@@ -160,6 +164,8 @@ export function filaCosto(e: EntradaFila): FilaCosto {
     if (e.costoRealExtra != null) {
       extra = e.costoRealExtra
       extraFuente = 'real'
+      // Las horas de extra pagadas son las que dice la plata (como en las citaciones de Odoo).
+      if (e.costoHoraExtra > 0 && extra > 0) extraPagaMin = Math.max(60, Math.round(extra / e.costoHoraExtra) * 60)
     } else if (finFuente === 'real') {
       extra = extraPesos(extraPagaMin)
       extraFuente = extraPagaMin > 0 ? 'estimado' : 'real'
@@ -174,7 +180,17 @@ export function filaCosto(e: EntradaFila): FilaCosto {
   }
 
   const otros = e.gastos.otros + e.gastos.combustible + kmPlan
-  const peajes = e.peajes + e.gastos.peaje
+  // Los peajes de la jornada (los de la citación de Odoo, o los que cargó el chofer) y los gastos de
+  // peaje suelen ser los mismos: al cerrar, el TMS escribe en la citación la suma de los gastos de peaje,
+  // y el chofer suma cada peaje a los dos. No se suman: se toma el mayor y, si no coinciden, se avisa.
+  const peajes = Math.max(e.peajes, e.gastos.peaje)
+  if (e.peajes > 0 && e.gastos.peaje > 0 && Math.abs(e.peajes - e.gastos.peaje) > 1) {
+    avisos.push({
+      nivel: 'info',
+      codigo: 'peajes_distintos',
+      texto: `Los peajes de la jornada (${pesos(e.peajes)}) y los gastos de peaje cargados (${pesos(e.gastos.peaje)}) no coinciden: se toma el mayor (no se suman, suelen ser los mismos).`,
+    })
+  }
   const total = servicio + extra + peajes + otros + regresoOperario
 
   // ── El regreso al depósito (lo que se pagó o lo que ya no se paga) y la plata en juego.
@@ -222,6 +238,11 @@ export function filaCosto(e: EntradaFila): FilaCosto {
         productividad: e.plan.productividad,
       }
     : null
+  // % logístico: el costo de la jornada se reparte por remito y cuenta sólo la parte de los que tienen lo
+  // facturado (en las de Odoo hay renglones sin remito vinculado y remitos que no trae la lectura).
+  const { importe, remitos, remitosConImporte } = e.volumen
+  const costoFacturado = importe != null && importe > 0 && remitos > 0 ? (total * Math.min(remitosConImporte, remitos)) / remitos : null
+
   const desvio = plan && (finFuente === 'real' || servicioFuente === 'real' || extraFuente === 'real')
     ? { finMin: finFuente === 'real' && finMin != null ? finMin - plan.finMin : null, costo: total - plan.costo }
     : null
@@ -262,6 +283,8 @@ export function filaCosto(e: EntradaFila): FilaCosto {
     vueltas: e.volumen.vueltas,
     importe: e.volumen.importe,
     remitosConImporte: e.volumen.remitosConImporte,
+    costoFacturado,
+    pctLogistico: costoFacturado != null && e.volumen.importe ? costoFacturado / e.volumen.importe : null,
     productividad: e.origen === 'tms' && e.plan && e.plan.paradas > 0 ? e.plan.productividad : null,
     regreso,
     regresoSinDato,
@@ -331,9 +354,9 @@ export function totalizar(filas: FilaCosto[]): Totales {
     t.bultosDemandados += f.bultosDemandados
     t.paradas += f.paradas
     t.remitos += f.remitos
-    if (f.importe != null && f.importe > 0) {
+    if (f.importe != null && f.importe > 0 && f.costoFacturado != null) {
       importe += f.importe
-      costoConImporte += f.total
+      costoConImporte += f.costoFacturado
       t.remitosConImporte += f.remitosConImporte
     }
     if (f.productividad != null && f.plan) {
@@ -412,13 +435,19 @@ export function agrupar(filas: FilaCosto[], por: Agrupacion): Grupo[] {
   return grupos
 }
 
-/** Un punto por día del rango (los días sin jornadas van en cero: el eje del tiempo no saltea días). */
+/** El período más largo que se puede pedir (la curva tiene un punto por día). */
+export const DIAS_MAX_SERIE = 1100
+
+/**
+ * Un punto por día del rango (los días sin jornadas van en cero: el eje del tiempo no saltea días). El
+ * rango lo limita la API (DIAS_MAX_SERIE): acá no se recorta a escondidas.
+ */
 export function serieDiaria(filas: FilaCosto[], desde: string, hasta: string): PuntoSerie[] {
   const porDia = new Map<string, FilaCosto[]>()
   for (const f of filas) porDia.set(f.fecha, [...(porDia.get(f.fecha) ?? []), f])
   const serie: PuntoSerie[] = []
   const suma = (fs: FilaCosto[], k: (f: FilaCosto) => number) => fs.reduce((s, f) => s + k(f), 0)
-  for (let d = desde, n = 0; d <= hasta && n < 800; d = sumarDias(d, 1), n++) {
+  for (let d = desde, n = 0; d <= hasta && n < DIAS_MAX_SERIE; d = sumarDias(d, 1), n++) {
     const fs = porDia.get(d) ?? []
     serie.push({
       fecha: d,

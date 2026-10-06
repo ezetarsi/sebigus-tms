@@ -22,6 +22,9 @@ const estimada = <T extends object>(r: T): T & { estimada: true } => Object.assi
 
 const R = 6_371_000
 
+/** La matriz salió del respaldo en línea recta porque OSRM no respondió (no es la del motor que se pidió). */
+export const usoRespaldo = (m: Matriz): boolean => (m as Matriz & { respaldo?: boolean }).respaldo === true || esEstimada(m as Matriz & { estimada?: boolean })
+
 export function metrosEntre(a: LatLng, b: LatLng): number {
   const rad = Math.PI / 180
   const dLat = (b.lat - a.lat) * rad

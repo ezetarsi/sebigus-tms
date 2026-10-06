@@ -2,12 +2,14 @@
  * De la base a las filas de costos: junta cada jornada con su vehículo, su transportista, lo que
  * llevó (renglones de las hojas de ruta de Odoo, o paradas y remitos del TMS) y sus gastos.
  */
-import { and, between, eq, inArray, or, sql } from 'drizzle-orm'
+import { and, between, eq, inArray, ne, notExists, or, sql } from 'drizzle-orm'
+import { alias } from 'drizzle-orm/pg-core'
 import type { Executor } from '../db/client'
 import { gastos, jornadas, odooHojasRuta, odooHojasRutaLineas, paradas, pedidos, planes, transportistas, vehiculos } from '../db/schema'
 import { normalizarClave } from '../geo/geocodificador'
 import { instanteBA } from '../../shared/tiempo'
 import type { Area, FilaCosto } from '../../shared/costos'
+import { ESTADOS_TMS_QUE_CUENTAN } from './importar'
 import { filaCosto, type EntradaFila } from './modelo'
 
 export type FiltroCostos = {
@@ -33,10 +35,27 @@ export function claveDireccion(d: string | null | undefined): string {
 type Volumen = EntradaFila['volumen']
 const volumenVacio = (): Volumen => ({ bultos: 0, bultosDemandados: 0, paradas: 0, remitos: 0, vueltas: 0, importe: null, remitosConImporte: 0 })
 
+/** La jornada del TMS dueña de una citación (para no contar también la de Odoo). */
+const duena = alias(jornadas, 'duena')
+
 export async function filasDeCostos(db: Executor, f: FiltroCostos): Promise<FilaCosto[]> {
   const condiciones = [
     between(planes.fecha, f.desde, f.hasta),
-    or(and(eq(jornadas.origen, 'odoo'), eq(jornadas.estado, 'terminada')), and(eq(jornadas.origen, 'tms'), inArray(jornadas.estado, ['confirmada', 'en_curso', 'terminada']))),
+    or(
+      // Una citación de Odoo cuenta una sola vez: si salió con una jornada del TMS, cuenta esa. Con la
+      // misma lista de estados que hace contar a la del TMS: si se suma un estado, las dos cambian juntas.
+      and(
+        eq(jornadas.origen, 'odoo'),
+        eq(jornadas.estado, 'terminada'),
+        notExists(
+          db
+            .select({ uno: sql`1` })
+            .from(duena)
+            .where(and(eq(duena.origen, 'tms'), eq(duena.odooCitacionId, jornadas.odooCitacionId), inArray(duena.estado, ESTADOS_TMS_QUE_CUENTAN))),
+        ),
+      ),
+      and(eq(jornadas.origen, 'tms'), inArray(jornadas.estado, ESTADOS_TMS_QUE_CUENTAN)),
+    ),
   ]
   if (f.vehiculoId) condiciones.push(eq(jornadas.vehiculoId, f.vehiculoId))
   if (f.transportistaId) condiciones.push(eq(vehiculos.transportistaId, f.transportistaId))
@@ -93,21 +112,22 @@ export async function filasDeCostos(db: Executor, f: FiltroCostos): Promise<Fila
     for (const [id, s] of vueltas) volumen.get(id)!.vueltas = s.size
   }
 
-  // ── Jornadas del TMS: sus paradas y los remitos de cada una.
+  // ── Jornadas del TMS: sus paradas y los remitos de cada una. Los remitos que Odoo anuló después de
+  // planificar no cuentan (tampoco van en la hoja de carga), ni la parada a la que no le queda ninguno.
   const idsTms = conArea.filter((x) => x.j.origen === 'tms').map((x) => x.j.id)
   if (idsTms.length) {
     const ps = await db
       .select({
         jornadaId: paradas.jornadaId,
-        paradas: sql<number>`count(distinct ${paradas.id})::int`,
-        vueltas: sql<number>`count(distinct ${paradas.vuelta})::int`,
+        paradas: sql<number>`count(distinct ${paradas.id}) filter (where ${pedidos.id} is not null)::int`,
+        vueltas: sql<number>`count(distinct ${paradas.vuelta}) filter (where ${pedidos.id} is not null)::int`,
         remitos: sql<number>`count(${pedidos.id})::int`,
         bultos: sql<number>`coalesce(sum(${pedidos.bultos}), 0)::float8`,
         importe: sql<number | null>`sum(${pedidos.importe})::float8`,
         conImporte: sql<number>`count(${pedidos.importe}) filter (where ${pedidos.importe} > 0)::int`,
       })
       .from(paradas)
-      .leftJoin(pedidos, eq(pedidos.paradaId, paradas.id))
+      .leftJoin(pedidos, and(eq(pedidos.paradaId, paradas.id), ne(pedidos.estado, 'anulado')))
       .where(inArray(paradas.jornadaId, idsTms))
       .groupBy(paradas.jornadaId)
     for (const p of ps) {

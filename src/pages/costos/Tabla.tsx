@@ -2,7 +2,7 @@
  * Las jornadas del rango: horario, extra, lo que llevaron, lo que costaron y el plan contra lo real.
  * Se ordena por cualquier columna y se filtra (todas, con extra, con datos dudosos).
  */
-import { ArrowDown, ArrowUp } from 'lucide-react'
+import { ArrowDown, ArrowUp, X } from 'lucide-react'
 import { useMemo, useState } from 'react'
 import { cn } from '@/lib/cn'
 import { duracion, entero, fechaCorta, hhmm, numero, pesos, pesosCorto } from '@/lib/formato'
@@ -27,9 +27,25 @@ const VALOR: Record<Orden, (f: FilaCosto) => number | string> = {
   desvio: (f) => f.desvio?.costo ?? 0,
 }
 
-export function TablaJornadas({ filas, alAbrir, filtro, alFiltrar }: { filas: FilaCosto[]; alAbrir: (id: number) => void; filtro: Filtro; alFiltrar: (f: Filtro) => void }) {
+export function TablaJornadas({
+  filas: todas,
+  alAbrir,
+  filtro,
+  alFiltrar,
+  dia = null,
+  alQuitarDia,
+}: {
+  filas: FilaCosto[]
+  alAbrir: (id: number) => void
+  filtro: Filtro
+  alFiltrar: (f: Filtro) => void
+  /** Sólo las jornadas de ese día (se elige tocando el gráfico diario). */
+  dia?: string | null
+  alQuitarDia?: () => void
+}) {
   const [orden, setOrden] = useState<{ por: Orden; desc: boolean }>({ por: 'fecha', desc: true })
   const setFiltro = alFiltrar
+  const filas = useMemo(() => (dia ? todas.filter((f) => f.fecha === dia) : todas), [todas, dia])
   const escala = useMemo(() => escalaDe(filas), [filas])
   const hayPlan = filas.some((f) => f.plan)
 
@@ -69,7 +85,20 @@ export function TablaJornadas({ filas, alAbrir, filtro, alFiltrar }: { filas: Fi
     <div>
       <div className="flex flex-wrap items-center justify-between gap-3 px-4 pt-4 pb-3">
         <div>
-          <h2 className="font-display text-base font-semibold">Jornadas</h2>
+          <h2 className="flex items-center gap-2 font-display text-base font-semibold">
+            Jornadas
+            {dia && (
+              <button
+                type="button"
+                onClick={alQuitarDia}
+                className="inline-flex items-center gap-1 rounded-full bg-celeste/15 px-2 py-0.5 font-sans text-xs font-medium text-celeste hover:bg-celeste/25"
+                aria-label="Ver todos los días"
+              >
+                Sólo el {fechaCorta(dia)}
+                <X className="size-3" />
+              </button>
+            )}
+          </h2>
           <p className="text-xs text-suave">Tocá una para ver sus paradas, tiempos, gastos y lo que dijo Odoo.</p>
         </div>
         <Segmentado

@@ -19,12 +19,13 @@ import type { AppEnv, Contexto } from '../contexto'
 import { destinos, eventos, gastos, jornadas, odooHojasRuta, odooHojasRutaLineas, paradas, pedidos, planes, vehiculos } from '../db/schema'
 import { leerParametros } from '../parametros'
 import { ultimaLectura } from '../odoo/sincronizar'
-import { deHhmm, fechaBA, instanteBA } from '../../shared/tiempo'
+import { deHhmm, fechaBA, hhmm, instanteBA } from '../../shared/tiempo'
 import { AREAS, rangoTemporada, type Agrupacion, type Area, type FilaCosto, type Grupo, type ResumenCostos } from '../../shared/costos'
 import { filasDeCostos, type FiltroCostos } from './consultas'
 import { csv, libroXlsx, type Columna, type Hoja } from './excel'
 import { importarHistoriaOdoo, type ResumenHistoria } from './importar'
-import { agrupar, serieDiaria, totalizar } from './modelo'
+import { cambiosManuales } from './manuales'
+import { agrupar, DIAS_MAX_SERIE, serieDiaria, totalizar } from './modelo'
 import { depositoPrincipal, estimarRegresos } from './regreso'
 
 const fechaIso = z.string().regex(/^\d{4}-\d{2}-\d{2}$/)
@@ -40,15 +41,21 @@ const esquemaFiltro = z.object({
   transportista: z.coerce.number().int().positive().optional(),
 })
 
-function leerFiltro(q: Record<string, string>): (FiltroCostos & { por?: Agrupacion }) | null {
+function leerFiltro(q: Record<string, string>): (FiltroCostos & { por?: Agrupacion }) | { error: string } {
   const r = esquemaFiltro.safeParse(q)
-  if (!r.success) return null
+  if (!r.success) return { error: 'Rango o filtros inválidos.' }
   const [dDic, hDic] = rangoTemporada('dic', fechaBA())
   const desde = r.data.desde ?? dDic
   const hasta = r.data.hasta ?? hDic
-  if (hasta < desde) return null
+  if (hasta < desde) return { error: 'La fecha "hasta" es anterior a "desde".' }
+  // La curva tiene un punto por día: un período más largo no se recorta sin avisar, se pide achicarlo.
+  if (diasEntre(desde, hasta) + 1 > DIAS_MAX_SERIE) return { error: `El período puede ser de hasta ${DIAS_MAX_SERIE} días (3 años): achicalo.` }
   const areas = (r.data.areas ?? '').split(',').filter((a): a is Area => a in AREAS)
   return { desde, hasta, areas, retiros: r.data.retiros === '1', por: r.data.por, vehiculoId: r.data.vehiculo, transportistaId: r.data.transportista }
+}
+
+function diasEntre(desde: string, hasta: string): number {
+  return Math.round((Date.parse(`${hasta}T00:00:00Z`) - Date.parse(`${desde}T00:00:00Z`)) / 86_400_000)
 }
 
 export async function resumenCostos(ctx: Contexto, f: FiltroCostos & { por?: Agrupacion }): Promise<ResumenCostos> {
@@ -140,7 +147,8 @@ const COLUMNAS_JORNADA: Columna<FilaCosto>[] = [
   { titulo: '$ por destino', tipo: 'pesos', ancho: 11, valor: (f) => (f.paradas > 0 ? f.total / f.paradas : null) },
   { titulo: '$ por remito', tipo: 'pesos', ancho: 11, valor: (f) => (f.remitos > 0 ? f.total / f.remitos : null) },
   { titulo: 'Facturado', tipo: 'pesos', ancho: 13, valor: (f) => f.importe },
-  { titulo: '% logístico', tipo: 'pct', ancho: 9, valor: (f) => (f.importe ? f.total / f.importe : null) },
+  { titulo: 'Remitos con facturado', tipo: 'entero', ancho: 9, valor: (f) => (f.importe ? f.remitosConImporte : null) },
+  { titulo: '% logístico', tipo: 'pct', ancho: 9, valor: (f) => f.pctLogistico },
   { titulo: 'Regreso (min)', tipo: 'entero', ancho: 9, valor: (f) => f.regreso?.min ?? null },
   { titulo: 'Regreso', tipo: 'texto', ancho: 14, valor: (f) => (f.regreso ? `${f.regreso.pagado ? 'pagado' : 'no pagado'} (${f.regreso.fuente})` : (f.regresoSinDato ?? '')) },
   { titulo: 'Extra evitable/evitada', tipo: 'pesos', ancho: 12, valor: (f) => (f.regreso ? f.ahorro.extra : null) },
@@ -182,13 +190,13 @@ export function registrarCostos(app: Hono<AppEnv>, ctx: Contexto): void {
 
   app.get('/api/costos', requiereUsuario, async (c) => {
     const f = leerFiltro(c.req.query())
-    if (!f) return c.json({ error: 'Rango o filtros inválidos.' }, 400)
+    if ('error' in f) return c.json({ error: f.error }, 400)
     return c.json(await resumenCostos(ctx, f))
   })
 
   app.get('/api/costos/exportar', requiereUsuario, async (c) => {
     const f = leerFiltro(c.req.query())
-    if (!f) return c.json({ error: 'Rango o filtros inválidos.' }, 400)
+    if ('error' in f) return c.json({ error: f.error }, 400)
     const r = await resumenCostos(ctx, f)
     const nombre = `costos-${f.desde}-a-${f.hasta}`
     if (c.req.query('formato') === 'csv') {
@@ -239,10 +247,26 @@ export function registrarCostos(app: Hono<AppEnv>, ctx: Contexto): void {
       : []
     const gs = await db.select().from(gastos).where(eq(gastos.jornadaId, id)).orderBy(asc(gastos.creado))
     const deposito = await depositoPrincipal(db)
+    const { finReal, manuales } = j.j
+    // El fin viene de Odoo si es el de la citación: en las de Odoo, salvo que lo haya cargado el analista;
+    // en las del TMS, mientras sea el que puso la importación (no el del chofer).
+    const finDeOdoo =
+      finReal != null &&
+      !manuales.includes('fin') &&
+      (j.j.origen === 'odoo' || (j.j.odoo?.finImportado != null && Date.parse(j.j.odoo.finImportado) === finReal.getTime()))
     return c.json({
       fila: fila ?? null,
       odoo: j.j.odoo,
       notas: j.j.notas,
+      manuales,
+      // Lo que está guardado (de Odoo o del analista), no lo calculado: es con lo que arranca "Lo que se
+      // pagó de verdad", así no se manda como cargado a mano algo que la pantalla sólo mostraba.
+      cargado: {
+        servicio: j.j.costoRealServicio,
+        extra: j.j.costoRealExtra,
+        fin: finReal ? hhmm(Math.round((finReal.getTime() - instanteBA(j.fecha, 0).getTime()) / 60_000)) : null,
+        finDeOdoo,
+      },
       finModo: j.j.finModo,
       hojas: hojas.map((hj) => ({ ...hj, lineas: lineas.filter((x) => x.l.hojaRutaId === hj.id).map((x) => ({ ...x.l, remito: x.remito, cliente: x.cliente, importe: x.importe })) })),
       paradas: ps.map(({ p, destino }) => ({ ...p, destino, remitos: remitos.filter((r) => r.paradaId === p.id) })),
@@ -265,7 +289,7 @@ export function registrarCostos(app: Hono<AppEnv>, ctx: Contexto): void {
       })
       .safeParse(await c.req.json().catch(() => null))
     if (!body.success) return c.json({ error: 'Datos inválidos', detalle: body.error.issues }, 400)
-    const [j] = await db.select({ id: jornadas.id, fecha: planes.fecha }).from(jornadas).innerJoin(planes, eq(planes.id, jornadas.planId)).where(eq(jornadas.id, id))
+    const [j] = await db.select({ j: jornadas, fecha: planes.fecha }).from(jornadas).innerJoin(planes, eq(planes.id, jornadas.planId)).where(eq(jornadas.id, id))
     if (!j) return c.json({ error: 'No existe esa jornada' }, 404)
     const { fin, ...resto } = body.data
     const cambios: Partial<typeof jornadas.$inferInsert> = { ...resto }
@@ -277,7 +301,14 @@ export function registrarCostos(app: Hono<AppEnv>, ctx: Contexto): void {
         cambios.finReal = instanteBA(j.fecha, m)
       }
     }
-    await db.update(jornadas).set(cambios).where(eq(jornadas.id, id))
+    // Lo que el analista cambia queda como suyo: la importación de Odoo ya no lo pisa. Vaciarlo (null)
+    // se lo devuelve a Odoo. Volver a mandar lo mismo que había no lo marca.
+    const { agregar, quitar } = cambiosManuales(j.j, { ...resto, ...(fin !== undefined ? { fin: cambios.finReal ?? null } : {}) })
+    const manuales =
+      agregar.length || quitar.length
+        ? { manuales: sql`(select coalesce(jsonb_agg(distinct x), '[]'::jsonb) from jsonb_array_elements_text((${jornadas.manuales} - array(select jsonb_array_elements_text(${JSON.stringify(quitar)}::jsonb))) || ${JSON.stringify(agregar)}::jsonb) as x)` }
+        : {}
+    await db.update(jornadas).set({ ...cambios, ...manuales }).where(eq(jornadas.id, id))
     await db.insert(eventos).values({ usuarioId: c.get('usuario')!.id, jornadaId: id, tipo: 'jornada.costo_real', entidad: 'jornada', entidadId: String(id), datos: body.data })
     ctx.bus.publicar({ canal: 'costos', tipo: 'jornada-actualizada', datos: { id } })
     return c.json({ ok: true })
@@ -317,7 +348,7 @@ export function registrarCostos(app: Hono<AppEnv>, ctx: Contexto): void {
       .from(jornadas)
       .innerJoin(planes, eq(planes.id, jornadas.planId))
       .innerJoin(vehiculos, eq(vehiculos.id, jornadas.vehiculoId))
-      .where(and(eq(jornadas.origen, 'odoo'), eq(vehiculos.esRetiro, false)))
+      .where(and(eq(jornadas.origen, 'odoo'), eq(jornadas.estado, 'terminada'), eq(vehiculos.esRetiro, false)))
     return c.json({ ...h, importando: importando != null })
   })
 

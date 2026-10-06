@@ -20,7 +20,10 @@ import { Campo, Etiqueta, Selector } from '@/ui/Campo'
 import { Cargando } from '@/ui/Estados'
 import { Insignia } from '@/ui/Insignia'
 import { AREAS, type DatosCitacionOdoo, type FilaCosto } from '@shared/costos'
+import { deHoraOdoo } from '@shared/tiempo'
 import { horas, ListaAvisos, MarcaFuente } from './comun'
+import { leerImporte } from './importe'
+import { cambiosPagado, formPagado, type Cargado, type FormPagado } from './pagado'
 import { EjeHoras, escalaDe, Tira } from './Tira'
 
 type Linea = {
@@ -51,11 +54,21 @@ export type DetalleJornada = {
   fila: FilaCosto | null
   odoo: DatosCitacionOdoo | null
   notas: string | null
+  /** Lo que cargó el analista a mano: manda sobre lo que diga Odoo. */
+  manuales: string[]
+  /** Lo que está guardado de lo que se pagó (de Odoo o del analista), no lo calculado. */
+  cargado: Cargado
   finModo: 'ultima_entrega' | 'deposito'
   hojas: { id: number; nombre: string; ayudantes: number; observaciones: string | null; lineas: Linea[] }[]
   paradas: Parada[]
   gastos: Gasto[]
   deposito: { nombre: string; lat: number; lng: number } | null
+}
+
+/** Una hora como la guarda Odoo (15.75) como se lee (15:45). */
+const horaOdoo = (h: number | null) => {
+  const m = deHoraOdoo(h)
+  return m != null ? hhmm(m) : '—'
 }
 
 const TIPOS_GASTO = { peaje: 'Peaje', combustible: 'Combustible', uber: 'Uber del operario', estacionamiento: 'Estacionamiento', otro: 'Otro' } as const
@@ -124,7 +137,7 @@ function Contenido({ id, alCerrar, alCambiar }: { id: number; alCerrar: () => vo
         {datos.hojas.length > 0 && <Hojas hojas={datos.hojas} />}
         {datos.paradas.length > 0 && <Paradas paradas={datos.paradas} />}
         <Gastos id={id} gastos={datos.gastos} alCambiar={cambio} />
-        <LoPagado f={f} odoo={datos.odoo} notas={datos.notas} alCambiar={cambio} />
+        <LoPagado f={f} odoo={datos.odoo} notas={datos.notas} manuales={datos.manuales ?? []} cargado={datos.cargado} alCambiar={cambio} />
       </div>
     </>
   )
@@ -225,8 +238,8 @@ function SuDia({ f, odoo }: { f: FilaCosto; odoo: DatosCitacionOdoo | null }) {
       </div>
       {odoo && (
         <div className="mt-3 text-[11px] text-tenue numeros">
-          En Odoo: citación {odoo.horaCitacion ?? '—'} h · llegada {odoo.horaLlegada != null ? Math.round(odoo.horaLlegada * 100) / 100 : '—'} h · horas extra{' '}
-          {odoo.horasExtra != null ? Math.round(odoo.horasExtra * 100) / 100 : '—'} · servicio {pesos(odoo.importeServicio)} · extra {pesos(odoo.importeExtra)} · peajes {pesos(odoo.importePeajes)}
+          En Odoo: citación {horaOdoo(odoo.horaCitacion)} · llegada {horaOdoo(odoo.horaLlegada)} · horas extra {odoo.horasExtra != null ? duracion(deHoraOdoo(odoo.horasExtra)!) : '—'} · servicio{' '}
+          {pesos(odoo.importeServicio)} · extra {pesos(odoo.importeExtra)} · peajes {pesos(odoo.importePeajes)}
           {odoo.observaciones && ` · "${odoo.observaciones}"`}
         </div>
       )}
@@ -291,9 +304,10 @@ function Plata({ f }: { f: FilaCosto }) {
           </div>
         </div>
       )}
-      {f.importe != null && (
+      {f.importe != null && f.pctLogistico != null && (
         <div className="mt-3 text-xs text-suave">
-          Facturado en sus remitos: {pesos(f.importe)} ({f.remitosConImporte} de {f.remitos}) · costo logístico <b className="text-texto">{((f.total / f.importe) * 100).toFixed(1)} %</b>
+          Facturado en sus remitos: {pesos(f.importe)} ({f.remitosConImporte} de {f.remitos}) · costo logístico <b className="text-texto">{(f.pctLogistico * 100).toLocaleString('es-AR', { minimumFractionDigits: 1, maximumFractionDigits: 1 })} %</b>
+          {f.remitosConImporte < f.remitos && <span className="text-tenue"> (sobre {pesos(f.costoFacturado)}, la parte del costo de esos remitos)</span>}
         </div>
       )}
     </Seccion>
@@ -455,8 +469,8 @@ function Gastos({ id, gastos, alCambiar }: { id: number; gastos: Gasto[]; alCamb
   const [nota, setNota] = useState('')
   const [enviando, setEnviando] = useState(false)
   const agregar = async () => {
-    const n = Number(importe.replace(/\./g, '').replace(',', '.'))
-    if (!(n > 0)) return toast.error('Poné un importe.')
+    const n = leerImporte(importe)
+    if (n == null || !(n > 0)) return toast.error('Poné un importe (por ejemplo 3.400).')
     setEnviando(true)
     try {
       await post(`/api/costos/jornadas/${id}/gastos`, { tipo, importe: n, nota: nota || undefined })
@@ -520,27 +534,41 @@ function Gastos({ id, gastos, alCambiar }: { id: number; gastos: Gasto[]; alCamb
   )
 }
 
-function LoPagado({ f, odoo, notas, alCambiar }: { f: FilaCosto; odoo: DatosCitacionOdoo | null; notas: string | null; alCambiar: () => void }) {
+function LoPagado({ f, odoo, notas, manuales, cargado, alCambiar }: { f: FilaCosto; odoo: DatosCitacionOdoo | null; notas: string | null; manuales: string[]; cargado: Cargado; alCambiar: () => void }) {
   const { puedeEditar } = useSesion()
-  const real = (v: number, fuente: string) => (fuente === 'real' ? String(Math.round(v)) : '')
-  const [servicio, setServicio] = useState(real(f.servicio, f.servicioFuente))
-  const [extra, setExtra] = useState(real(f.extra, f.extraFuente))
-  const [fin, setFin] = useState(f.finFuente === 'real' && f.finMin != null ? hhmm(f.finMin) : '')
-  const [nota, setNota] = useState(notas ?? '')
+  // Arranca con lo guardado, no con lo calculado (una extra que da $0 va de pista, no como valor): al
+  // guardar se manda sólo lo que el analista tocó.
+  const inicial = formPagado(cargado, notas)
+  const [form, setForm] = useState(inicial)
+  const campo = (k: keyof FormPagado) => (e: { target: { value: string } }) => setForm((v) => ({ ...v, [k]: e.target.value }))
   const [guardando, setGuardando] = useState(false)
   if (!puedeEditar) return null
-  // En las citaciones de Odoo, lo que Odoo tiene se corrige en Odoo (se vuelve a leer sola).
-  const enOdoo = { servicio: odoo?.importeServicio != null, extra: odoo?.importeExtra != null, fin: !!odoo && !odoo.llegadaPorDefecto && odoo.horaLlegada != null }
-  const num = (s: string) => (s.trim() === '' ? null : Number(s.replace(/\./g, '').replace(',', '.')))
+  // Lo que Odoo tiene se corrige en Odoo (se vuelve a leer sola). Lo que cargó el analista a mano es
+  // suyo aunque Odoo lo cargue después: lo puede cambiar o vaciar (y vuelve a mandar Odoo).
+  const suyo = (k: string) => manuales.includes(k)
+  const enOdoo = {
+    servicio: odoo?.importeServicio != null && !suyo('costoRealServicio'),
+    extra: odoo?.importeExtra != null && !suyo('costoRealExtra'),
+    fin: cargado.finDeOdoo,
+  }
+  const pisaServicio = suyo('costoRealServicio') && odoo?.importeServicio != null
+  const pisaExtra = suyo('costoRealExtra') && odoo?.importeExtra != null
+  const pisaOdoo =
+    pisaServicio && pisaExtra
+      ? 'el servicio y la extra los cargaste a mano y mandan sobre lo que dice Odoo; vacialos para volver a lo de Odoo.'
+      : pisaServicio
+        ? 'el servicio lo cargaste a mano y manda sobre lo que dice Odoo; vacialo para volver a lo de Odoo.'
+        : pisaExtra
+          ? 'la extra la cargaste a mano y manda sobre lo que dice Odoo; vaciala para volver a lo de Odoo.'
+          : null
   const guardar = async () => {
+    // Un importe que no se entiende no se manda: llegaría vacío y borraría lo que ya estaba.
+    const r = cambiosPagado(inicial, form, enOdoo)
+    if ('error' in r) return toast.error(r.error)
+    if (!Object.keys(r.cambios).length) return toast.info('No cambiaste nada.')
     setGuardando(true)
     try {
-      await patch(`/api/costos/jornadas/${f.id}`, {
-        ...(enOdoo.servicio ? {} : { costoRealServicio: num(servicio) }),
-        ...(enOdoo.extra ? {} : { costoRealExtra: num(extra) }),
-        ...(enOdoo.fin ? {} : { fin: fin.trim() || null }),
-        notas: nota || null,
-      })
+      await patch(`/api/costos/jornadas/${f.id}`, r.cambios)
       toast.success('Guardado')
       alCambiar()
     } catch (e) {
@@ -555,23 +583,24 @@ function LoPagado({ f, odoo, notas, alCambiar }: { f: FilaCosto; odoo: DatosCita
         {odoo
           ? 'Completá lo que Odoo no tiene (con la factura del transportista). Lo que ya está en la citación se corrige en Odoo: se vuelve a leer sola.'
           : 'Con la factura del transportista: lo que cargues acá manda sobre lo estimado y lo planificado.'}
+        {pisaOdoo && <> Ojo: {pisaOdoo}</>}
       </p>
       <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
         <label>
           <Etiqueta>Servicio</Etiqueta>
-          <Campo inputMode="decimal" placeholder={pesos(f.servicio)} value={servicio} disabled={enOdoo.servicio} title={enOdoo.servicio ? 'Viene de Odoo' : undefined} onChange={(e) => setServicio(e.target.value)} />
+          <Campo inputMode="decimal" placeholder={pesos(f.servicio)} value={form.servicio} disabled={enOdoo.servicio} title={enOdoo.servicio ? 'Viene de Odoo' : undefined} onChange={campo('servicio')} />
         </label>
         <label>
           <Etiqueta>Horas extra ($)</Etiqueta>
-          <Campo inputMode="decimal" placeholder={pesos(f.extra)} value={extra} disabled={enOdoo.extra} title={enOdoo.extra ? 'Viene de Odoo' : undefined} onChange={(e) => setExtra(e.target.value)} />
+          <Campo inputMode="decimal" placeholder={pesos(f.extra)} value={form.extra} disabled={enOdoo.extra} title={enOdoo.extra ? 'Viene de Odoo' : undefined} onChange={campo('extra')} />
         </label>
         <label>
           <Etiqueta>Hora de fin</Etiqueta>
-          <Campo placeholder="17:45" value={fin} disabled={enOdoo.fin} title={enOdoo.fin ? 'Viene de Odoo' : undefined} onChange={(e) => setFin(e.target.value)} />
+          <Campo placeholder="17:45" value={form.fin} disabled={enOdoo.fin} title={enOdoo.fin ? 'Viene de Odoo' : undefined} onChange={campo('fin')} />
         </label>
         <label className="col-span-2 sm:col-span-1">
           <Etiqueta>Nota</Etiqueta>
-          <Campo value={nota} onChange={(e) => setNota(e.target.value)} />
+          <Campo value={form.nota} onChange={campo('nota')} />
         </label>
       </div>
       <motion.div className="mt-3 flex justify-end" initial={false}>

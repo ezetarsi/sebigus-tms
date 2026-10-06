@@ -11,7 +11,7 @@ import { Bus } from '../bus'
 import { loadConfig } from '../config'
 import type { AppEnv, Contexto } from '../contexto'
 import type { Database } from '../db/client'
-import { depositos, jornadas, vehiculos } from '../db/schema'
+import { depositos, jornadas, transportistas, vehiculos } from '../db/schema'
 import { MotorDistancia } from '../geo/motores'
 import type { Geocodificador } from '../geo/tipos'
 import { silentLogger } from '../log'
@@ -99,6 +99,18 @@ describe('costos', () => {
     expect(d.porVehiculo).toHaveLength(2)
   })
 
+  it('un período largo trae la curva entera; uno demasiado largo se rechaza con un mensaje claro', async () => {
+    const r = await pedir('/api/costos?desde=2024-06-01&hasta=2026-10-05')
+    expect(r.status).toBe(200)
+    const d = (await json(r)) as ResumenCostos
+    expect(d.serie).toHaveLength(857)
+    expect(d.serie.find((p) => p.fecha === '2026-09-01')).toMatchObject({ jornadas: 2 })
+    expect(d.serie.reduce((s, p) => s + p.total, 0)).toBe(d.totales.total)
+    const largo = await pedir('/api/costos?desde=2020-01-01&hasta=2026-10-05')
+    expect(largo.status).toBe(400)
+    expect((await json(largo)).error).toMatch(/hasta 1100 días/)
+  })
+
   it('estima el regreso al depósito de las jornadas de Odoo con la matriz', async () => {
     const d = (await json(await pedir('/api/costos?desde=2026-09-01&hasta=2026-09-07'))) as ResumenCostos
     const f101 = d.jornadas.find((f) => f.citacion === 'CT/101')!
@@ -127,6 +139,61 @@ describe('costos', () => {
     await importarHistoria(ctx)
     const otra = await json(await pedir(`/api/costos/jornadas/${j.id}`))
     expect(otra.fila).toMatchObject({ extra: 120_000, extraFuente: 'real' })
+    expect(otra.manuales).toEqual(['costoRealExtra'])
+  })
+
+  it('lo cargado a mano sigue mandando cuando Odoo lo carga después; vaciarlo se lo devuelve a Odoo', async () => {
+    const j = (await base.db.select().from(jornadas).where(eq(jornadas.odooCitacionId, 101)))[0]
+    const conExtra = lecturaChica()
+    conExtra.citaciones = conExtra.citaciones.map((c) => (c.id === 101 ? { ...c, amount_extra_hours: 80_000 } : c))
+    ultimaLectura.set(ctx.odoo, conExtra)
+    try {
+      await importarHistoria(ctx)
+      expect((await json(await pedir(`/api/costos/jornadas/${j.id}`))).fila.extra).toBe(120_000)
+      // Guardar de nuevo lo mismo (la pantalla manda todo) no cambia de quién es cada dato.
+      await pedir(`/api/costos/jornadas/${j.id}`, { metodo: 'PATCH', body: { costoRealExtra: 120_000, notas: null } })
+      expect((await json(await pedir(`/api/costos/jornadas/${j.id}`))).manuales).toEqual(['costoRealExtra'])
+      expect((await pedir(`/api/costos/jornadas/${j.id}`, { metodo: 'PATCH', body: { costoRealExtra: null } })).status).toBe(200)
+      await importarHistoria(ctx)
+      const d = await json(await pedir(`/api/costos/jornadas/${j.id}`))
+      expect(d.manuales).toEqual([])
+      expect(d.fila).toMatchObject({ extra: 80_000, extraFuente: 'real' })
+    } finally {
+      ultimaLectura.set(ctx.odoo, lecturaChica())
+      await importarHistoria(ctx)
+      await base.db.update(jornadas).set({ costoRealExtra: 120_000, manuales: ['costoRealExtra'] }).where(eq(jornadas.id, j.id))
+    }
+  })
+
+  it('guardar sólo el servicio o la nota en una jornada con la extra en $0 calculada no se queda con la extra', async () => {
+    // Una citación con la llegada de las 14:00 por defecto y sin servicio: la extra da $0, pero nadie la cargó.
+    const conCitacion = (o: Partial<ReturnType<typeof lecturaChica>['citaciones'][number]>) => {
+      const l = lecturaChica()
+      l.citaciones.push({ ...l.citaciones[0], id: 106, name: 'CT/106', date: '2026-08-20', transport_id: 2, hour_arrival: 14, extra_hours: null, amount_service: null, amount_extra_hours: null, amount_total: null, observations: 'Entregó todo', ...o })
+      return l
+    }
+    ultimaLectura.set(ctx.odoo, conCitacion({}))
+    try {
+      await importarHistoria(ctx)
+      const [j] = await base.db.select().from(jornadas).where(eq(jornadas.odooCitacionId, 106))
+      const det = await json(await pedir(`/api/costos/jornadas/${j.id}`))
+      expect(det.fila).toMatchObject({ extra: 0, extraFuente: 'real' })
+      // La pantalla arranca con lo guardado: la extra vacía (el $0 calculado va de pista) y manda sólo lo que se tocó.
+      expect(det.cargado).toEqual({ servicio: null, extra: null, fin: null, finDeOdoo: false })
+      expect((await pedir(`/api/costos/jornadas/${j.id}`, { metodo: 'PATCH', body: { costoRealServicio: 650_000 } })).status).toBe(200)
+      expect((await pedir(`/api/costos/jornadas/${j.id}`, { metodo: 'PATCH', body: { notas: 'Factura 0001-77' } })).status).toBe(200)
+      expect((await json(await pedir(`/api/costos/jornadas/${j.id}`))).manuales.sort()).toEqual(['costoRealServicio', 'notas'])
+      // Odoo carga después la llegada y la extra: Costos la toma (no queda un $0 "real" que nadie cargó).
+      ultimaLectura.set(ctx.odoo, conCitacion({ hour_arrival: 17, extra_hours: 2, amount_extra_hours: 135_228 }))
+      await importarHistoria(ctx)
+      const d = await json(await pedir(`/api/costos/jornadas/${j.id}`))
+      expect(d.fila).toMatchObject({ servicio: 650_000, extra: 135_228, extraFuente: 'real', extraMin: 120, finMin: 17 * 60 })
+      expect(d.cargado).toMatchObject({ extra: 135_228, fin: '17:00', finDeOdoo: true })
+      expect(d.manuales.sort()).toEqual(['costoRealServicio', 'notas'])
+    } finally {
+      ultimaLectura.set(ctx.odoo, lecturaChica())
+      await base.db.delete(jornadas).where(eq(jornadas.odooCitacionId, 106))
+    }
   })
 
   it('exporta un Excel de verdad y un CSV para el Excel en castellano', async () => {
@@ -159,6 +226,19 @@ describe('flota', () => {
     await aplicarLectura(base.db, lecturaChica())
     const [despues] = await base.db.select().from(vehiculos).where(eq(vehiculos.id, v.id))
     expect(despues).toMatchObject({ capacidadBultos: 380, costoServicio: 700_000, habilidades: ['entra_caba', 'semi'], activo: false })
+  })
+
+  it('el tipo del vehículo y el teléfono del transportista editados en Flota tampoco los pisa', async () => {
+    const [v] = await base.db.select().from(vehiculos).where(eq(vehiculos.odooId, 2))
+    // Guardar sin cambiar el tipo (la pantalla lo manda siempre) no lo marca como propio.
+    await pedir(`/api/flota/vehiculos/${v.id}`, { metodo: 'PATCH', body: { tipo: v.tipo, color: '#00a8e2' } })
+    expect((await base.db.select().from(vehiculos).where(eq(vehiculos.id, v.id)))[0].manuales).not.toContain('tipo')
+    expect((await pedir(`/api/flota/vehiculos/${v.id}`, { metodo: 'PATCH', body: { tipo: 'Semi' } })).status).toBe(200)
+    const [t] = await base.db.select().from(transportistas).where(eq(transportistas.odooId, 9))
+    expect((await pedir(`/api/flota/transportistas/${t.id}`, { metodo: 'PATCH', body: { telefono: '11-5555-0000', email: null, notas: null, activo: true } })).status).toBe(200)
+    await aplicarLectura(base.db, lecturaChica())
+    expect((await base.db.select().from(vehiculos).where(eq(vehiculos.id, v.id)))[0].tipo).toBe('Semi')
+    expect((await base.db.select().from(transportistas).where(eq(transportistas.id, t.id)))[0].telefono).toBe('11-5555-0000')
   })
 })
 

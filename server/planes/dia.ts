@@ -148,7 +148,7 @@ export async function cargarDia(db: Executor, fecha: string, usuarioId: number |
     .from(jornadas)
     .innerJoin(vehiculos, eq(vehiculos.id, jornadas.vehiculoId))
     .leftJoin(transportistas, eq(transportistas.id, vehiculos.transportistaId))
-    .where(and(eq(jornadas.planId, filaPlan.id), eq(jornadas.origen, 'odoo')))
+    .where(and(eq(jornadas.planId, filaPlan.id), eq(jornadas.origen, 'odoo'), eq(jornadas.estado, 'terminada')))
     .orderBy(asc(jornadas.inicioMin), asc(jornadas.id))
   // Un plan cerrado sin jornadas del TMS es el que creó la importación: para el TMS es un borrador.
   const historico = filaPlan.estado === 'cerrado' && filasJ.length === 0

@@ -204,6 +204,25 @@ describe('escribirJornada', () => {
   })
 })
 
+describe('lectura', () => {
+  it('los importes y horas que no se cargaron en la citación llegan null, no 0 (Odoo manda 0.0 o false)', async () => {
+    const hoy = new Date().toISOString().slice(0, 10)
+    odoo.sembrar('tms.citation', [
+      // Despachada sin importes cargados: Odoo devuelve 0.0 en los Float/Monetary vacíos.
+      { id: 801, name: 'CT/00801', date: hoy, empresa_id: 209, transport_id: 592, service_id: 10, area: 'pg', state: 'completed', hour_citation: 7, hour_arrival: 16.5, extra_hours: 1.5, tolls_quantity: 0, amount_service: 0, amount_extra_hours: 0.0, tolls_amount: 0, amount_total: 0 },
+      // Lo vacío como false (el Odoo falso y algunos campos): tampoco es un número.
+      { id: 802, name: 'CT/00802', date: hoy, empresa_id: 209, transport_id: 601, service_id: 10, area: 'pg', state: 'completed', hour_citation: 7, hour_arrival: false, extra_hours: false, amount_service: 676141, amount_extra_hours: false, tolls_amount: false },
+    ])
+    odoo.sembrar('tms.stock.picking', [{ id: 13300, name: 'RI/13300', create_date: `${hoy} 10:00:00`, partner_id: 312, delivery_state: 'no', amount_totals: 0, cantidad_bultos: 3 }])
+    const l = await cliente().leer()
+    const c801 = l.citaciones.find((c) => c.id === 801)!
+    expect(c801).toMatchObject({ hour_citation: 7, hour_arrival: 16.5, extra_hours: 1.5, amount_service: null, amount_extra_hours: null, tolls_amount: null, tolls_quantity: null, amount_total: null })
+    const c802 = l.citaciones.find((c) => c.id === 802)!
+    expect(c802).toMatchObject({ hour_arrival: null, extra_hours: null, amount_service: 676141, amount_extra_hours: null, tolls_amount: null, amount_total: null })
+    expect(l.remitos.find((r) => r.id === 13300)?.amount_totals).toBeNull()
+  })
+})
+
 describe('entregas y cierre', () => {
   it('marca la entrega, deja el mensaje y cancela el renglón si no se entregó', async () => {
     const c = cliente()

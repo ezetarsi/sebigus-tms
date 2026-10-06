@@ -5,14 +5,16 @@
  * (estado `terminada`) en el plan de su fecha, con sus hojas de ruta y renglones copiados en
  * odoo_hojas_ruta(_lineas): qué remitos y cuántos bultos llevó, a cuántos destinos y en qué vuelta.
  *
- * Idempotente: se puede correr después de cada sincronización. Lo que el TMS ya planificó (una
- * jornada `tms` con esa citación) no se duplica: sólo se le completa lo que se pagó si falta.
+ * Idempotente: se puede correr después de cada sincronización. Cada citación cuenta una sola vez: lo
+ * que el TMS ya planificó y salió a la calle (una jornada `tms` con esa citación, o la del mismo camión
+ * ese día si salió sin citación) no se duplica: se le completa lo que se pagó.
  *
  * Los datos raros no se esconden: quedan como avisos en la jornada (`odoo.avisos`) y se muestran.
  */
-import { and, eq, inArray, notInArray, sql } from 'drizzle-orm'
+import { and, eq, inArray, isNull, ne, notInArray, sql, type SQL } from 'drizzle-orm'
+import type { AnyPgColumn } from 'drizzle-orm/pg-core'
 import type { Db, Executor } from '../db/client'
-import { jornadas, odooHojasRuta, odooHojasRutaLineas, planes, vehiculos } from '../db/schema'
+import { eventos, gastos, jornadas, odooHojasRuta, odooHojasRutaLineas, planes, vehiculos, type EstadoJornada } from '../db/schema'
 import type { CitacionOdoo, HojaRutaOdoo, LecturaOdoo, LineaHojaRutaOdoo } from '../odoo/tipos'
 import { COLORES_JORNADA } from '../odoo/sincronizar'
 import type { Parametros } from '../parametros'
@@ -20,6 +22,10 @@ import { redondearExtra } from '../../shared/optimizador/evaluar'
 import { hhmm, instanteBA } from '../../shared/tiempo'
 import type { Area, AvisoDato, DatosCitacionOdoo } from '../../shared/costos'
 import { extraDeCitacion, LLEGADA_POR_DEFECTO_ODOO } from './modelo'
+import type { CampoManual } from './manuales'
+
+/** Las jornadas del TMS que salieron a la calle: las únicas que cuentan en Costos (y dueñas de su citación). */
+export const ESTADOS_TMS_QUE_CUENTAN: EstadoJornada[] = ['confirmada', 'en_curso', 'terminada']
 
 export type ResumenHistoria = {
   citaciones: number
@@ -27,7 +33,9 @@ export type ResumenHistoria = {
   actualizadas: number
   /** Citaciones que ya son jornadas del TMS (sólo se completó lo pagado). */
   delTms: number
-  /** Jornadas de Odoo que se borraron porque la citación dejó de estar despachada. */
+  /** Jornadas de Odoo que pasaron a ser la jornada del TMS que salió con esa citación. */
+  absorbidas: number
+  /** Jornadas de Odoo que salen de Costos (quedan canceladas) porque la citación dejó de estar despachada. */
   quitadas: number
   hojas: number
   lineas: number
@@ -138,20 +146,44 @@ export function analizarCitacion(c: CitacionOdoo, x: ContextoCitacion): DatosCit
 
 const vuelta = (v: string | null | undefined) => Math.max(1, Number.parseInt(v ?? '1', 10) || 1)
 
+const cargado = (v: number | null | undefined): number | null => (v != null && Number.isFinite(v) && v !== 0 ? v : null)
+
+/**
+ * Lo que se carga a mano al despachar la citación (llegada, horas extra, importes, peajes): 0 es "no
+ * se cargó". Por JSON-RPC Odoo no distingue un campo vacío de un 0 (los dos llegan 0.0), así que la
+ * foto (SQL) y Producción (JSON-RPC) se leen igual: lo que no está es null ("sin dato"), nunca $0 real.
+ */
+export function citacionCargada(c: CitacionOdoo): CitacionOdoo {
+  return {
+    ...c,
+    hour_arrival: cargado(c.hour_arrival),
+    extra_hours: cargado(c.extra_hours),
+    tolls_quantity: cargado(c.tolls_quantity),
+    amount_service: cargado(c.amount_service),
+    amount_extra_hours: cargado(c.amount_extra_hours),
+    tolls_amount: cargado(c.tolls_amount),
+    amount_total: cargado(c.amount_total),
+  }
+}
+
 export async function importarHistoriaOdoo(db: Db, l: LecturaOdoo, p: Parametros): Promise<ResumenHistoria> {
   const t0 = Date.now()
-  const resumen: ResumenHistoria = { citaciones: 0, nuevas: 0, actualizadas: 0, delTms: 0, quitadas: 0, hojas: 0, lineas: 0, conDudas: 0, ms: 0 }
-  const despachadas = l.citaciones.filter((c) => c.state === 'completed' && c.transport_id && c.date)
-  const noDespachadas = l.citaciones.filter((c) => c.state !== 'completed').map((c) => c.id)
+  const resumen: ResumenHistoria = { citaciones: 0, nuevas: 0, actualizadas: 0, delTms: 0, absorbidas: 0, quitadas: 0, hojas: 0, lineas: 0, conDudas: 0, ms: 0 }
+  const citaciones = l.citaciones.map(citacionCargada)
+  const despachadas = citaciones.filter((c) => c.state === 'completed' && c.transport_id && c.date)
+  const noDespachadas = citaciones.filter((c) => c.state !== 'completed').map((c) => c.id)
   const hojas = (l.hojasRuta ?? []).filter((h) => h.citation_id)
   const lineas = l.lineasHojaRuta ?? []
 
   await db.transaction(async (tx) => {
-    // Las que dejaron de estar despachadas (canceladas o vueltas a borrador) ya no cuentan.
+    // Las que dejaron de estar despachadas (canceladas o vueltas a borrador para corregirlas) ya no
+    // cuentan, pero no se borran: quedan canceladas con sus gastos y lo cargado a mano, y si la
+    // citación se vuelve a despachar, vuelve la misma jornada.
     if (noDespachadas.length) {
       const q = await tx
-        .delete(jornadas)
-        .where(and(eq(jornadas.origen, 'odoo'), inArray(jornadas.odooCitacionId, noDespachadas)))
+        .update(jornadas)
+        .set({ estado: 'cancelada' })
+        .where(and(eq(jornadas.origen, 'odoo'), inArray(jornadas.odooCitacionId, noDespachadas), ne(jornadas.estado, 'cancelada')))
         .returning({ id: jornadas.id })
       resumen.quitadas = q.length
     }
@@ -177,18 +209,16 @@ export async function importarHistoriaOdoo(db: Db, l: LecturaOdoo, p: Parametros
     const planDe = new Map(filasPlan.map((f) => [f.fecha, f.id]))
 
     const existentes = await tx
-      .select({
-        id: jornadas.id,
-        origen: jornadas.origen,
-        estado: jornadas.estado,
-        odooCitacionId: jornadas.odooCitacionId,
-        costoRealServicio: jornadas.costoRealServicio,
-        costoRealExtra: jornadas.costoRealExtra,
-        peajes: jornadas.peajes,
-      })
+      .select({ id: jornadas.id, origen: jornadas.origen, estado: jornadas.estado, odooCitacionId: jornadas.odooCitacionId })
       .from(jornadas)
       .where(inArray(jornadas.odooCitacionId, despachadas.map((c) => c.id)))
-    const yaEsta = new Map(existentes.map((j) => [j.odooCitacionId!, j]))
+    // Las jornadas del TMS que salieron sin citación (con la escritura en Odoo apagada): la citación
+    // que Odoo despache para ese camión ese día es la suya, no otra jornada.
+    const sinCitacion = await tx
+      .select({ id: jornadas.id, planId: jornadas.planId, vehiculoId: jornadas.vehiculoId })
+      .from(jornadas)
+      .where(and(eq(jornadas.origen, 'tms'), isNull(jornadas.odooCitacionId), inArray(jornadas.estado, ESTADOS_TMS_QUE_CUENTAN), inArray(jornadas.planId, [...planDe.values()])))
+    const libres = new Map(sinCitacion.map((j) => [`${j.planId}|${j.vehiculoId}`, j.id]))
 
     const hojasDe = new Map<number, HojaRutaOdoo[]>()
     for (const h of hojas) hojasDe.set(h.citation_id!, [...(hojasDe.get(h.citation_id!) ?? []), h])
@@ -200,7 +230,7 @@ export async function importarHistoriaOdoo(db: Db, l: LecturaOdoo, p: Parametros
       mismoDia.set(k, [...(mismoDia.get(k) ?? []), c])
     }
 
-    for (const c of despachadas) {
+    for (const c of [...despachadas].sort((a, b) => a.id - b.id)) {
       resumen.citaciones++
       const v = vehiculo.get(c.transport_id!)!
       const fecha = c.date.slice(0, 10)
@@ -220,28 +250,51 @@ export async function importarHistoriaOdoo(db: Db, l: LecturaOdoo, p: Parametros
       })
       if (datos.avisos.some((a) => a.nivel === 'dudoso')) resumen.conDudas++
 
-      const previa = yaEsta.get(c.id)
+      // Cada citación despachada cuenta una sola vez: es de la jornada del TMS que salió con ella
+      // (confirmada, en curso o terminada) o, si no hay, de una jornada 'odoo'. Una del TMS en borrador
+      // o cancelada no sale a la calle: la citación pagada se ve igual, como jornada de Odoo.
+      const planId = planDe.get(fecha)!
+      const finOdoo = extraDeCitacion(datos, p.pagasMin).finMin
+      const llegada = finOdoo != null ? instanteBA(fecha, finOdoo) : null
+      const propia = existentes.find((j) => j.origen === 'tms' && j.odooCitacionId === c.id && ESTADOS_TMS_QUE_CUENTAN.includes(j.estado))
+      const libre = propia ? undefined : libres.get(`${planId}|${v.id}`)
+      if (libre) libres.delete(`${planId}|${v.id}`)
+      const delTms = propia?.id ?? libre
+      const previa = existentes.find((j) => j.origen === 'odoo' && j.odooCitacionId === c.id)
       let jornadaId: number
-      // Una jornada del TMS cancelada (el analista sacó el camión) cuya citación igual se despachó en Odoo: el camión
-      // salió y se pagó. Pasa a ser la historia de Odoo de ese día (abajo); si no, no figuraría en Costos.
-      if (previa && previa.origen === 'tms' && previa.estado !== 'cancelada') {
-        // Ya la planificó el TMS: sólo se completa lo que se pagó (sin pisar lo que cargó el analista).
+      if (delTms != null) {
+        // Ya la planificó el TMS: lo que se pagó sale de la citación (y se actualiza si Odoo lo
+        // corrige), salvo lo que cargó el analista a mano. Se decide sobre la fila actual, en SQL: un
+        // PATCH que entra mientras corre la importación no se pierde.
+        // El fin: el del chofer o el que cargó el analista mandan. Si no hay, el de la citación (la hora
+        // en que se liberó), que se sigue corrigiendo con Odoo mientras sea el que puso la importación
+        // (queda anotado en odoo.finImportado; si el chofer o el analista lo cambian, deja de serlo).
+        const finSigueOdoo = sql`(not ${jornadas.manuales} ? 'fin' and (${jornadas.finReal} is null or ${jornadas.finReal} = (${jornadas.odoo} ->> 'finImportado')::timestamptz))`
+        const finDeOdoo = sql`${llegada?.toISOString() ?? null}::timestamptz`
         await tx
           .update(jornadas)
           .set({
-            costoRealServicio: previa.costoRealServicio ?? c.amount_service,
-            costoRealExtra: previa.costoRealExtra ?? c.amount_extra_hours,
-            peajes: previa.peajes || (c.tolls_amount ?? 0),
-            odoo: datos,
+            odooCitacionId: c.id,
+            costoRealServicio: segunOdoo(jornadas.costoRealServicio, 'costoRealServicio', sql`${c.amount_service}::float8`),
+            costoRealExtra: segunOdoo(jornadas.costoRealExtra, 'costoRealExtra', sql`${c.amount_extra_hours}::float8`),
+            // Los peajes que cargó el chofer quedan si Odoo no tiene los suyos.
+            peajes: segunOdoo(jornadas.peajes, 'peajes', sql`coalesce(${c.tolls_amount}::float8, ${jornadas.peajes})`),
+            finReal: sql`case when ${finSigueOdoo} then ${finDeOdoo} else ${jornadas.finReal} end`,
+            odoo: sql`${JSON.stringify(datos)}::jsonb || jsonb_build_object('finImportado', case when ${finSigueOdoo} then ${finDeOdoo} end)`,
           })
-          .where(eq(jornadas.id, previa.id))
-        jornadaId = previa.id
+          .where(eq(jornadas.id, delTms))
+        jornadaId = delTms
         resumen.delTms++
+        // Si ya se había importado como jornada de Odoo, pasa a ser la del TMS (con sus gastos y lo cargado a mano).
+        if (previa) {
+          await absorber(tx, previa.id, delTms)
+          resumen.absorbidas++
+        }
       } else {
         const servicio = c.amount_service ?? 0
         const inicioMin = Math.round((c.hour_citation ?? p.inicioMin / 60) * 60)
         const valores = {
-          planId: planDe.get(fecha)!,
+          planId,
           vehiculoId: v.id,
           odooCitacionId: c.id,
           color: v.color ?? COLORES_JORNADA[v.id % COLORES_JORNADA.length],
@@ -265,17 +318,17 @@ export async function importarHistoriaOdoo(db: Db, l: LecturaOdoo, p: Parametros
           origen: 'odoo' as const,
         }
         if (previa) {
-          // Lo que Odoo tiene manda; lo que no tiene y el analista completó en el TMS, se conserva.
+          // Lo que dice Odoo manda (si lo corrigen, se actualiza), salvo lo que el analista cargó a mano.
           // Se conserva también el regreso ya estimado (lo recalcula estimarRegresos si cambió algo).
           await tx
             .update(jornadas)
             .set({
               ...valores,
-              costoRealServicio: c.amount_service ?? sql`${jornadas.costoRealServicio}`,
-              costoRealExtra: c.amount_extra_hours ?? sql`${jornadas.costoRealExtra}`,
-              peajes: c.tolls_amount ?? sql`${jornadas.peajes}`,
-              finReal: valores.finReal ?? sql`${jornadas.finReal}`,
-              notas: valores.notas ?? sql`${jornadas.notas}`,
+              costoRealServicio: segunOdoo(jornadas.costoRealServicio, 'costoRealServicio', sql`${c.amount_service}::float8`),
+              costoRealExtra: segunOdoo(jornadas.costoRealExtra, 'costoRealExtra', sql`${c.amount_extra_hours}::float8`),
+              peajes: segunOdoo(jornadas.peajes, 'peajes', sql`${c.tolls_amount ?? 0}::float8`),
+              finReal: segunOdoo(jornadas.finReal, 'fin', sql`${valores.finReal?.toISOString() ?? null}::timestamptz`),
+              notas: segunOdoo(jornadas.notas, 'notas', sql`${valores.notas}::text`),
               odoo: sql`${JSON.stringify(datos)}::jsonb || case when ${jornadas.odoo} ? 'regreso' then jsonb_build_object('regreso', ${jornadas.odoo} -> 'regreso') else '{}'::jsonb end`,
             })
             .where(eq(jornadas.id, previa.id))
@@ -288,7 +341,12 @@ export async function importarHistoriaOdoo(db: Db, l: LecturaOdoo, p: Parametros
         }
       }
 
-      // ── Hojas de ruta y renglones.
+      // ── Hojas de ruta y renglones. Las que ya no son de esta citación (borradas en Odoo o pasadas a
+      // otra) dejan de contar sus bultos y remitos.
+      const vigentes = hs.map((h) => h.id)
+      await tx
+        .delete(odooHojasRuta)
+        .where(vigentes.length ? and(eq(odooHojasRuta.jornadaId, jornadaId), notInArray(odooHojasRuta.odooId, vigentes)) : eq(odooHojasRuta.jornadaId, jornadaId))
       for (const h of hs) {
         const valoresHoja = {
           jornadaId,
@@ -344,6 +402,36 @@ export async function importarHistoriaOdoo(db: Db, l: LecturaOdoo, p: Parametros
   })
   resumen.ms = Date.now() - t0
   return resumen
+}
+
+/**
+ * La jornada 'odoo' de una citación que en realidad salió con una jornada del TMS: le pasa sus gastos,
+ * lo que el analista cargó a mano (si la del TMS no lo tiene) y su bitácora, y se borra.
+ */
+async function absorber(tx: Executor, desde: number, hacia: number) {
+  await tx.update(gastos).set({ jornadaId: hacia }).where(eq(gastos.jornadaId, desde))
+  await tx.update(eventos).set({ jornadaId: hacia }).where(eq(eventos.jornadaId, desde))
+  const deLaOtra = (columna: string, campo: CampoManual) =>
+    sql.raw(`case when d.manuales ? '${campo}' and not h.manuales ? '${campo}' then d.${columna} else h.${columna} end`)
+  await tx.execute(sql`
+    update ${jornadas} as h set
+      costo_real_servicio = ${deLaOtra('costo_real_servicio', 'costoRealServicio')},
+      costo_real_extra = ${deLaOtra('costo_real_extra', 'costoRealExtra')},
+      peajes = ${deLaOtra('peajes', 'peajes')},
+      fin_real = ${deLaOtra('fin_real', 'fin')},
+      notas = ${deLaOtra('notas', 'notas')},
+      manuales = (select coalesce(jsonb_agg(distinct x), '[]'::jsonb) from jsonb_array_elements_text(h.manuales || d.manuales) as x)
+    from ${jornadas} as d
+    where h.id = ${hacia} and d.id = ${desde}`)
+  await tx.delete(jornadas).where(eq(jornadas.id, desde))
+}
+
+/**
+ * Un campo que viene de la citación: lo que diga Odoo, salvo que el analista lo haya cargado a mano
+ * (jornadas.manuales). Se resuelve sobre la fila actual, no sobre lo que se leyó antes.
+ */
+function segunOdoo(columna: AnyPgColumn, campo: CampoManual, deOdoo: SQL): SQL {
+  return sql`case when ${jornadas.manuales} ? ${campo} then ${columna} else ${deOdoo} end`
 }
 
 async function borrarLineasQueYaNoEstan(tx: Executor, hojaId: number, vigentes: number[]) {
