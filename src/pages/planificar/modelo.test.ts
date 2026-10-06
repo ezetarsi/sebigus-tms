@@ -248,6 +248,10 @@ describe('lo que no entra al mapa', () => {
     expect(filtrarFuera(lista, { ...FILTROS_INICIALES, recientes: false }, '2026-10-06', 'retiro').map((x) => x.destino.id)).toEqual([1, 3])
     expect(filtrarFuera(lista, { ...FILTROS_INICIALES, texto: 'cabify' }, '2026-10-06').map((x) => x.destino.id)).toEqual([1])
     expect(filtrarFuera(lista, FILTROS_INICIALES, '2026-10-06', 'fuera_de_zona').map((x) => x.destino.nombre)).toEqual(['Rosario Centro'])
+
+    // Varias palabras en cualquier orden (antes se partía por la letra «s»).
+    expect(filtrarFuera(lista, { ...FILTROS_INICIALES, texto: 'centro rosario' }, '2026-10-06').map((x) => x.destino.id)).toEqual([2])
+    expect(filtrarFuera(lista, { ...FILTROS_INICIALES, texto: 'propio reparto' }, '2026-10-06').map((x) => x.destino.id)).toEqual([2])
   })
 })
 

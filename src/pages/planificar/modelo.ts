@@ -482,7 +482,7 @@ export function filtrar(destinos: DestinoPlan[], f: Filtros, fecha: string, indi
 /** Lo que no entra al mapa (retiros o fuera de zona), con la búsqueda y "últimos 3 días" de la lista. */
 export function filtrarFuera(lista: DestinoFueraDelMapa[], f: Pick<Filtros, 'texto' | 'recientes'>, fecha: string, motivo?: FueraDelMapa): DestinoFueraDelMapa[] {
   const limite = f.recientes ? desdeDiasHabiles(fecha, 3) : null
-  const palabras = normalizar(f.texto).split(/s+/).filter(Boolean)
+  const palabras = normalizar(f.texto).split(/\s+/).filter(Boolean)
   return lista.filter((x) => {
     if (motivo && x.motivo !== motivo) return false
     if (limite && x.cargaMasNueva && diaBA(x.cargaMasNueva) < limite) return false
