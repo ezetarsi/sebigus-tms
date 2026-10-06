@@ -20,7 +20,9 @@ import { Campo, Etiqueta, Selector } from '@/ui/Campo'
 import { Cargando } from '@/ui/Estados'
 import { Insignia } from '@/ui/Insignia'
 import { AREAS, type DatosCitacionOdoo, type FilaCosto } from '@shared/costos'
+import { deHoraOdoo } from '@shared/tiempo'
 import { horas, ListaAvisos, MarcaFuente } from './comun'
+import { leerImporte } from './importe'
 import { EjeHoras, escalaDe, Tira } from './Tira'
 
 type Linea = {
@@ -58,6 +60,12 @@ export type DetalleJornada = {
   paradas: Parada[]
   gastos: Gasto[]
   deposito: { nombre: string; lat: number; lng: number } | null
+}
+
+/** Una hora como la guarda Odoo (15.75) como se lee (15:45). */
+const horaOdoo = (h: number | null) => {
+  const m = deHoraOdoo(h)
+  return m != null ? hhmm(m) : '—'
 }
 
 const TIPOS_GASTO = { peaje: 'Peaje', combustible: 'Combustible', uber: 'Uber del operario', estacionamiento: 'Estacionamiento', otro: 'Otro' } as const
@@ -227,8 +235,8 @@ function SuDia({ f, odoo }: { f: FilaCosto; odoo: DatosCitacionOdoo | null }) {
       </div>
       {odoo && (
         <div className="mt-3 text-[11px] text-tenue numeros">
-          En Odoo: citación {odoo.horaCitacion ?? '—'} h · llegada {odoo.horaLlegada != null ? Math.round(odoo.horaLlegada * 100) / 100 : '—'} h · horas extra{' '}
-          {odoo.horasExtra != null ? Math.round(odoo.horasExtra * 100) / 100 : '—'} · servicio {pesos(odoo.importeServicio)} · extra {pesos(odoo.importeExtra)} · peajes {pesos(odoo.importePeajes)}
+          En Odoo: citación {horaOdoo(odoo.horaCitacion)} · llegada {horaOdoo(odoo.horaLlegada)} · horas extra {odoo.horasExtra != null ? duracion(deHoraOdoo(odoo.horasExtra)!) : '—'} · servicio{' '}
+          {pesos(odoo.importeServicio)} · extra {pesos(odoo.importeExtra)} · peajes {pesos(odoo.importePeajes)}
           {odoo.observaciones && ` · "${odoo.observaciones}"`}
         </div>
       )}
@@ -458,8 +466,8 @@ function Gastos({ id, gastos, alCambiar }: { id: number; gastos: Gasto[]; alCamb
   const [nota, setNota] = useState('')
   const [enviando, setEnviando] = useState(false)
   const agregar = async () => {
-    const n = Number(importe.replace(/\./g, '').replace(',', '.'))
-    if (!(n > 0)) return toast.error('Poné un importe.')
+    const n = leerImporte(importe)
+    if (n == null || !(n > 0)) return toast.error('Poné un importe (por ejemplo 3.400).')
     setEnviando(true)
     try {
       await post(`/api/costos/jornadas/${id}/gastos`, { tipo, importe: n, nota: nota || undefined })
@@ -544,13 +552,17 @@ function LoPagado({ f, odoo, notas, manuales, alCambiar }: { f: FilaCosto; odoo:
     suyo('costoRealServicio') && odoo?.importeServicio != null && 'el servicio',
     suyo('costoRealExtra') && odoo?.importeExtra != null && 'la extra',
   ].filter(Boolean)
-  const num = (s: string) => (s.trim() === '' ? null : Number(s.replace(/\./g, '').replace(',', '.')))
   const guardar = async () => {
+    // Un importe que no se entiende no se manda: llegaría vacío y borraría lo que ya estaba.
+    const servicioN = leerImporte(servicio)
+    const extraN = leerImporte(extra)
+    if (!enOdoo.servicio && servicioN === undefined) return toast.error('Revisá el servicio: escribilo como 680.000 (con números).')
+    if (!enOdoo.extra && extraN === undefined) return toast.error('Revisá las horas extra: escribilo como 67.614 (con números).')
     setGuardando(true)
     try {
       await patch(`/api/costos/jornadas/${f.id}`, {
-        ...(enOdoo.servicio ? {} : { costoRealServicio: num(servicio) }),
-        ...(enOdoo.extra ? {} : { costoRealExtra: num(extra) }),
+        ...(enOdoo.servicio ? {} : { costoRealServicio: servicioN }),
+        ...(enOdoo.extra ? {} : { costoRealExtra: extraN }),
         ...(enOdoo.fin ? {} : { fin: fin.trim() || null }),
         notas: nota || null,
       })
