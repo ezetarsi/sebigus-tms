@@ -2,7 +2,10 @@
  * API del monitor En vivo (usuarios logueados, también el rol monitor):
  *
  *   GET /api/vivo/estado?fecha=AAAA-MM-DD      cada jornada del día contra su plan, con su seguimiento
- *                                              por GPS (estado actual, ETA en vivo, ruta por las calles)
+ *                                              por GPS (estado actual, ETA en vivo); la ruta por las
+ *                                              calles sólo con &rutas=1
+ *   GET /api/vivo/rutas?fecha=AAAA-MM-DD       la ruta por las calles de cada camión (al abrir la
+ *                                              pantalla; después llega por el evento 'ruta-viva')
  *   GET /api/vivo/jornadas/:id                 detalle: paradas plan vs real (botones y GPS), recorrido,
  *                                              hitos automáticos, estados en el tiempo, gastos
  *   GET /api/vivo/fotos/:jornada/:archivo      la foto del remito firmado o del ticket
@@ -24,7 +27,7 @@ import { enSegundoPlano, seEstaCerrando } from '../trabajos'
 import { fechaBA } from '../../shared/tiempo'
 import { factoresSugeridos } from '../../shared/seguimiento'
 import { detalleJornada, estadoVivo } from './estado'
-import { esquemaAjustes, guardarAjustes, leerAjustes, seguimiento } from './seguimiento'
+import { esquemaAjustes, guardarAjustes, jornadasDelDia, leerAjustes, seguimiento } from './seguimiento'
 
 const FECHA = /^\d{4}-\d{2}-\d{2}$/
 
@@ -35,7 +38,18 @@ export function registrarMonitor(app: Hono<AppEnv>, ctx: Contexto): void {
   app.get('/api/vivo/estado', requiereUsuario, async (c) => {
     const fecha = c.req.query('fecha') ?? fechaBA()
     if (!FECHA.test(fecha)) return c.json({ error: 'Fecha inválida' }, 400)
-    return c.json(await estadoVivo(db, fecha, new Date(), seg))
+    return c.json(await estadoVivo(db, fecha, new Date(), seg, { rutas: c.req.query('rutas') === '1' }))
+  })
+
+  app.get('/api/vivo/rutas', requiereUsuario, async (c) => {
+    const fecha = c.req.query('fecha') ?? fechaBA()
+    if (!FECHA.test(fecha)) return c.json({ error: 'Fecha inválida' }, 400)
+    const rutas: { jornadaId: number; geometria: [number, number][] }[] = []
+    for (const id of await jornadasDelDia(db, fecha)) {
+      const r = seg.rutaViva(id)
+      if (r && seg.resumen(id)?.estado !== 'terminada') rutas.push({ jornadaId: id, geometria: r.geometria })
+    }
+    return c.json({ rutas })
   })
 
   app.get('/api/vivo/jornadas/:id', requiereUsuario, async (c) => {

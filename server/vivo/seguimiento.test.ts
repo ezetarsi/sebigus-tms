@@ -88,7 +88,19 @@ describe('seguimiento en vivo (servidor)', () => {
     expect(j.seguimiento?.estado).toBe('manejando')
     expect(j.proximaVivo?.id).toBe(s.paradas[1].id)
     expect(j.proximaVivo?.etaVivo).toBeGreaterThan(ahora)
-    expect(j.rutaViva?.length).toBeGreaterThan(1)
+    // La ruta por las calles no viaja en el estado de cada 20 s: va aparte (o si se pide).
+    expect(j.rutaViva).toBeNull()
+    expect((await estadoVivo(e.db, fechaBA(), new Date(ahora), seg, { rutas: true })).jornadas[0].rutaViva?.length).toBeGreaterThan(1)
+    await crearUsuario(e.db, { usuario: 'mira', nombre: 'Mira', rol: 'monitor', contrasena: 'clave-segura-1' })
+    const login = await e.app.request('/api/auth/ingresar', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ usuario: 'mira', contrasena: 'clave-segura-1' }) })
+    const cookie = login.headers.get('set-cookie')!.split(';')[0]
+    const pedir = async (ruta: string) => (await e.app.request(ruta, { headers: { cookie } })).json()
+    const estado = (await pedir(`/api/vivo/estado?fecha=${fechaBA()}`)) as EstadoVivo
+    expect(estado.jornadas[0].rutaViva).toBeNull()
+    const { rutas } = (await pedir(`/api/vivo/rutas?fecha=${fechaBA()}`)) as { rutas: { jornadaId: number; geometria: [number, number][] }[] }
+    expect(rutas).toHaveLength(1)
+    expect(rutas[0].jornadaId).toBe(s.jornada.id)
+    expect(rutas[0].geometria.length).toBeGreaterThan(1)
   })
 
   it('el latido distingue GPS apagado de sin señal', async () => {

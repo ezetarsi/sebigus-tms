@@ -41,7 +41,12 @@ function masComun(xs: (string | null)[]): string | null {
   return mejor
 }
 
-export async function estadoVivo(db: Executor, fecha: string, ahora = new Date(), seg?: Seguimiento): Promise<EstadoVivo> {
+/**
+ * `rutas`: incluir la ruta viva de cada camión (cientos de vértices por camión: con 30 camiones, el
+ * 90 % de la respuesta). La pantalla la pide una vez (/api/vivo/rutas) y después la mantiene el
+ * evento 'ruta-viva'; el estado que se vuelve a pedir cada 20 s no la trae.
+ */
+export async function estadoVivo(db: Executor, fecha: string, ahora = new Date(), seg?: Seguimiento, opciones: { rutas?: boolean } = {}): Promise<EstadoVivo> {
   const [plan] = await db.select().from(planes).where(eq(planes.fecha, fecha))
   const deps = await db.select().from(depositos)
   const dep = deps.find((d) => d.id === plan?.depositoId) ?? deps.find((d) => d.principal) ?? deps[0] ?? null
@@ -189,7 +194,7 @@ export async function estadoVivo(db: Executor, fecha: string, ahora = new Date()
       costoHoraExtra: j.costoHoraExtra,
       alertas,
       seguimiento: s,
-      rutaViva: j.estado === 'terminada' ? null : (seg?.rutaViva(j.id)?.geometria ?? null),
+      rutaViva: opciones.rutas && j.estado !== 'terminada' ? (seg?.rutaViva(j.id)?.geometria ?? null) : null,
       zona: masComun(mias.map((x) => x.zona)) ?? masComun(mias.map((x) => x.localidad)),
       actual: enLugar ? { id: enLugar.p.id, nombre: enLugar.nombre } : null,
       proximaVivo,
