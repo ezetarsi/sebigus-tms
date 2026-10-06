@@ -25,6 +25,9 @@ function esSesionCaida(ruta: string, chofer: string | null | undefined): boolean
   return !chofer && !ruta.startsWith('/api/auth/ingresar') && !ruta.startsWith('/api/chofer/')
 }
 
+/** Lo que se muestra cuando el servidor no contesta (un 502/503/504 sin mensaje: reiniciando, actualizando, caído). */
+export const SERVIDOR_CAIDO = 'El TMS no está respondiendo (se está actualizando o reiniciando). Probá de nuevo en un minuto.'
+
 export async function api<T = unknown>(ruta: string, opciones: Opciones = {}): Promise<T> {
   const { body, chofer, headers, ...resto } = opciones
   const h = new Headers(headers)
@@ -50,7 +53,7 @@ export async function api<T = unknown>(ruta: string, opciones: Opciones = {}): P
   }
   if (!r.ok) {
     if (r.status === 401 && esSesionCaida(ruta, chofer) && typeof window !== 'undefined') window.dispatchEvent(new Event(EVENTO_SIN_SESION))
-    const msg = (datos as { error?: string } | null)?.error ?? `Error ${r.status}`
+    const msg = (datos as { error?: string } | null)?.error ?? (r.status >= 502 && r.status <= 504 ? SERVIDOR_CAIDO : `Error ${r.status}`)
     throw new ErrorApi(msg, r.status, (datos as { detalle?: unknown } | null)?.detalle)
   }
   return datos as T
