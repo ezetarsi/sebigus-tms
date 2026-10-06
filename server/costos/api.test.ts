@@ -127,6 +127,30 @@ describe('costos', () => {
     await importarHistoria(ctx)
     const otra = await json(await pedir(`/api/costos/jornadas/${j.id}`))
     expect(otra.fila).toMatchObject({ extra: 120_000, extraFuente: 'real' })
+    expect(otra.manuales).toEqual(['costoRealExtra'])
+  })
+
+  it('lo cargado a mano sigue mandando cuando Odoo lo carga después; vaciarlo se lo devuelve a Odoo', async () => {
+    const j = (await base.db.select().from(jornadas).where(eq(jornadas.odooCitacionId, 101)))[0]
+    const conExtra = lecturaChica()
+    conExtra.citaciones = conExtra.citaciones.map((c) => (c.id === 101 ? { ...c, amount_extra_hours: 80_000 } : c))
+    ultimaLectura.set(ctx.odoo, conExtra)
+    try {
+      await importarHistoria(ctx)
+      expect((await json(await pedir(`/api/costos/jornadas/${j.id}`))).fila.extra).toBe(120_000)
+      // Guardar de nuevo lo mismo (la pantalla manda todo) no cambia de quién es cada dato.
+      await pedir(`/api/costos/jornadas/${j.id}`, { metodo: 'PATCH', body: { costoRealExtra: 120_000, notas: null } })
+      expect((await json(await pedir(`/api/costos/jornadas/${j.id}`))).manuales).toEqual(['costoRealExtra'])
+      expect((await pedir(`/api/costos/jornadas/${j.id}`, { metodo: 'PATCH', body: { costoRealExtra: null } })).status).toBe(200)
+      await importarHistoria(ctx)
+      const d = await json(await pedir(`/api/costos/jornadas/${j.id}`))
+      expect(d.manuales).toEqual([])
+      expect(d.fila).toMatchObject({ extra: 80_000, extraFuente: 'real' })
+    } finally {
+      ultimaLectura.set(ctx.odoo, lecturaChica())
+      await importarHistoria(ctx)
+      await base.db.update(jornadas).set({ costoRealExtra: 120_000, manuales: ['costoRealExtra'] }).where(eq(jornadas.id, j.id))
+    }
   })
 
   it('exporta un Excel de verdad y un CSV para el Excel en castellano', async () => {

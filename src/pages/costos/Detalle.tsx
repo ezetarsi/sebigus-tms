@@ -51,6 +51,8 @@ export type DetalleJornada = {
   fila: FilaCosto | null
   odoo: DatosCitacionOdoo | null
   notas: string | null
+  /** Lo que cargó el analista a mano: manda sobre lo que diga Odoo. */
+  manuales: string[]
   finModo: 'ultima_entrega' | 'deposito'
   hojas: { id: number; nombre: string; ayudantes: number; observaciones: string | null; lineas: Linea[] }[]
   paradas: Parada[]
@@ -124,7 +126,7 @@ function Contenido({ id, alCerrar, alCambiar }: { id: number; alCerrar: () => vo
         {datos.hojas.length > 0 && <Hojas hojas={datos.hojas} />}
         {datos.paradas.length > 0 && <Paradas paradas={datos.paradas} />}
         <Gastos id={id} gastos={datos.gastos} alCambiar={cambio} />
-        <LoPagado f={f} odoo={datos.odoo} notas={datos.notas} alCambiar={cambio} />
+        <LoPagado f={f} odoo={datos.odoo} notas={datos.notas} manuales={datos.manuales ?? []} alCambiar={cambio} />
       </div>
     </>
   )
@@ -520,7 +522,7 @@ function Gastos({ id, gastos, alCambiar }: { id: number; gastos: Gasto[]; alCamb
   )
 }
 
-function LoPagado({ f, odoo, notas, alCambiar }: { f: FilaCosto; odoo: DatosCitacionOdoo | null; notas: string | null; alCambiar: () => void }) {
+function LoPagado({ f, odoo, notas, manuales, alCambiar }: { f: FilaCosto; odoo: DatosCitacionOdoo | null; notas: string | null; manuales: string[]; alCambiar: () => void }) {
   const { puedeEditar } = useSesion()
   const real = (v: number, fuente: string) => (fuente === 'real' ? String(Math.round(v)) : '')
   const [servicio, setServicio] = useState(real(f.servicio, f.servicioFuente))
@@ -529,8 +531,18 @@ function LoPagado({ f, odoo, notas, alCambiar }: { f: FilaCosto; odoo: DatosCita
   const [nota, setNota] = useState(notas ?? '')
   const [guardando, setGuardando] = useState(false)
   if (!puedeEditar) return null
-  // En las citaciones de Odoo, lo que Odoo tiene se corrige en Odoo (se vuelve a leer sola).
-  const enOdoo = { servicio: odoo?.importeServicio != null, extra: odoo?.importeExtra != null, fin: !!odoo && !odoo.llegadaPorDefecto && odoo.horaLlegada != null }
+  // Lo que Odoo tiene se corrige en Odoo (se vuelve a leer sola). Lo que cargó el analista a mano es
+  // suyo aunque Odoo lo cargue después: lo puede cambiar o vaciar (y vuelve a mandar Odoo).
+  const suyo = (campo: string) => manuales.includes(campo)
+  const enOdoo = {
+    servicio: odoo?.importeServicio != null && !suyo('costoRealServicio'),
+    extra: odoo?.importeExtra != null && !suyo('costoRealExtra'),
+    fin: !!odoo && !odoo.llegadaPorDefecto && odoo.horaLlegada != null && !suyo('fin'),
+  }
+  const pisaOdoo = [
+    suyo('costoRealServicio') && odoo?.importeServicio != null && 'el servicio',
+    suyo('costoRealExtra') && odoo?.importeExtra != null && 'la extra',
+  ].filter(Boolean)
   const num = (s: string) => (s.trim() === '' ? null : Number(s.replace(/\./g, '').replace(',', '.')))
   const guardar = async () => {
     setGuardando(true)
@@ -555,6 +567,7 @@ function LoPagado({ f, odoo, notas, alCambiar }: { f: FilaCosto; odoo: DatosCita
         {odoo
           ? 'Completá lo que Odoo no tiene (con la factura del transportista). Lo que ya está en la citación se corrige en Odoo: se vuelve a leer sola.'
           : 'Con la factura del transportista: lo que cargues acá manda sobre lo estimado y lo planificado.'}
+        {pisaOdoo.length > 0 && <> Ojo: {pisaOdoo.join(' y ')} lo cargaste a mano y manda sobre lo que dice Odoo; vacialo para volver a lo de Odoo.</>}
       </p>
       <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
         <label>

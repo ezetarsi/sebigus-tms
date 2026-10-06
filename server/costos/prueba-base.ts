@@ -3,8 +3,11 @@
  * de Odoo chiquita armada a mano (dos días, tres citaciones, sus hojas de ruta y renglones).
  */
 import fs from 'node:fs'
-import { openDatabase, type Database } from '../db/client'
+import { eq } from 'drizzle-orm'
+import { openDatabase, type Database, type Executor } from '../db/client'
+import { jornadas, planes, vehiculos, type EstadoJornada } from '../db/schema'
 import type { LecturaOdoo } from '../odoo/tipos'
+import { PARAMETROS_POR_DEFECTO } from '../parametros'
 
 export async function baseDePrueba(): Promise<Database> {
   return openDatabase({ pgliteDir: null })
@@ -111,4 +114,30 @@ export function lecturaChica(): LecturaOdoo {
       linea(7, 13, { bulk_picking: 30, bulk_defendant: 30 }),
     ],
   }
+}
+
+/** Una jornada planificada en el TMS (en el plan de esa fecha) para el vehículo de Odoo que se pida. */
+export async function jornadaTms(
+  db: Executor,
+  o: { fecha: string; vehiculoOdooId: number; citacion?: number | null; estado?: EstadoJornada; costoServicio?: number },
+): Promise<number> {
+  await db.insert(planes).values({ fecha: o.fecha, estado: o.estado === 'borrador' ? 'borrador' : 'confirmado' }).onConflictDoNothing({ target: planes.fecha })
+  const [plan] = await db.select({ id: planes.id }).from(planes).where(eq(planes.fecha, o.fecha))
+  const [v] = await db.select({ id: vehiculos.id }).from(vehiculos).where(eq(vehiculos.odooId, o.vehiculoOdooId))
+  const servicio = o.costoServicio ?? 600_000
+  const [j] = await db
+    .insert(jornadas)
+    .values({
+      planId: plan.id,
+      vehiculoId: v.id,
+      odooCitacionId: o.citacion ?? null,
+      color: '#df1484',
+      redondeo: PARAMETROS_POR_DEFECTO.redondeoExtra,
+      costoServicio: servicio,
+      costoHoraExtra: servicio / 10,
+      estado: o.estado ?? 'confirmada',
+      origen: 'tms',
+    })
+    .returning({ id: jornadas.id })
+  return j.id
 }

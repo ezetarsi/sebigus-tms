@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { eq } from 'drizzle-orm'
 import { loadConfig } from '../config'
-import type { Database } from '../db/client'
+import type { Database, Db, Tx } from '../db/client'
 import { jornadas, odooHojasRuta, odooHojasRutaLineas, planes } from '../db/schema'
 import { silentLogger } from '../log'
 import { OdooJsonRpc } from '../odoo/jsonrpc'
@@ -11,7 +11,7 @@ import { PARAMETROS_POR_DEFECTO } from '../parametros'
 import { analizarCitacion, citacionCargada, importarHistoriaOdoo } from './importar'
 import { filasDeCostos } from './consultas'
 import { totalizar } from './modelo'
-import { baseDePrueba, lecturaChica, leerFoto } from './prueba-base'
+import { baseDePrueba, jornadaTms, lecturaChica, leerFoto } from './prueba-base'
 
 const P = PARAMETROS_POR_DEFECTO
 
@@ -180,6 +180,93 @@ describe('lo que Odoo no tiene es "sin dato", no $0', () => {
       tolls_amount: null,
       hour_arrival: null,
     })
+  })
+})
+
+/**
+ * Una base que, apenas la importación lee la jornada, deja entrar otro cambio en el medio: lo que pasa
+ * en PostgreSQL (READ COMMITTED) cuando un PATCH del analista se confirma mientras corre la importación.
+ */
+function conCambioEnElMedio(db: Db, jornadaId: number, cambio: (tx: Tx) => Promise<unknown>): Db {
+  let hecho = false
+  const envolver = <T extends object>(o: T, tx: Tx): T =>
+    new Proxy(o, {
+      get(t, k) {
+        const v = Reflect.get(t, k, t) as unknown
+        if (typeof v !== 'function') return v
+        if (k === 'then')
+          return (ok: (x: unknown) => unknown, ko: (e: unknown) => unknown) =>
+            (v as (f: (x: unknown) => unknown) => Promise<unknown>)
+              .call(t, async (filas: unknown) => {
+                if (!hecho && Array.isArray(filas) && filas.some((f) => f?.id === jornadaId && 'odooCitacionId' in f)) {
+                  hecho = true
+                  await cambio(tx)
+                }
+                return filas
+              })
+              .then(ok, ko)
+        return (...a: unknown[]) => {
+          const r = (v as (...x: unknown[]) => unknown).apply(t, a)
+          return r && typeof r === 'object' ? envolver(r, tx) : r
+        }
+      },
+    })
+  return new Proxy(db, {
+    get(t, k) {
+      const v = Reflect.get(t, k, t) as unknown
+      if (k === 'transaction')
+        return (cb: (tx: Tx) => Promise<unknown>) =>
+          t.transaction((tx) =>
+            cb(
+              new Proxy(tx, {
+                get(tt, kk) {
+                  const w = Reflect.get(tt, kk, tt) as unknown
+                  if (kk === 'select' && typeof w === 'function') return (...a: unknown[]) => envolver((w as (...x: unknown[]) => object).apply(tt, a), tx)
+                  return typeof w === 'function' ? (w as (...x: unknown[]) => unknown).bind(tt) : w
+                },
+              }),
+            ),
+          )
+      return typeof v === 'function' ? (v as (...x: unknown[]) => unknown).bind(t) : v
+    },
+  })
+}
+
+describe('lo que se pagó: Odoo manda, salvo lo que cargó el analista', () => {
+  let base: Database
+  beforeAll(async () => {
+    base = await baseDePrueba()
+    await aplicarLectura(base.db, lecturaChica())
+  })
+  afterAll(async () => {
+    await base.close()
+  })
+  const conCitacion101 = (o: Partial<ReturnType<typeof lecturaChica>['citaciones'][number]>) => {
+    const l = lecturaChica()
+    l.citaciones = l.citaciones.map((c) => (c.id === 101 ? { ...c, ...o } : c))
+    return l
+  }
+
+  it('si Odoo corrige el importe de una jornada del TMS, se actualiza (no queda clavado el primero)', async () => {
+    const id = await jornadaTms(base.db, { fecha: '2026-09-01', vehiculoOdooId: 1, citacion: 101 })
+    await importarHistoriaOdoo(base.db, conCitacion101({ amount_service: 600_000, amount_extra_hours: 60_000 }), P)
+    let [j] = await base.db.select().from(jornadas).where(eq(jornadas.id, id))
+    expect(j).toMatchObject({ costoRealServicio: 600_000, costoRealExtra: 60_000 })
+    await importarHistoriaOdoo(base.db, conCitacion101({ amount_service: 676_141, amount_extra_hours: 135_228 }), P)
+    ;[j] = await base.db.select().from(jornadas).where(eq(jornadas.id, id))
+    expect(j).toMatchObject({ costoRealServicio: 676_141, costoRealExtra: 135_228 })
+  })
+
+  it('lo que el analista cargó a mano no lo pisa la importación, aunque entre mientras corre', async () => {
+    const [j] = await base.db.select().from(jornadas).where(eq(jornadas.odooCitacionId, 101))
+    await base.db.update(jornadas).set({ costoRealServicio: null, manuales: [] }).where(eq(jornadas.id, j.id))
+    const db = conCambioEnElMedio(base.db, j.id, (tx) => tx.update(jornadas).set({ costoRealServicio: 700_000, manuales: ['costoRealServicio'] }).where(eq(jornadas.id, j.id)))
+    await importarHistoriaOdoo(db, conCitacion101({ amount_service: 650_000 }), P)
+    const [despues] = await base.db.select().from(jornadas).where(eq(jornadas.id, j.id))
+    expect(despues.costoRealServicio).toBe(700_000)
+    // Y las siguientes tampoco.
+    await importarHistoriaOdoo(base.db, conCitacion101({ amount_service: 650_000 }), P)
+    expect((await base.db.select().from(jornadas).where(eq(jornadas.id, j.id)))[0].costoRealServicio).toBe(700_000)
   })
 })
 

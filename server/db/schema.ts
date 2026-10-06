@@ -310,6 +310,11 @@ export const jornadas = pgTable(
     costoRealExtra: doublePrecision('costo_real_extra'),
     peajes: doublePrecision('peajes').notNull().default(0),
     notas: text('notas'),
+    /**
+     * Lo que el analista cargó a mano en Costos ('costoRealServicio', 'costoRealExtra', 'peajes',
+     * 'fin', 'notas'): la importación de Odoo no lo pisa. Lo demás refleja lo que dice la citación.
+     */
+    manuales: jsonb('manuales').$type<string[]>().notNull().default(sql`'[]'::jsonb`),
     /** 'tms' = planificada acá; 'odoo' = citación histórica importada de Odoo (sólo para costos). */
     origen: text('origen').$type<'tms' | 'odoo'>().notNull().default('tms'),
     /** Lo que dijo Odoo de la citación (horas, importes, área) y lo raro que encontramos al importarla. */

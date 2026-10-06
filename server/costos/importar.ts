@@ -10,7 +10,8 @@
  *
  * Los datos raros no se esconden: quedan como avisos en la jornada (`odoo.avisos`) y se muestran.
  */
-import { and, eq, inArray, notInArray, sql } from 'drizzle-orm'
+import { and, eq, inArray, notInArray, sql, type SQL } from 'drizzle-orm'
+import type { AnyPgColumn } from 'drizzle-orm/pg-core'
 import type { Db, Executor } from '../db/client'
 import { jornadas, odooHojasRuta, odooHojasRutaLineas, planes, vehiculos } from '../db/schema'
 import type { CitacionOdoo, HojaRutaOdoo, LecturaOdoo, LineaHojaRutaOdoo } from '../odoo/tipos'
@@ -20,6 +21,7 @@ import { redondearExtra } from '../../shared/optimizador/evaluar'
 import { hhmm, instanteBA } from '../../shared/tiempo'
 import type { Area, AvisoDato, DatosCitacionOdoo } from '../../shared/costos'
 import { extraDeCitacion, LLEGADA_POR_DEFECTO_ODOO } from './modelo'
+import type { CampoManual } from './manuales'
 
 export type ResumenHistoria = {
   citaciones: number
@@ -198,7 +200,7 @@ export async function importarHistoriaOdoo(db: Db, l: LecturaOdoo, p: Parametros
     const planDe = new Map(filasPlan.map((f) => [f.fecha, f.id]))
 
     const existentes = await tx
-      .select({ id: jornadas.id, origen: jornadas.origen, odooCitacionId: jornadas.odooCitacionId, costoRealServicio: jornadas.costoRealServicio, costoRealExtra: jornadas.costoRealExtra, peajes: jornadas.peajes })
+      .select({ id: jornadas.id, origen: jornadas.origen, odooCitacionId: jornadas.odooCitacionId })
       .from(jornadas)
       .where(inArray(jornadas.odooCitacionId, despachadas.map((c) => c.id)))
     const yaEsta = new Map(existentes.map((j) => [j.odooCitacionId!, j]))
@@ -236,13 +238,16 @@ export async function importarHistoriaOdoo(db: Db, l: LecturaOdoo, p: Parametros
       const previa = yaEsta.get(c.id)
       let jornadaId: number
       if (previa && previa.origen === 'tms') {
-        // Ya la planificó el TMS: sólo se completa lo que se pagó (sin pisar lo que cargó el analista).
+        // Ya la planificó el TMS: lo que se pagó sale de la citación (y se actualiza si Odoo lo
+        // corrige), salvo lo que cargó el analista a mano. Se decide sobre la fila actual, en SQL: un
+        // PATCH que entra mientras corre la importación no se pierde.
         await tx
           .update(jornadas)
           .set({
-            costoRealServicio: previa.costoRealServicio ?? c.amount_service,
-            costoRealExtra: previa.costoRealExtra ?? c.amount_extra_hours,
-            peajes: previa.peajes || (c.tolls_amount ?? 0),
+            costoRealServicio: segunOdoo(jornadas.costoRealServicio, 'costoRealServicio', sql`${c.amount_service}::float8`),
+            costoRealExtra: segunOdoo(jornadas.costoRealExtra, 'costoRealExtra', sql`${c.amount_extra_hours}::float8`),
+            // Los peajes que cargó el chofer quedan si Odoo no tiene los suyos.
+            peajes: segunOdoo(jornadas.peajes, 'peajes', sql`coalesce(${c.tolls_amount}::float8, ${jornadas.peajes})`),
             odoo: datos,
           })
           .where(eq(jornadas.id, previa.id))
@@ -276,17 +281,17 @@ export async function importarHistoriaOdoo(db: Db, l: LecturaOdoo, p: Parametros
           origen: 'odoo' as const,
         }
         if (previa) {
-          // Lo que Odoo tiene manda; lo que no tiene y el analista completó en el TMS, se conserva.
+          // Lo que dice Odoo manda (si lo corrigen, se actualiza), salvo lo que el analista cargó a mano.
           // Se conserva también el regreso ya estimado (lo recalcula estimarRegresos si cambió algo).
           await tx
             .update(jornadas)
             .set({
               ...valores,
-              costoRealServicio: c.amount_service ?? sql`${jornadas.costoRealServicio}`,
-              costoRealExtra: c.amount_extra_hours ?? sql`${jornadas.costoRealExtra}`,
-              peajes: c.tolls_amount ?? sql`${jornadas.peajes}`,
-              finReal: valores.finReal ?? sql`${jornadas.finReal}`,
-              notas: valores.notas ?? sql`${jornadas.notas}`,
+              costoRealServicio: segunOdoo(jornadas.costoRealServicio, 'costoRealServicio', sql`${c.amount_service}::float8`),
+              costoRealExtra: segunOdoo(jornadas.costoRealExtra, 'costoRealExtra', sql`${c.amount_extra_hours}::float8`),
+              peajes: segunOdoo(jornadas.peajes, 'peajes', sql`${c.tolls_amount ?? 0}::float8`),
+              finReal: segunOdoo(jornadas.finReal, 'fin', sql`${valores.finReal?.toISOString() ?? null}::timestamptz`),
+              notas: segunOdoo(jornadas.notas, 'notas', sql`${valores.notas}::text`),
               odoo: sql`${JSON.stringify(datos)}::jsonb || case when ${jornadas.odoo} ? 'regreso' then jsonb_build_object('regreso', ${jornadas.odoo} -> 'regreso') else '{}'::jsonb end`,
             })
             .where(eq(jornadas.id, previa.id))
@@ -355,6 +360,14 @@ export async function importarHistoriaOdoo(db: Db, l: LecturaOdoo, p: Parametros
   })
   resumen.ms = Date.now() - t0
   return resumen
+}
+
+/**
+ * Un campo que viene de la citación: lo que diga Odoo, salvo que el analista lo haya cargado a mano
+ * (jornadas.manuales). Se resuelve sobre la fila actual, no sobre lo que se leyó antes.
+ */
+function segunOdoo(columna: AnyPgColumn, campo: CampoManual, deOdoo: SQL): SQL {
+  return sql`case when ${jornadas.manuales} ? ${campo} then ${columna} else ${deOdoo} end`
 }
 
 async function borrarLineasQueYaNoEstan(tx: Executor, hojaId: number, vigentes: number[]) {

@@ -24,6 +24,7 @@ import { AREAS, rangoTemporada, type Agrupacion, type Area, type FilaCosto, type
 import { filasDeCostos, type FiltroCostos } from './consultas'
 import { csv, libroXlsx, type Columna, type Hoja } from './excel'
 import { importarHistoriaOdoo, type ResumenHistoria } from './importar'
+import { cambiosManuales } from './manuales'
 import { agrupar, serieDiaria, totalizar } from './modelo'
 import { depositoPrincipal, estimarRegresos } from './regreso'
 
@@ -243,6 +244,7 @@ export function registrarCostos(app: Hono<AppEnv>, ctx: Contexto): void {
       fila: fila ?? null,
       odoo: j.j.odoo,
       notas: j.j.notas,
+      manuales: j.j.manuales,
       finModo: j.j.finModo,
       hojas: hojas.map((hj) => ({ ...hj, lineas: lineas.filter((x) => x.l.hojaRutaId === hj.id).map((x) => ({ ...x.l, remito: x.remito, cliente: x.cliente, importe: x.importe })) })),
       paradas: ps.map(({ p, destino }) => ({ ...p, destino, remitos: remitos.filter((r) => r.paradaId === p.id) })),
@@ -265,7 +267,7 @@ export function registrarCostos(app: Hono<AppEnv>, ctx: Contexto): void {
       })
       .safeParse(await c.req.json().catch(() => null))
     if (!body.success) return c.json({ error: 'Datos inválidos', detalle: body.error.issues }, 400)
-    const [j] = await db.select({ id: jornadas.id, fecha: planes.fecha }).from(jornadas).innerJoin(planes, eq(planes.id, jornadas.planId)).where(eq(jornadas.id, id))
+    const [j] = await db.select({ j: jornadas, fecha: planes.fecha }).from(jornadas).innerJoin(planes, eq(planes.id, jornadas.planId)).where(eq(jornadas.id, id))
     if (!j) return c.json({ error: 'No existe esa jornada' }, 404)
     const { fin, ...resto } = body.data
     const cambios: Partial<typeof jornadas.$inferInsert> = { ...resto }
@@ -277,7 +279,14 @@ export function registrarCostos(app: Hono<AppEnv>, ctx: Contexto): void {
         cambios.finReal = instanteBA(j.fecha, m)
       }
     }
-    await db.update(jornadas).set(cambios).where(eq(jornadas.id, id))
+    // Lo que el analista cambia queda como suyo: la importación de Odoo ya no lo pisa. Vaciarlo (null)
+    // se lo devuelve a Odoo. Volver a mandar lo mismo que había no lo marca.
+    const { agregar, quitar } = cambiosManuales(j.j, { ...resto, ...(fin !== undefined ? { fin: cambios.finReal ?? null } : {}) })
+    const manuales =
+      agregar.length || quitar.length
+        ? { manuales: sql`(select coalesce(jsonb_agg(distinct x), '[]'::jsonb) from jsonb_array_elements_text((${jornadas.manuales} - array(select jsonb_array_elements_text(${JSON.stringify(quitar)}::jsonb))) || ${JSON.stringify(agregar)}::jsonb) as x)` }
+        : {}
+    await db.update(jornadas).set({ ...cambios, ...manuales }).where(eq(jornadas.id, id))
     await db.insert(eventos).values({ usuarioId: c.get('usuario')!.id, jornadaId: id, tipo: 'jornada.costo_real', entidad: 'jornada', entidadId: String(id), datos: body.data })
     ctx.bus.publicar({ canal: 'costos', tipo: 'jornada-actualizada', datos: { id } })
     return c.json({ ok: true })
