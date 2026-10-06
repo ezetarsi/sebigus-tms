@@ -11,6 +11,7 @@ import type { OdooTms } from './odoo/tipos'
 import type { Geocodificador, MotorRuteo } from './geo/tipos'
 import type { Rol } from './db/schema'
 import type { Trabajos } from './trabajos'
+import type { ModoDemo } from './demo/modo'
 
 export type UsuarioSesion = { id: number; usuario: string; nombre: string; rol: Rol; tema: string }
 
@@ -63,7 +64,7 @@ export type Contexto = {
   /** La identidad viene de afuera (la base de la demo no tiene sesiones). */
   identidad?: IdentidadExterna
   /** El modo demo de este servidor (sólo en el contexto real: lo usan las rutas /api/demo/*). */
-  demo?: unknown
+  demo?: ModoDemo
 }
 
 /** La hora de En vivo y de la app del chofer: la del reloj de la demo en su base, la de verdad en la real. */

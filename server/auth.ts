@@ -14,7 +14,7 @@ import { CIERRE_DEL_DIA_MIN } from '../shared/chofer'
 import { fechaBA } from '../shared/tiempo'
 import type { Db, Executor } from './db/client'
 import { dispositivos, jornadas, planes, sesiones, usuarios, type Rol } from './db/schema'
-import type { AppEnv, ChoferSesion, Contexto, UsuarioSesion } from './contexto'
+import { ahoraDe, type AppEnv, type ChoferSesion, type Contexto, type UsuarioSesion } from './contexto'
 import { getDummyHash, hashPassword, verifyPassword } from './passwords'
 
 export const COOKIE = 'tms_sesion'
@@ -104,7 +104,8 @@ export function cargarIdentidad(ctx: Contexto): MiddlewareHandler<AppEnv> {
       if (chofer) {
         c.set('chofer', { ...chofer, tokenHash })
         // Sin await: no frena la petición por actualizar "visto por última vez" (un teléfono de una jornada cerrada no cuenta).
-        if (!chofer.revocado) void db.update(dispositivos).set({ ultimo: new Date() }).where(eq(dispositivos.tokenHash, tokenHash)).catch(() => {})
+        // Con la hora del contexto: en la demo, la de su reloj (con la que En vivo mide el último contacto).
+        if (!chofer.revocado) void db.update(dispositivos).set({ ultimo: ahoraDe(ctx) }).where(eq(dispositivos.tokenHash, tokenHash)).catch(() => {})
       }
     }
     await next()

@@ -5,8 +5,10 @@
  *
  * - Acelerado, la demo queda adelantada respecto de la hora de verdad (el desfase): al volver a x1 sigue adelantada y
  *   la web del modo demo dibuja con esa misma hora (src/lib/reloj.ts). "Reiniciar demo" lo vuelve a la hora de verdad.
- * - Se congela cuando nadie mira la demo (`pausar`): los camiones no se teletransportan al volver.
- * - "Camiones en viaje" lo lleva a mano (`fijar`) para adelantar el día desde la citación hasta media mañana.
+ * - "Día completo" lo pone a media mañana (los camiones ya salieron) y le pone un tope (el final de ese día): acelerado
+ *   no se pasa a mañana, donde no hay nada.
+ * - Se congela cuando nadie mira la demo (`pausar`): los camiones no se teletransportan al volver. La pausa que pide
+ *   la persona (`pausaManual`) no la levanta nadie más que ella.
  */
 
 export const VELOCIDADES = [1, 5, 20] as const
@@ -18,20 +20,26 @@ export type EstadoReloj = {
   /** La hora de verdad (ms) en que se tomó `ahora`. */
   real: number
   velocidad: Velocidad
-  /** Congelado (nadie mira la demo, o el simulador lo está llevando a mano). */
+  /** Congelado (nadie mira la demo, o lo pausó la persona). */
   pausado: boolean
+  /** Lo pausó la persona (no se reanuda solo). */
+  pausaManual: boolean
   /** Cuánto está adelantada la demo (ms; negativo = atrasada). */
   desfaseMs: number
 }
 
 /** Lo que se guarda en la base de la demo para seguir donde estaba después de un reinicio del servidor. */
-export type RelojGuardado = { ahora: number; velocidad: Velocidad }
+export type RelojGuardado = { ahora: number; velocidad: Velocidad; tope?: number | null; pausaManual?: boolean }
 
 export class RelojDemo {
   private anclaReal: number
   private anclaDemo: number
   private vel: Velocidad = 1
   private parado = false
+  /** La hora de la demo no pasa de acá (null = sin tope). */
+  tope: number | null = null
+  /** La pausa la pidió la persona: la actividad no la levanta. */
+  pausaManual = false
 
   constructor(
     desfaseMs = 0,
@@ -47,14 +55,16 @@ export class RelojDemo {
     if (g && Number.isFinite(g.ahora)) {
       r.anclaDemo = g.ahora
       r.vel = esVelocidad(g.velocidad) ? g.velocidad : 1
+      r.tope = typeof g.tope === 'number' && Number.isFinite(g.tope) ? g.tope : null
+      r.pausaManual = g.pausaManual === true
     }
     r.parado = true
     return r
   }
 
   ahoraMs(): number {
-    if (this.parado) return this.anclaDemo
-    return this.anclaDemo + (this.real() - this.anclaReal) * this.vel
+    const t = this.parado ? this.anclaDemo : this.anclaDemo + (this.real() - this.anclaReal) * this.vel
+    return this.tope != null ? Math.min(t, this.tope) : t
   }
 
   ahora(): Date {
@@ -102,11 +112,13 @@ export class RelojDemo {
   estado(): EstadoReloj {
     const real = this.real()
     const ahora = this.ahoraMs()
-    return { ahora, real, velocidad: this.vel, pausado: this.parado, desfaseMs: ahora - real }
+    // Con el tope alcanzado, la hora ya no avanza: para la web es como si estuviera en pausa.
+    const topeado = this.tope != null && ahora >= this.tope
+    return { ahora, real, velocidad: this.vel, pausado: this.parado || topeado, pausaManual: this.pausaManual, desfaseMs: ahora - real }
   }
 
   guardado(): RelojGuardado {
-    return { ahora: this.ahoraMs(), velocidad: this.vel }
+    return { ahora: this.ahoraMs(), velocidad: this.vel, tope: this.tope, pausaManual: this.pausaManual }
   }
 
   private reanclar() {

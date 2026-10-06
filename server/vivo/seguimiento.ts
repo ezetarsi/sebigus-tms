@@ -257,6 +257,8 @@ export class Seguimiento {
     const espera = Math.max(0, this.intervaloMs - (Date.now() - c.ultimoAnalisis))
     c.timer = setTimeout(() => {
       c.timer = null
+      // Apagándose (el servidor, o la base de la demo al reiniciarla): no se empieza contra una base que se cierra.
+      if (seEstaCerrando(this.ctx)) return
       enSegundoPlano(this.ctx, `Seguimiento de la jornada ${jornadaId}`, this.analizar(jornadaId))
     }, espera)
     c.timer.unref?.()
