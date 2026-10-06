@@ -1,16 +1,18 @@
 /**
- * Pestaña Pendientes: lo que falta asignar, agrupado por destino, con búsqueda y filtros (expreso,
- * bultos, fecha de carga) y los destinos sin ubicar aparte, con "ubicar en el mapa".
+ * Pestaña Pendientes: lo que falta asignar, agrupado por destino, con búsqueda y filtros (tipo de entrega,
+ * bultos, fecha de carga) y los destinos sin ubicar aparte, con "ubicar en el mapa". Lo que no entra al mapa
+ * (retiros y fuera de la zona de reparto) se ve en su propia lista, con el motivo: no desaparece sin explicación.
  */
-import { ChevronDown, Clock, Crosshair, MapPin, MapPinOff, Package, Plus, RotateCcw, Search, Truck, X } from 'lucide-react'
-import { memo, useState } from 'react'
-import type { DestinoPlan } from '@shared/planes/tipos'
+import { AlertTriangle, ArrowLeft, ChevronDown, Clock, Crosshair, ExternalLink, Hand, MapPin, MapPinOff, Package, Plus, RotateCcw, Search, Truck, X } from 'lucide-react'
+import { memo, useMemo, useState, type ReactNode } from 'react'
+import { EXPLICACION_FUERA, NOMBRE_TIPO_ENTREGA, type FueraDelMapa, type TipoEntrega } from '@shared/alcance'
+import type { DestinoFueraDelMapa, DestinoPlan } from '@shared/planes/tipos'
 import { cn } from '@/lib/cn'
 import { entero, hhmm, numero } from '@/lib/formato'
 import { Campo } from '@/ui/Campo'
 import { Vacio } from '@/ui/Estados'
 import { Insignia } from '@/ui/Insignia'
-import { diasEsperando, type Filtros } from './modelo'
+import { diasEsperando, filtrarFuera, tipoFiltro, type Filtros } from './modelo'
 import { Segmentado } from './piezas'
 
 export type PropsPendientes = {
@@ -28,6 +30,10 @@ export type PropsPendientes = {
   alEnfocar: (destinoId: number) => void
   ubicando: number | null
   alUbicar: (destinoId: number | null) => void
+  /** Lo pendiente que no entra al mapa (retiros y fuera de zona). */
+  fuera: DestinoFueraDelMapa[]
+  /** Abrir el destino en la pantalla Destinos (para corregir el punto). */
+  alCorregir: (destinoId: number) => void
 }
 
 export function Pendientes(p: PropsPendientes) {
@@ -38,7 +44,11 @@ export function Pendientes(p: PropsPendientes) {
   const [verUbicar, setVerUbicar] = useState(false)
   const bultos = conPunto.reduce((s, d) => s + d.bultos, 0)
   const remitos = conPunto.reduce((s, d) => s + d.remitos, 0)
-  const verSinPunto = f.tipo === 'todos' && !f.texto && sinPunto.length > 0
+  const verSinPunto = tipoFiltro(f) === 'todos' && !f.texto && sinPunto.length > 0
+  const fueraVisibles = useMemo(() => filtrarFuera(p.fuera, f, p.fecha), [p.fuera, f, p.fecha])
+  const cuantos = (m: FueraDelMapa) => fueraVisibles.filter((x) => x.motivo === m).length
+  const vista = f.vista === 'retiro' || f.vista === 'fuera_de_zona' ? f.vista : 'mapa'
+  const verVista = (v: Filtros['vista']) => setFiltros((x) => ({ ...x, vista: x.vista === v ? 'mapa' : v }))
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
@@ -70,12 +80,13 @@ export function Pendientes(p: PropsPendientes) {
           />
           <Segmentado
             tamano="xs"
-            valor={f.tipo}
-            alCambiar={(v) => setFiltros((x) => ({ ...x, tipo: v }))}
+            valor={tipoFiltro(f)}
+            alCambiar={(v) => setFiltros((x) => ({ ...x, tipo: v, vista: 'mapa' }))}
             opciones={[
               { valor: 'todos', texto: 'Todos' },
-              { valor: 'expresos', texto: 'Expresos' },
-              { valor: 'clientes', texto: 'Clientes' },
+              { valor: 'reparto_propio', texto: 'Propio', titulo: 'Remitos del transportista "Reparto Propio"' },
+              { valor: 'expreso', texto: 'Expresos', titulo: 'Remitos que llevamos al depósito de un expreso o transporte' },
+              { valor: 'sin_transportista', texto: 'Sin transp.', titulo: 'Remitos sin transportista en Odoo' },
             ]}
           />
           {reintentos > 0 && (
@@ -115,13 +126,35 @@ export function Pendientes(p: PropsPendientes) {
             ]}
           />
         </div>
-        <div className="flex items-center justify-between text-[11px] text-tenue numeros">
-          <span>
-            <b className="font-semibold text-suave">{entero(conPunto.length)}</b> destinos · {entero(remitos)} remitos · {numero(bultos)} bultos
-          </span>
-          {f.recientes && <span title="Pendientes en total">de {entero(p.todos.length)}</span>}
-        </div>
+        {(cuantos('retiro') > 0 || cuantos('fuera_de_zona') > 0) && (
+          <div className="flex flex-wrap items-center gap-1.5">
+            <span className="text-[11px] text-tenue">Fuera del mapa:</span>
+            {cuantos('retiro') > 0 && (
+              <ChipFuera activo={vista === 'retiro'} tono="neutro" alTocar={() => verVista('retiro')} titulo={EXPLICACION_FUERA.retiro.texto}>
+                <Hand className="size-3" /> Retiros · {cuantos('retiro')}
+              </ChipFuera>
+            )}
+            {cuantos('fuera_de_zona') > 0 && (
+              <ChipFuera activo={vista === 'fuera_de_zona'} tono="naranja" alTocar={() => verVista('fuera_de_zona')} titulo={EXPLICACION_FUERA.fuera_de_zona.texto}>
+                <AlertTriangle className="size-3" /> Fuera de zona · {cuantos('fuera_de_zona')}
+              </ChipFuera>
+            )}
+          </div>
+        )}
+        {vista === 'mapa' && (
+          <div className="flex items-center justify-between text-[11px] text-tenue numeros">
+            <span>
+              <b className="font-semibold text-suave">{entero(conPunto.length)}</b> destinos · {entero(remitos)} remitos · {numero(bultos)} bultos
+            </span>
+            {f.recientes && <span title="Pendientes en total">de {entero(p.todos.length)}</span>}
+          </div>
+        )}
       </div>
+
+      {vista !== 'mapa' ? (
+        <ListaFuera motivo={vista} lista={fueraVisibles.filter((x) => x.motivo === vista)} alVolver={() => verVista(vista)} alCorregir={p.alCorregir} />
+      ) : (
+        <>
 
       {p.conectando && (
         <div className="flex items-center gap-2 border-b border-borde px-3 py-1.5 text-[11px] text-suave" style={{ background: `${p.conectando.color}14` }}>
@@ -131,6 +164,18 @@ export function Pendientes(p: PropsPendientes) {
       )}
 
       <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
+        {cuantos('fuera_de_zona') > 0 && (
+          <button
+            onClick={() => verVista('fuera_de_zona')}
+            className="flex w-full items-center gap-1.5 border-b border-borde bg-naranja/[0.06] px-3 py-2 text-left text-[11px] font-semibold text-naranja hover:bg-naranja/10"
+            title={EXPLICACION_FUERA.fuera_de_zona.texto}
+          >
+            <AlertTriangle className="size-3.5 shrink-0" />
+            {cuantos('fuera_de_zona')} destino{cuantos('fuera_de_zona') === 1 ? '' : 's'} fuera de la zona de reparto
+            <span className="font-normal text-suave">· revisalos</span>
+            <ChevronDown className="ml-auto size-3.5 -rotate-90" />
+          </button>
+        )}
         {verSinPunto && (
           <div className="border-b border-borde bg-naranja/[0.06]">
             <button onClick={() => setVerUbicar((v) => !v)} className="flex w-full items-center gap-1.5 px-3 py-2 text-left text-[11px] font-semibold text-naranja">
@@ -182,9 +227,112 @@ export function Pendientes(p: PropsPendientes) {
           ))
         )}
       </div>
+        </>
+      )}
     </div>
   )
 }
+
+function ChipFuera({ activo, tono, alTocar, titulo, children }: { activo: boolean; tono: 'neutro' | 'naranja'; alTocar: () => void; titulo: string; children: ReactNode }) {
+  return (
+    <button
+      onClick={alTocar}
+      aria-pressed={activo}
+      title={titulo}
+      className={cn(
+        'inline-flex items-center gap-1 rounded-lg border px-2 py-[3px] text-[11px] font-medium transition',
+        tono === 'naranja'
+          ? activo
+            ? 'border-naranja bg-naranja text-white'
+            : 'border-naranja/40 text-naranja hover:bg-naranja/10'
+          : activo
+            ? 'border-texto/60 bg-superficie-2 text-texto'
+            : 'border-borde text-suave hover:bg-superficie-2/70',
+      )}
+    >
+      {children}
+    </button>
+  )
+}
+
+/** Retiros o fuera de zona: lo que no va al mapa, con el motivo y qué hacer. */
+function ListaFuera({ motivo, lista, alVolver, alCorregir }: { motivo: FueraDelMapa; lista: DestinoFueraDelMapa[]; alVolver: () => void; alCorregir: (id: number) => void }) {
+  const e = EXPLICACION_FUERA[motivo]
+  const bultos = lista.reduce((s, x) => s + x.bultos, 0)
+  const remitos = lista.reduce((s, x) => s + x.remitos, 0)
+  return (
+    <div className="flex min-h-0 flex-1 flex-col">
+      <div className={cn('border-b border-borde px-3 py-2.5', motivo === 'fuera_de_zona' ? 'bg-naranja/[0.07]' : 'bg-superficie-2/50')}>
+        <div className="flex items-center gap-2">
+          <button onClick={alVolver} className="rounded-md p-0.5 text-tenue transition hover:bg-superficie-2 hover:text-texto" aria-label="Volver a los del mapa" title="Volver a los del mapa">
+            <ArrowLeft className="size-4" />
+          </button>
+          <span className={cn('text-[13px] font-semibold', motivo === 'fuera_de_zona' && 'text-naranja')}>{e.titulo}</span>
+          <span className="ml-auto text-[11px] text-tenue numeros">
+            {entero(lista.length)} destinos · {entero(remitos)} rem. · {numero(bultos)} bultos
+          </span>
+        </div>
+        <p className="mt-1 text-[11px] leading-snug text-suave">{e.texto}</p>
+      </div>
+      <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain">
+        {lista.length === 0 ? (
+          <Vacio icono={<Package className="size-7" />} titulo="Nada acá con estos filtros">
+            Probá con "Todo" o sacá la búsqueda.
+          </Vacio>
+        ) : (
+          lista.map((x) => {
+            const transportistas = [...new Set(x.pedidos.map((q) => q.transportista).filter((t): t is string => !!t))]
+            return (
+              <div key={`${x.motivo}:${x.destino.id}`} className="flex items-start gap-2.5 border-b border-borde/50 px-3 py-2">
+                <span
+                  className={cn(
+                    'mt-0.5 flex size-6 shrink-0 items-center justify-center rounded-full bg-white/90 ring-2',
+                    motivo === 'fuera_de_zona' ? 'text-naranja ring-naranja/60' : 'text-tenue ring-borde',
+                  )}
+                >
+                  {motivo === 'fuera_de_zona' ? <AlertTriangle className="size-3.5" /> : <Hand className="size-3.5" />}
+                </span>
+                <div className="min-w-0 flex-1">
+                  <div className="truncate text-[13px] leading-tight font-medium" title={x.destino.nombre}>
+                    {x.destino.nombre}
+                  </div>
+                  <div className="truncate text-[11px] text-tenue" title={x.destino.direccion}>
+                    {x.destino.direccion}
+                    {x.destino.localidad ? ` · ${x.destino.localidad}` : ''}
+                  </div>
+                  <div className="mt-1 flex flex-wrap items-center gap-1">
+                    {transportistas.map((t) => (
+                      <Insignia key={t} tono="neutro" className="px-1.5 py-0 text-[10px]">
+                        {t}
+                      </Insignia>
+                    ))}
+                    {motivo === 'fuera_de_zona' && x.destino.geoFuente === 'manual' && (
+                      <Insignia tono="magenta" className="px-1.5 py-0 text-[10px]">
+                        marcado a mano
+                      </Insignia>
+                    )}
+                  </div>
+                  {motivo === 'fuera_de_zona' && (
+                    <button onClick={() => alCorregir(x.destino.id)} className="mt-1.5 inline-flex items-center gap-1 text-[11px] font-medium text-celeste hover:underline">
+                      <ExternalLink className="size-3" /> Corregir el punto en Destinos
+                    </button>
+                  )}
+                </div>
+                <div className="flex shrink-0 flex-col items-end gap-1">
+                  <span className="font-display numeros text-sm leading-none font-semibold">{numero(x.bultos)}</span>
+                  <span className="text-[10px] text-tenue">{x.remitos} rem.</span>
+                </div>
+              </div>
+            )
+          })
+        )}
+      </div>
+    </div>
+  )
+}
+
+const TONO_TIPO: Record<Exclude<TipoEntrega, 'retiro'>, 'magenta' | 'celeste' | 'neutro'> = { reparto_propio: 'magenta', expreso: 'celeste', sin_transportista: 'neutro' }
+const CORTO_TIPO: Record<Exclude<TipoEntrega, 'retiro'>, string> = { reparto_propio: 'Propio', expreso: 'Expreso', sin_transportista: 'Sin transp.' }
 
 const Fila = memo(function Fila({
   d,
@@ -234,6 +382,13 @@ const Fila = memo(function Fila({
           {d.direccion}
         </div>
         <div className="mt-1 flex flex-wrap items-center gap-1">
+          {d.tipos.map((t) =>
+            t === 'retiro' ? null : (
+              <Insignia key={t} tono={TONO_TIPO[t]} className="px-1.5 py-0 text-[10px]" title={NOMBRE_TIPO_ENTREGA[t]}>
+                {CORTO_TIPO[t]}
+              </Insignia>
+            ),
+          )}
           {d.noEntregados > 0 && (
             <Insignia tono="rojo" className="px-1.5 py-0 text-[10px]">
               <RotateCcw className="size-2.5" /> no se entregó {d.noEntregados === 1 ? '' : `(${d.noEntregados})`}

@@ -30,7 +30,7 @@
 | **Web** (`src/`) | React 19 + Vite + Tailwind 4 + MapLibre GL (teselas vectoriales de OpenFreeMap, sin clave). |
 | **App del chofer** | La misma web en `/chofer`, empaquetada para Android con Capacitor (`android/`), con GPS en segundo plano, foto del remito y cola offline. |
 | **Optimizador** (`shared/optimizador/`) | TypeScript puro (sin dependencias), corre en el servidor. VRP con ventanas horarias, capacidad, vueltas, jornada paga y fin en la última entrega. |
-| **Mapa vial** | OSRM propio en el servidor (AMBA recortado de OpenStreetMap) para la matriz de tiempos y el dibujo de las rutas. En desarrollo: el OSRM público de demostración o una estimación por distancia. |
+| **Mapa vial** | OSRM propio en el servidor (v5.27.1 ya compilado, sin compilar ni apt; AMBA recortado de OpenStreetMap, MLD) para la matriz de tiempos y el dibujo de las rutas. En desarrollo: el mismo OSRM local (`scripts/osrm/local.ps1`), el público de demostración o una estimación por distancia. |
 | **Geocodificación** | Georef (API del Estado argentino, gratis) → Nominatim de respaldo → pin manual del analista, que manda. |
 | **Odoo** | Lee remitos, clientes, transportistas, vehículos y citaciones; escribe citaciones, hojas de ruta y estados de entrega. **La escritura arranca apagada** (`ODOO_ESCRITURA=1` la prende). |
 

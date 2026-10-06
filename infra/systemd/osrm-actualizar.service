@@ -1,8 +1,9 @@
 # /etc/systemd/system/osrm-actualizar.service — rearma el mapa vial con el OpenStreetMap de la semana. Lo dispara
 # osrm-actualizar.timer; a mano: sudo systemctl start osrm-actualizar (y ver con journalctl -u osrm-actualizar -f).
-# Corre como root sólo para reiniciar osrm.service al final: bajar, recortar y procesar lo hace como el usuario osrm.
+# Corre como root sólo para reiniciar osrm.service al final: bajar, recortar y procesar (MLD) lo hace el usuario osrm
+# con nice/ionice (ver /opt/osrm/actualizar.sh).
 [Unit]
-Description=OSRM - actualizar el mapa vial del TMS (OpenStreetMap de Geofabrik, recorte AMBA)
+Description=OSRM - actualizar el mapa vial del TMS (OpenStreetMap de Geofabrik, recorte AMBA, MLD)
 After=network-online.target
 Wants=network-online.target
 RequiresMountsFor=/mnt/datos
@@ -10,13 +11,14 @@ RequiresMountsFor=/mnt/datos
 [Service]
 Type=oneshot
 ExecStart=/opt/osrm/actualizar.sh
-# Prioridad baja y techo de CPU y memoria: no le saca recursos a Odoo.
+# Prioridad baja y techo de CPU y memoria: no le saca recursos a Odoo. Con el recorte del AMBA, osrm-extract
+# lee la Argentina entera y llega a ~2,5 GB (medido en desarrollo); sin recorte (OSRM_BBOX vacío) pide bastante más.
 Nice=15
 IOSchedulingClass=idle
 CPUQuota=400%
-MemoryMax=10G
-TimeoutStartSec=3h
+MemoryMax=6G
+TimeoutStartSec=2h
 ProtectSystem=strict
 ProtectHome=true
 PrivateTmp=true
-ReadWritePaths=/mnt/datos/osrm
+ReadWritePaths=/mnt/datos/tms/osrm

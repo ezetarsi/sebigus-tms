@@ -36,6 +36,8 @@ function destino(id: number, extra: Partial<DestinoPlan> = {}): DestinoPlan {
     cargaMasNueva: null,
     prioridad: 1,
     noEntregados: 0,
+    fueraDeZona: false,
+    tipos: ['reparto_propio'],
     ...extra,
   }
 }
@@ -100,6 +102,7 @@ const dto = {
   paradas: [],
   destinos,
   pedidos: [],
+  fueraDelMapa: [],
   vehiculos: [],
   arranco: false,
 } satisfies PlanDia

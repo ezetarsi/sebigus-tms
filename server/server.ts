@@ -18,6 +18,7 @@ import type { Logger } from './log'
 import { OdooApagado, OdooSnapshot } from './odoo/snapshot'
 import type { OdooTms } from './odoo/tipos'
 import { sincronizarYUbicar } from './rutas/sistema'
+import { marcarZona } from './zona'
 import path from 'node:path'
 
 export type RunningServer = { port: number; database: Database; ctx: Contexto; close: () => Promise<void> }
@@ -68,6 +69,10 @@ export async function startServer({ config, log }: { config: Config; log: Logger
   const credenciales = await sembrarUsuarios(database.db, config.dataDir)
   if (credenciales) log.info(`👤 Usuarios iniciales creados: las contraseñas están en ${credenciales}`)
   await sembrarDeposito(ctx)
+
+  // Fuera de zona con la zona configurada (la migración que suma la columna lo deja en falso).
+  const zona = await marcarZona(database.db)
+  if (zona.cambiados) log.info(`Zona de reparto: ${zona.fuera} destinos fuera (${zona.cambiados} recalculados).`)
 
   const app = crearApp(ctx)
   const server = await new Promise<ReturnType<typeof serve>>((resolve, reject) => {

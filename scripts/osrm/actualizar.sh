@@ -1,32 +1,44 @@
 #!/bin/bash
 # /opt/osrm/actualizar.sh — arma el mapa vial del TMS con el OpenStreetMap más nuevo y lo pone en uso.
-# Lo corre osrm-actualizar.service (como root; el trabajo pesado, como el usuario osrm). Ver docs/deploy.md.
+# Lo corre osrm-actualizar.service (como root sólo para reiniciar osrm.service; bajar y procesar lo hace el usuario
+# osrm, con nice/ionice). Ver docs/deploy.md.
 #
 #   1. baja Argentina de Geofabrik (sólo si cambió; verifica el MD5)
-#   2. recorta el AMBA (osmium) y lo procesa con el perfil de auto (osrm-extract + osrm-contract, CH)
-#   3. lo prueba en un puerto aparte (una ruta y una matriz conocidas, con tiempos razonables)
-#   4. recién ahí cambia el enlace /mnt/datos/osrm/actual y reinicia osrm.service (unos segundos sin OSRM: el TMS
+#   2. recorta el AMBA SIN osmium: el perfil tms.lua (el de auto de OSRM) descarta las calles que caen fuera del
+#      recorte, que va como GeoJSON con --location-dependent-data. OSRM lee el país entero pero arma el mapa sólo
+#      con lo de adentro.
+#   3. lo procesa con MLD (osrm-extract + osrm-partition + osrm-customize)
+#   4. lo prueba en un puerto aparte (una ruta y una matriz conocidas, con tiempos razonables)
+#   5. recién ahí cambia el enlace /mnt/datos/tms/osrm/actual y reinicia osrm.service (unos segundos sin OSRM: el TMS
 #      estima por distancia mientras tanto). Si la versión nueva no responde, vuelve a la anterior.
 #
-# Variables (en /opt/osrm/actualizar.env si se quieren fijar): OSRM_PBF_URL, OSRM_BBOX (oeste,sur,este,norte; vacío =
-# toda la Argentina, que pide bastante más memoria y tiempo), FORZAR=1 (rearma aunque el archivo de Geofabrik no cambió).
+# Variables (en /opt/osrm/actualizar.env): OSRM_PBF_URL, OSRM_BBOX (oeste,sur,este,norte; vacío = toda la Argentina,
+# que pide bastante más memoria y tiempo), HILOS (4), FORZAR=1 (rearma aunque el archivo de Geofabrik no cambió).
 set -euo pipefail
+# FORZAR=1 al llamarlo manda sobre el de actualizar.env.
+FORZAR_PEDIDO="${FORZAR:-}"
 [ -f /opt/osrm/actualizar.env ] && . /opt/osrm/actualizar.env
-B=/mnt/datos/osrm
+FORZAR="${FORZAR_PEDIDO:-${FORZAR:-0}}"
+B=/mnt/datos/tms/osrm
 URL="${OSRM_PBF_URL:-https://download.geofabrik.de/south-america/argentina-latest.osm.pbf}"
 # AMBA con margen: Campana/Zárate y Luján al oeste y norte, Brandsen/San Vicente al sur, La Plata y Berisso al este.
+# Cubre la zona de reparto de fábrica (shared/zona/amba.ts) con varios km de sobra para los rodeos.
 BBOX="${OSRM_BBOX--59.80,-35.60,-57.60,-33.90}"
-PERFIL=/opt/osrm/share/osrm/profiles/car.lua
-HILOS=4
+HILOS="${HILOS:-4}"
+PROGRAMA="$B/programa/actual"
 PUERTO_PRUEBA=5099
 # setpriv y no runuser/sudo: sin PAM (el servicio corre con ProtectSystem=strict) y sin un proceso intermedio.
 como() { setpriv --reuid=osrm --regid=osrm --init-groups -- "$@"; }
+# Lo pesado, con prioridad baja de CPU y de disco: no le saca recursos a Odoo.
+pesado() { como nice -n 15 ionice -c3 env LD_LIBRARY_PATH="$PROGRAMA" "$@"; }
 log() { echo "[$(date '+%F %T')] $*"; }
 
 [ "$(id -u)" = 0 ] || { echo "✖ Correlo como root (o sudo systemctl start osrm-actualizar)." >&2; exit 1; }
-[ -x /opt/osrm/bin/osrm-routed ] || { echo "✖ OSRM no está instalado en /opt/osrm (scripts/osrm/instalar.sh)." >&2; exit 1; }
-install -d -o osrm -g osrm "$B" "$B/pbf" "$B/versiones"
-exec 9>"$B/.actualizando"
+[ -x "$PROGRAMA/osrm-routed" ] || { echo "✖ OSRM no está instalado en $PROGRAMA (scripts/osrm/instalar.sh)." >&2; exit 1; }
+case "$HILOS" in '' | *[!0-9]*) echo "✖ HILOS tiene que ser un número." >&2; exit 1 ;; esac
+VERSION_OSRM=$(cat "$PROGRAMA/VERSION" 2>/dev/null || echo ?)
+install -d -o osrm -g osrm "$B/pbf" "$B/versiones"
+exec 9>"$B/versiones/.actualizando"
 flock -n 9 || { log "Ya hay una actualización corriendo."; exit 0; }
 
 # 1. Bajar (curl -z: sólo si es más nuevo que el que ya está).
@@ -54,14 +66,15 @@ else
 fi
 [ -s "$PBF" ] || { echo "✖ No hay archivo de OpenStreetMap." >&2; exit 1; }
 
-# ¿Ya está armado con este mismo archivo y el mismo recorte?
-HUELLA="$(md5sum "$PBF" | cut -d' ' -f1) bbox=$BBOX perfil=$(md5sum "$PERFIL" | cut -d' ' -f1) osrm=$(cat /opt/osrm/VERSION 2>/dev/null || echo ?)"
-if [ "${FORZAR:-0}" != 1 ] && [ -f "$B/actual/HUELLA" ] && [ "$(cat "$B/actual/HUELLA")" = "$HUELLA" ]; then
+# ¿Ya está armado con este mismo archivo, el mismo recorte, los mismos perfiles y la misma versión de OSRM?
+PERFIL="$PROGRAMA/perfiles/$([ -n "$BBOX" ] && echo tms.lua || echo car.lua)"
+HUELLA="$(md5sum "$PBF" | cut -d' ' -f1) bbox=$BBOX perfil=$(cat "$PERFIL" "$PROGRAMA/perfiles/car.lua" | md5sum | cut -d' ' -f1) osrm=$VERSION_OSRM mld"
+if [ "$FORZAR" != 1 ] && [ -f "$B/actual/HUELLA" ] && [ "$(cat "$B/actual/HUELLA")" = "$HUELLA" ]; then
   log "El mapa en uso ya es de este archivo: nada que hacer (FORZAR=1 para rearmarlo igual)."
   exit 0
 fi
 
-# 2. Recortar y procesar en una carpeta nueva.
+# 2 y 3. Recortar y procesar en una carpeta nueva.
 SELLO=$(date +%Y%m%d-%H%M%S)
 V="$B/versiones/$SELLO"
 como mkdir -p "$V"
@@ -72,32 +85,44 @@ parar_prueba() {
 }
 trap 'parar_prueba; [ -f "$V/HUELLA" ] || rm -rf "$V"' EXIT
 cd "$V"
+# osrm-extract deja sus archivos al lado de la entrada: un enlace al .pbf (no se copian 430 MB).
+como ln -s "$PBF" "$V/mapa.osm.pbf"
+EXTRAER=(-p "$PERFIL" -t "$HILOS")
 if [ -n "$BBOX" ]; then
-  log "Recortando el AMBA ($BBOX)…"
-  como osmium extract --bbox="$BBOX" --strategy=complete_ways --overwrite -o "$V/mapa.osm.pbf" "$PBF"
+  IFS=, read -r O S E N <<<"$BBOX"
+  printf '{"type":"FeatureCollection","features":[{"type":"Feature","properties":{"tms_recorte":true},"geometry":{"type":"Polygon","coordinates":[[[%s,%s],[%s,%s],[%s,%s],[%s,%s],[%s,%s]]]}}]}\n' \
+    "$O" "$S" "$E" "$S" "$E" "$N" "$O" "$N" "$O" "$S" | como tee "$V/recorte.geojson" >/dev/null
+  EXTRAER+=(--location-dependent-data "$V/recorte.geojson")
+  log "osrm-extract (recorte $BBOX, $HILOS hilos)…"
 else
-  como cp "$PBF" "$V/mapa.osm.pbf"
+  log "osrm-extract (toda la Argentina, $HILOS hilos)…"
 fi
-log "osrm-extract…"
-como /opt/osrm/bin/osrm-extract -p "$PERFIL" -t "$HILOS" "$V/mapa.osm.pbf"
-log "osrm-contract…"
-como /opt/osrm/bin/osrm-contract -t "$HILOS" "$V/mapa.osrm"
+T0=$(date +%s)
+pesado "$PROGRAMA/osrm-extract" "${EXTRAER[@]}" "$V/mapa.osm.pbf"
+T1=$(date +%s)
 rm -f "$V/mapa.osm.pbf"
+log "osrm-partition…"
+pesado "$PROGRAMA/osrm-partition" -t "$HILOS" "$V/mapa.osrm"
+log "osrm-customize…"
+pesado "$PROGRAMA/osrm-customize" -t "$HILOS" "$V/mapa.osrm"
+T2=$(date +%s)
+log "Procesado en $((T2 - T0)) s (extract $((T1 - T0)) s), $(du -sh "$V" | cut -f1)."
 
-# 3. Probar la versión nueva en otro puerto antes de ponerla en uso.
+# 4. Probar la versión nueva en otro puerto antes de ponerla en uso.
 ruta_ok() { # $1 = puerto. Obelisco → Pompeya: entre 5 y 60 minutos.
   local r
   r=$(curl -fsS --max-time 20 "http://127.0.0.1:$1/route/v1/driving/-58.38160,-34.60370;-58.41830,-34.64660?overview=false") || return 1
   python3 -c 'import json,sys; d=json.loads(sys.argv[1]); s=d["routes"][0]["duration"]; sys.exit(0 if d["code"]=="Ok" and 300<=s<=3600 else 1)' "$r"
 }
-tabla_ok() { # $1 = puerto. Obelisco, Pompeya, Morón y La Plata: matriz 4×4 sin huecos.
+tabla_ok() { # $1 = puerto. Obelisco, Pompeya, Morón, La Plata, Pilar y Escobar: matriz sin huecos.
   local r
-  r=$(curl -fsS --max-time 20 "http://127.0.0.1:$1/table/v1/driving/-58.38160,-34.60370;-58.41830,-34.64660;-58.61980,-34.65340;-57.95450,-34.92140") || return 1
-  python3 -c 'import json,sys; d=json.loads(sys.argv[1]); m=d["durations"]; sys.exit(0 if d["code"]=="Ok" and len(m)==4 and all(x is not None for f in m for x in f) else 1)' "$r"
+  r=$(curl -fsS --max-time 20 "http://127.0.0.1:$1/table/v1/driving/-58.38160,-34.60370;-58.41830,-34.64660;-58.61980,-34.65340;-57.95450,-34.92140;-58.91420,-34.45870;-58.79550,-34.34870") || return 1
+  python3 -c 'import json,sys; d=json.loads(sys.argv[1]); m=d["durations"]; sys.exit(0 if d["code"]=="Ok" and len(m)==6 and all(x is not None for f in m for x in f) else 1)' "$r"
 }
 log "Probando la versión nueva en el puerto $PUERTO_PRUEBA…"
 # setpriv directo (no la función): así $! es el proceso de osrm-routed y se lo puede parar.
-setpriv --reuid=osrm --regid=osrm --init-groups -- /opt/osrm/bin/osrm-routed --algorithm ch --ip 127.0.0.1 --port "$PUERTO_PRUEBA" --threads 2 --max-table-size 1000 "$V/mapa.osrm" >"$V/prueba.log" 2>&1 &
+setpriv --reuid=osrm --regid=osrm --init-groups -- env LD_LIBRARY_PATH="$PROGRAMA" "$PROGRAMA/osrm-routed" --algorithm mld --ip 127.0.0.1 --port "$PUERTO_PRUEBA" \
+  --threads 2 --max-table-size 1000 "$V/mapa.osrm" >"$V/prueba.log" 2>&1 &
 PRUEBA=$!
 for _ in $(seq 1 120); do ruta_ok "$PUERTO_PRUEBA" && break; sleep 1; done
 if ! ruta_ok "$PUERTO_PRUEBA" || ! tabla_ok "$PUERTO_PRUEBA"; then
@@ -106,14 +131,14 @@ if ! ruta_ok "$PUERTO_PRUEBA" || ! tabla_ok "$PUERTO_PRUEBA"; then
   exit 1
 fi
 parar_prueba
+printf '%s\n' "$VERSION_OSRM" | como tee "$V/VERSION_OSRM" >/dev/null
 printf '%s\n' "$HUELLA" | como tee "$V/HUELLA" >/dev/null
 
-# 4. Ponerla en uso.
+# 5. Ponerla en uso.
 cd "$B"
 ANTERIOR=$(readlink "$B/actual" 2>/dev/null || true)
 ln -sfn "versiones/$SELLO" "$B/actual.nuevo"
 mv -T "$B/actual.nuevo" "$B/actual"
-chown -h osrm:osrm "$B/actual"
 systemctl restart osrm.service
 for _ in $(seq 1 120); do ruta_ok 5000 && break; sleep 1; done
 if ruta_ok 5000; then

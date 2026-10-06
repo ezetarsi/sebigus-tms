@@ -1,12 +1,14 @@
 /**
  * El plan de un día tal como lo ve la pantalla: plan, depósito, parámetros, jornadas (con su
  * vehículo y transportista), paradas, destinos con sus remitos y los vehículos que se pueden sumar.
+ * Los retiros y los destinos fuera de la zona de reparto no entran al mapa: van en `fueraDelMapa`.
  * Si el plan de esa fecha no existe, se crea en borrador.
  */
 import { and, asc, eq, inArray, isNotNull, isNull, lt, or } from 'drizzle-orm'
 import type { JornadaOpt, JornadaPlan } from '../../shared/optimizador/tipos'
 import { asignacionDeParadas } from '../../shared/planes/armar'
-import type { DestinoPlan, JornadaDia, ParadaDia, PedidoPlan, PlanDia } from '../../shared/planes/tipos'
+import type { DestinoFueraDelMapa, DestinoPlan, JornadaDia, ParadaDia, PedidoPlan, PlanDia } from '../../shared/planes/tipos'
+import { motivoFueraDelMapa, TIPOS_ENTREGA, type FueraDelMapa } from '../../shared/alcance'
 import type { Executor } from '../db/client'
 import { depositos, destinos, jornadas, paradas, pedidos, planes, transportistas, usuarios, vehiculos } from '../db/schema'
 import { atencionEstimada, leerParametros, type Parametros } from '../parametros'
@@ -169,7 +171,24 @@ export async function cargarDia(db: Executor, fecha: string, usuarioId: number |
     .orderBy(asc(pedidos.fechaCarga), asc(pedidos.id))
   // Con el plan confirmado, un remito nuevo de un destino asignado no se suma solo: queda pendiente
   // (y fuera de este plan) hasta que vuelva a borrador.
-  const pedidosPlan = filasPed.filter((p) => (p.paradaId != null && propias.has(p.paradaId)) || editable || !paradaDeDestino.has(p.destinoId!))
+  const candidatos = filasPed.filter((p) => (p.paradaId != null && propias.has(p.paradaId)) || editable || !paradaDeDestino.has(p.destinoId!))
+
+  const destinoIds = [...new Set([...candidatos.map((p) => p.destinoId!), ...filasP.map((p) => p.destinoId)])]
+  const todosD = destinoIds.length ? await db.select().from(destinos).where(inArray(destinos.id, destinoIds)) : []
+  const destinoPorId = new Map(todosD.map((d) => [d.id, d]))
+
+  // Alcance (shared/alcance.ts): los retiros y lo que cae fuera de la zona de reparto no entran al mapa; se
+  // muestran aparte, con el motivo. Lo que ya está en una parada de este plan queda donde está.
+  const pedidosPlan: typeof candidatos = []
+  const fuera: { p: (typeof candidatos)[number]; motivo: FueraDelMapa }[] = []
+  for (const p of candidatos) {
+    const enParada = p.paradaId != null && propias.has(p.paradaId)
+    // Un destino que ya está en una parada de este plan sigue sumando sus remitos aunque haya quedado fuera de zona.
+    const afuera = (destinoPorId.get(p.destinoId!)?.fueraDeZona ?? false) && !paradaDeDestino.has(p.destinoId!)
+    const motivo = enParada ? null : motivoFueraDelMapa(p.tipoEntrega, afuera)
+    if (motivo) fuera.push({ p, motivo })
+    else pedidosPlan.push(p)
+  }
 
   // De los reintentos: cuándo salieron y por qué no se entregaron.
   const idsViejas = [...new Set(pedidosPlan.filter((p) => p.estado === 'no_entregado' && p.paradaId != null && !propias.has(p.paradaId)).map((p) => p.paradaId!))]
@@ -184,15 +203,46 @@ export async function cargarDia(db: Executor, fecha: string, usuarioId: number |
   const vieja = new Map(viejas.map((v) => [v.id, v]))
   const esReintento = (p: (typeof pedidosPlan)[number]) => p.estado === 'no_entregado' && (p.paradaId == null || !propias.has(p.paradaId))
 
-  const destinoIds = [...new Set([...pedidosPlan.map((p) => p.destinoId!), ...filasP.map((p) => p.destinoId)])]
-  const filasD = destinoIds.length ? await db.select().from(destinos).where(inArray(destinos.id, destinoIds)) : []
-
   const porDestino = new Map<number, typeof pedidosPlan>()
   for (const p of pedidosPlan) {
     const l = porDestino.get(p.destinoId!) ?? []
     l.push(p)
     porDestino.set(p.destinoId!, l)
   }
+  const filasD = todosD.filter((d) => porDestino.has(d.id) || paradaDeDestino.has(d.id))
+
+  // Lo que no entra al mapa, por destino y motivo.
+  const grupos = new Map<string, { motivo: FueraDelMapa; destino: (typeof todosD)[number]; ps: (typeof candidatos)[number][] }>()
+  for (const { p, motivo } of fuera) {
+    const d = destinoPorId.get(p.destinoId!)
+    if (!d) continue
+    const k = `${motivo}:${d.id}`
+    const g = grupos.get(k) ?? { motivo, destino: d, ps: [] }
+    g.ps.push(p)
+    grupos.set(k, g)
+  }
+  const fueraDelMapa: DestinoFueraDelMapa[] = [...grupos.values()]
+    .map(({ motivo, destino: d, ps }) => {
+      const fechas = ps.map((p) => p.fechaCarga?.toISOString() ?? null).filter((f): f is string => !!f).sort()
+      return {
+        motivo,
+        destino: { id: d.id, nombre: d.nombre, direccion: d.direccion, localidad: d.localidad, lat: d.lat, lng: d.lng, esExpreso: d.esExpreso, geoRevisar: d.geoRevisar, geoFuente: d.geoFuente },
+        remitos: ps.length,
+        bultos: Math.round(ps.reduce((s, p) => s + p.bultos, 0) * 100) / 100,
+        cargaMasVieja: fechas[0] ?? null,
+        cargaMasNueva: fechas[fechas.length - 1] ?? null,
+        pedidos: ps.map((p) => ({
+          id: p.id,
+          nombre: p.nombre,
+          clienteNombre: p.clienteNombre,
+          bultos: p.bultos,
+          tipoEntrega: p.tipoEntrega,
+          transportista: p.expreso,
+          fechaCarga: p.fechaCarga?.toISOString() ?? null,
+        })),
+      }
+    })
+    .sort((a, b) => b.bultos - a.bultos || a.destino.nombre.localeCompare(b.destino.nombre))
 
   const destinosDto: DestinoPlan[] = filasD
     .map((d) => {
@@ -223,6 +273,8 @@ export async function cargarDia(db: Executor, fecha: string, usuarioId: number |
         cargaMasNueva: fechas[fechas.length - 1] ?? null,
         prioridad: ps.some(esReintento) ? 3 : prioridadDestino(Math.max(1, ...ps.map((p) => p.prioridad)), cargaMasVieja, fecha),
         noEntregados: ps.filter(esReintento).length,
+        fueraDeZona: d.fueraDeZona,
+        tipos: TIPOS_ENTREGA.filter((t) => ps.some((p) => p.tipoEntrega === t)),
       }
     })
     .sort((a, b) => b.bultos - a.bultos || a.nombre.localeCompare(b.nombre))
@@ -257,6 +309,7 @@ export async function cargarDia(db: Executor, fecha: string, usuarioId: number |
     observaciones: p.observaciones,
     paradaId: p.paradaId,
     estado: p.estado,
+    tipoEntrega: p.tipoEntrega,
     noEntregado: esReintento(p)
       ? { fecha: vieja.get(p.paradaId ?? -1)?.fecha ?? null, motivo: vieja.get(p.paradaId ?? -1)?.motivo ?? null, nota: vieja.get(p.paradaId ?? -1)?.nota ?? null }
       : null,
@@ -342,6 +395,7 @@ export async function cargarDia(db: Executor, fecha: string, usuarioId: number |
     paradas: paradasDto,
     destinos: destinosDto,
     pedidos: pedidosDto,
+    fueraDelMapa,
     vehiculos: filasV.map(({ v, t }) => ({
       id: v.id,
       nombre: v.nombre,

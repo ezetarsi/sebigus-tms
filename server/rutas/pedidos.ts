@@ -8,6 +8,7 @@ import { requiereRol, requiereUsuario } from '../auth'
 import type { AppEnv, Contexto } from '../contexto'
 import { destinos, eventos, pedidos, type EstadoPedido } from '../db/schema'
 import { reubicarDestino, ubicarPendientes } from '../geo/ubicar'
+import { fueraDeLaZona } from '../zona'
 
 const ventana = z.object({ desde: z.number().int().min(0).max(1440), hasta: z.number().int().min(0).max(1440) }).refine((v) => v.hasta > v.desde, 'La ventana termina antes de empezar')
 
@@ -46,6 +47,9 @@ export function registrarPedidos(app: Hono<AppEnv>, ctx: Contexto): void {
           pendientes: sql<number>`count(*) filter (where ${pedidos.estado} in ('pendiente','planificado'))::int`,
           entregas: sql<number>`count(*)::int`,
           bultosPendientes: sql<number>`coalesce(sum(${pedidos.bultos}) filter (where ${pedidos.estado} in ('pendiente','planificado')), 0)::float`,
+          /** Pendientes que son retiros (no entran al mapa). */
+          retiros: sql<number>`count(*) filter (where ${pedidos.estado} in ('pendiente','planificado') and ${pedidos.tipoEntrega} = 'retiro')::int`,
+          repartoPropio: sql<number>`count(*) filter (where ${pedidos.estado} in ('pendiente','planificado') and ${pedidos.tipoEntrega} = 'reparto_propio')::int`,
         })
         .from(pedidos)
         .groupBy(pedidos.destinoId),
@@ -54,7 +58,14 @@ export function registrarPedidos(app: Hono<AppEnv>, ctx: Contexto): void {
     return c.json(
       lista.map((destino) => {
         const t = porDestino.get(destino.id)
-        return { destino, pendientes: t?.pendientes ?? 0, entregas: t?.entregas ?? 0, bultosPendientes: Math.round((t?.bultosPendientes ?? 0) * 100) / 100 }
+        return {
+          destino,
+          pendientes: t?.pendientes ?? 0,
+          entregas: t?.entregas ?? 0,
+          bultosPendientes: Math.round((t?.bultosPendientes ?? 0) * 100) / 100,
+          retiros: t?.retiros ?? 0,
+          repartoPropio: t?.repartoPropio ?? 0,
+        }
       }),
     )
   })
@@ -79,7 +90,8 @@ export function registrarPedidos(app: Hono<AppEnv>, ctx: Contexto): void {
       .safeParse(await c.req.json().catch(() => null))
     if (!body.success) return c.json({ error: 'Datos inválidos', detalle: body.error.issues }, 400)
     const cambios: Partial<typeof destinos.$inferInsert> = { ...body.data, actualizado: new Date() }
-    if (body.data.lat != null && body.data.lng != null) Object.assign(cambios, { geoFuente: 'manual', geoPrecision: 'manual', geoRevisar: false, geoMotivo: null })
+    if (body.data.lat != null && body.data.lng != null)
+      Object.assign(cambios, { geoFuente: 'manual', geoPrecision: 'manual', geoRevisar: false, geoMotivo: null, fueraDeZona: await fueraDeLaZona(db, body.data.lat, body.data.lng) })
     const [d] = await db.update(destinos).set(cambios).where(eq(destinos.id, id)).returning()
     if (!d) return c.json({ error: 'No existe ese destino' }, 404)
     await db.insert(eventos).values({ usuarioId: c.get('usuario')!.id, tipo: 'destino.editado', entidad: 'destino', entidadId: String(id), datos: body.data })

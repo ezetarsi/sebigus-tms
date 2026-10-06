@@ -5,12 +5,17 @@
  * El punto de entrega es `direccion_entrega` del remito: para los clientes del interior ya es la
  * dirección del EXPRESO que se lo lleva (no la del cliente). Varios remitos con la misma dirección
  * son un mismo destino y, al rutear, una sola parada.
+ *
+ * Cada remito se clasifica por su transportista (shared/alcance.ts): reparto propio, expreso, retiro o
+ * sin transportista. Los retiros no entran al mapa de Planificar.
  */
 import { and, eq, inArray, isNull, sql } from 'drizzle-orm'
 import type { Db } from '../db/client'
 import { destinos, pedidos, sincronizaciones, transportistas, vehiculos, type EstadoPedido } from '../db/schema'
 import type { Logger } from '../log'
 import { normalizarClave, partirDireccion } from '../geo/geocodificador'
+import { clasificarEntrega, fueraDeZona, RX_RETIRO } from '../../shared/alcance'
+import { leerZona } from '../zona'
 import type { ContactoOdoo, LecturaOdoo, OdooTms, RemitoOdoo } from './tipos'
 
 export type ResumenSync = {
@@ -21,8 +26,6 @@ export type ResumenSync = {
   pendientes: number
   ms: number
 }
-
-const RX_RETIRO = /\b(retiro|cabify|remis|mercado\s*libre|uber)\b|^auto$/i
 
 /** Paleta de las jornadas en el mapa: se reparte por orden. */
 export const COLORES_JORNADA = ['#df1484', '#00a8e2', '#41ab34', '#f08a01', '#8b5cf6', '#14b8a6', '#eab308', '#ef4444', '#3b82f6', '#ec4899']
@@ -132,6 +135,8 @@ export async function aplicarLectura(db: Db, l: LecturaOdoo): Promise<ResumenSyn
   const direccionTransportista = new Map(l.transportistas.map((t) => [t.id, normalizarClave(direccionDeContacto(contactos.get(t.partner_id)))]))
   let destinosNuevos = 0
   const cacheDestino = new Map<string, number>()
+  const zona = await leerZona(db)
+  const tipoDe = (r: RemitoOdoo) => clasificarEntrega(r.carrier_id ? nombreTransportista.get(r.carrier_id) : null, r.carrier_id != null)
 
   async function destinoDe(r: RemitoOdoo): Promise<number | null> {
     const cliente = contactos.get(r.partner_address_id ?? r.partner_id ?? -1) ?? contactos.get(r.partner_id ?? -1)
@@ -142,9 +147,9 @@ export async function aplicarLectura(db: Db, l: LecturaOdoo): Promise<ResumenSyn
     const hit = cacheDestino.get(clave)
     if (hit) return hit
 
-    // ¿Es el depósito de un expreso? El remito va por transportista y la dirección de entrega no es
-    // la del cliente (o coincide con la del transportista).
-    const expreso = r.carrier_id ? nombreTransportista.get(r.carrier_id) : undefined
+    // ¿Es el depósito de un expreso? El remito va por un expreso (no por el reparto propio ni es un
+    // retiro) y la dirección de entrega no es la del cliente (o coincide con la del transportista).
+    const expreso = r.carrier_id && tipoDe(r) === 'expreso' ? nombreTransportista.get(r.carrier_id) : undefined
     const dirCliente = normalizarClave(direccionDeContacto(cliente))
     const dirNorm = normalizarClave(direccion)
     const esExpreso =
@@ -171,6 +176,7 @@ export async function aplicarLectura(db: Db, l: LecturaOdoo): Promise<ResumenSyn
         esExpreso,
         telefono: esExpreso ? null : (cliente?.phone ?? null),
         ...conCoordenadas,
+        fueraDeZona: 'lat' in conCoordenadas ? fueraDeZona(zona, conCoordenadas.lat, conCoordenadas.lng) : false,
       })
       .returning({ id: destinos.id })
     destinosNuevos++
@@ -194,6 +200,7 @@ export async function aplicarLectura(db: Db, l: LecturaOdoo): Promise<ResumenSyn
       lineas: r.cantidad_lineas ?? 0,
       expreso: r.carrier_id ? (nombreTransportista.get(r.carrier_id) ?? null) : null,
       expresoOdooId: r.carrier_id,
+      tipoEntrega: tipoDe(r),
       venta: r.sale_name,
       codigoWms: r.codigo_wms,
       importe: r.amount_totals,

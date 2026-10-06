@@ -1,72 +1,88 @@
 #!/bin/bash
 # Instala el OSRM propio del TMS en el servidor (lo corre scripts/osrm/instalar.sh con sudo; repetirlo no rompe nada).
+# SIN compilar y SIN apt: usa los binarios ya armados que publica Project-OSRM para Linux.
 #
-#   - paquetes de Debian para compilar OSRM (los mismos que usa la imagen oficial de OSRM sobre bookworm: Debian 12
-#     no trae OSRM empaquetado y en el servidor no hay Docker) y osmium-tool para recortar el AMBA
-#   - compila OSRM $OSRM_VERSION en /mnt/datos/osrm/compilar (disco de datos) y lo instala en /opt/osrm
-#     (sólo si no está esa versión; tarda ~30 min con 4 núcleos y prioridad baja)
-#   - usuario de sistema osrm; /mnt/datos/osrm (datos); /opt/osrm/actualizar.sh
-#   - osrm.service (127.0.0.1:5000) y osrm-actualizar.{service,timer} (domingos 04:30)
-#   - arma el primer mapa (~10 min) y deja OSRM andando
+#   - usuario de sistema osrm (sin login) y /mnt/datos/tms/osrm (todo en el disco de datos)
+#   - baja OSRM $OSRM_VERSION ya compilado (release de GitHub, ~7,7 MB; verifica el SHA-256) y sus perfiles (paquete
+#     npm @project-osrm/osrm, verifica el SHA-256) en /mnt/datos/tms/osrm/programa/<versión>; los binarios traen su
+#     libtbb.so.12 en la misma carpeta (LD_LIBRARY_PATH) y el resto enlazado estático. Los de v6 y v26 NO sirven acá:
+#     piden glibc 2.38 o más y Debian 12 tiene la 2.36.
+#   - /opt/osrm/actualizar.sh (arma el mapa vial) y las unidades osrm.service y osrm-actualizar.{service,timer}
+#   - arma el primer mapa (~5–10 min) y deja OSRM andando en 127.0.0.1:5000
+#
+# Variables: OSRM_VERSION (v5.27.1), OSRM_SHA256 y OSRM_PERFILES_SHA256 (los de v5.27.1; con otra versión hay que
+# pasarlos), HILOS (4).
 set -euo pipefail
-ORIGEN="${1:?Uso: servidor.sh <carpeta con actualizar.sh y las unidades>}"
-OSRM_VERSION="${OSRM_VERSION:-v6.0.0}"
+ORIGEN="${1:?Uso: servidor.sh <carpeta con actualizar.sh, tms.lua y las unidades>}"
+OSRM_VERSION="${OSRM_VERSION:-v5.27.1}"
 HILOS="${HILOS:-4}"
-B=/mnt/datos/osrm
+if [ "$OSRM_VERSION" = v5.27.1 ]; then
+  OSRM_SHA256="${OSRM_SHA256:-a77a2cada900ecb0725a776dc6317a0c8312c5e49ec8b20776d06ffb90f356f8}"
+  OSRM_PERFILES_SHA256="${OSRM_PERFILES_SHA256:-f5d12a8f96ac8136e5e1747793cde150a54c6d702c195507e58303d18706831d}"
+fi
+: "${OSRM_SHA256:?Con otra OSRM_VERSION hay que pasar OSRM_SHA256 (sha256sum del .tar.gz de la release)}"
+: "${OSRM_PERFILES_SHA256:?Con otra OSRM_VERSION hay que pasar OSRM_PERFILES_SHA256 (sha256sum del .tgz de npm)}"
+URL_BINARIOS="https://github.com/Project-OSRM/osrm-backend/releases/download/$OSRM_VERSION/node_osrm-$OSRM_VERSION-node-v108-linux-x64-Release.tar.gz"
+URL_PERFILES="https://registry.npmjs.org/@project-osrm/osrm/-/osrm-${OSRM_VERSION#v}.tgz"
+B=/mnt/datos/tms/osrm
+P="$B/programa/$OSRM_VERSION"
 log() { echo "[$(date '+%F %T')] $*"; }
+como() { setpriv --reuid=osrm --regid=osrm --init-groups -- "$@"; }
 
 [ "$(id -u)" = 0 ] || { echo "✖ Correlo con sudo." >&2; exit 1; }
 mountpoint -q /mnt/datos || { echo "✖ /mnt/datos no está montado." >&2; exit 1; }
-for f in actualizar.sh osrm.service osrm-actualizar.service osrm-actualizar.timer; do
+for f in actualizar.sh tms.lua osrm.service osrm-actualizar.service osrm-actualizar.timer; do
   [ -f "$ORIGEN/$f" ] || { echo "✖ Falta $ORIGEN/$f." >&2; exit 1; }
+done
+for c in curl tar sha256sum md5sum setpriv ionice python3; do
+  command -v "$c" >/dev/null || { echo "✖ Falta el comando $c (no se instala nada con apt: avisá)." >&2; exit 1; }
 done
 
 log "Usuario osrm y carpetas"
 id osrm >/dev/null 2>&1 || useradd --system --home-dir "$B" --no-create-home --shell /usr/sbin/nologin --user-group osrm
-install -d -m 755 -o osrm -g osrm "$B" "$B/pbf" "$B/versiones"
+install -d -m 755 /mnt/datos/tms
+install -d -m 755 -o root -g root "$B" "$B/programa"
+install -d -m 755 -o osrm -g osrm "$B/pbf" "$B/versiones"
 
-log "Paquetes"
-export DEBIAN_FRONTEND=noninteractive
-apt-get update -qq
-apt-get install -y -qq --no-install-recommends --no-install-suggests \
-  ca-certificates curl git cmake make g++ gcc pkg-config python3 osmium-tool \
-  libboost-date-time1.81-dev libboost-iostreams1.81-dev libboost-program-options1.81-dev \
-  libboost-thread1.81-dev libboost-test1.81-dev \
-  libbz2-dev liblua5.4-dev lua5.4 libtbb-dev libxml2-dev libzip-dev zlib1g-dev libexpat1-dev >/dev/null
-
-if [ "$(cat /opt/osrm/VERSION 2>/dev/null || true)" = "$OSRM_VERSION" ] && [ -x /opt/osrm/bin/osrm-routed ]; then
-  log "OSRM $OSRM_VERSION ya está instalado."
+# Los programas son de root (osrm sólo los ejecuta: no los puede cambiar); los datos, de osrm.
+if [ -x "$P/osrm-routed" ] && [ -f "$P/perfiles/car.lua" ]; then
+  log "OSRM $OSRM_VERSION ya está bajado en $P."
 else
-  log "Compilando OSRM $OSRM_VERSION (con prioridad baja, $HILOS núcleos)…"
-  C="$B/compilar"
-  rm -rf "$C"
-  install -d -o osrm -g osrm "$C"
-  como() { setpriv --reuid=osrm --regid=osrm --init-groups -- env HOME="$C" "$@"; }
-  como git clone -q --depth 1 --branch "$OSRM_VERSION" https://github.com/Project-OSRM/osrm-backend.git "$C/src"
-  # Los mismos avisos apagados que la imagen oficial (GCC 12 los da en código de terceros y no compila con -Werror).
-  como env CXXFLAGS="-Wno-array-bounds -Wno-uninitialized -Wno-stringop-overflow" \
-    cmake -S "$C/src" -B "$C/obj" -DCMAKE_BUILD_TYPE=Release -DENABLE_LTO=OFF -DENABLE_CCACHE=OFF \
-    -DCMAKE_INSTALL_PREFIX=/opt/osrm >/dev/null
-  como nice -n 15 ionice -c3 cmake --build "$C/obj" -j "$HILOS"
-  # Se instala en una carpeta aparte y se cambia de golpe: los binarios en uso no se pisan.
-  rm -rf "$C/destino"
-  DESTDIR="$C/destino" cmake --install "$C/obj" >/dev/null
-  strip "$C/destino/opt/osrm/bin/"* 2>/dev/null || true
-  printf '%s\n' "$OSRM_VERSION" >"$C/destino/opt/osrm/VERSION"
-  rm -rf /opt/osrm.nuevo /opt/osrm.viejo
-  cp -a "$C/destino/opt/osrm" /opt/osrm.nuevo
-  chown -R root:root /opt/osrm.nuevo
-  [ -f /opt/osrm/actualizar.env ] && cp -p /opt/osrm/actualizar.env /opt/osrm.nuevo/
-  [ -d /opt/osrm ] && mv /opt/osrm /opt/osrm.viejo
-  mv /opt/osrm.nuevo /opt/osrm
-  rm -rf /opt/osrm.viejo "$C"
-  log "OSRM $(cat /opt/osrm/VERSION) instalado en /opt/osrm."
+  log "Bajando OSRM $OSRM_VERSION ya compilado (sin compilar nada)…"
+  T="$(mktemp -d)"
+  trap 'rm -rf "$T"' EXIT
+  curl -fsSL --retry 3 --retry-delay 10 -o "$T/osrm.tar.gz" "$URL_BINARIOS"
+  echo "$OSRM_SHA256  $T/osrm.tar.gz" | sha256sum -c --quiet - || { echo "✖ El SHA-256 de los binarios no coincide: no instalo nada." >&2; exit 1; }
+  curl -fsSL --retry 3 --retry-delay 10 -o "$T/perfiles.tgz" "$URL_PERFILES"
+  echo "$OSRM_PERFILES_SHA256  $T/perfiles.tgz" | sha256sum -c --quiet - || { echo "✖ El SHA-256 de los perfiles no coincide: no instalo nada." >&2; exit 1; }
+  install -d -m 755 "$T/nuevo" "$T/npm"
+  tar -xzf "$T/osrm.tar.gz" -C "$T"
+  tar -xzf "$T/perfiles.tgz" -C "$T/npm"
+  for b in osrm-extract osrm-partition osrm-customize osrm-contract osrm-routed; do install -m 755 "$T/binding/$b" "$T/nuevo/$b"; done
+  for l in "$T"/binding/libtbb*.so*; do install -m 644 "$l" "$T/nuevo/"; done
+  cp -r "$T/npm/package/profiles" "$T/nuevo/perfiles"
+  printf '%s\n' "$OSRM_VERSION" >"$T/nuevo/VERSION"
+  chown -R root:root "$T/nuevo"
+  chmod -R go-w "$T/nuevo"
+  rm -rf "$P.nuevo"
+  mv "$T/nuevo" "$P.nuevo"
+  # Que arranque en esta máquina (glibc 2.36) antes de dejarlo.
+  V=$(como env LD_LIBRARY_PATH="$P.nuevo" "$P.nuevo/osrm-routed" --version 2>&1) || { echo "✖ osrm-routed no arranca en este servidor: $V" >&2; rm -rf "$P.nuevo"; exit 1; }
+  rm -rf "$P"
+  mv "$P.nuevo" "$P"
+  rm -rf "$T"
+  trap - EXIT
+  log "OSRM $V en $P."
 fi
-/opt/osrm/bin/osrm-routed --version >/dev/null
-[ -f /opt/osrm/share/osrm/profiles/car.lua ] || { echo "✖ Falta el perfil car.lua en /opt/osrm/share/osrm/profiles." >&2; exit 1; }
+install -m 644 -o root -g root "$ORIGEN/tms.lua" "$P/perfiles/tms.lua"
+ln -sfn "$OSRM_VERSION" "$B/programa/actual.nuevo"
+mv -T "$B/programa/actual.nuevo" "$B/programa/actual"
+como env LD_LIBRARY_PATH="$B/programa/actual" "$B/programa/actual/osrm-routed" --version >/dev/null
 
 log "Script de actualización y systemd"
+install -d -m 755 -o root -g root /opt/osrm
 install -m 755 -o root -g root "$ORIGEN/actualizar.sh" /opt/osrm/actualizar.sh
+[ -f /opt/osrm/actualizar.env ] || printf '# Ajustes de /opt/osrm/actualizar.sh (ver docs/deploy.md): OSRM_PBF_URL, OSRM_BBOX, HILOS.\nHILOS=%s\n' "$HILOS" >/opt/osrm/actualizar.env
 for u in osrm.service osrm-actualizar.service osrm-actualizar.timer; do
   install -m 644 -o root -g root "$ORIGEN/$u" "/etc/systemd/system/$u"
 done
@@ -74,12 +90,12 @@ systemctl daemon-reload
 systemctl enable osrm.service osrm-actualizar.timer >/dev/null 2>&1
 systemctl start osrm-actualizar.timer
 
-if [ -e "$B/actual/mapa.osrm.hsgr" ]; then
+if [ -e "$B/actual/mapa.osrm.mldgr" ] && [ "$(cat "$B/actual/VERSION_OSRM" 2>/dev/null)" = "$OSRM_VERSION" ]; then
   systemctl restart osrm.service
-  log "Ya había un mapa armado: OSRM reiniciado con la versión instalada."
+  log "Ya había un mapa armado con esta versión: OSRM reiniciado."
 else
-  log "Armando el primer mapa (baja Argentina de Geofabrik, recorta el AMBA y lo procesa)…"
-  systemctl start osrm-actualizar.service
+  log "Armando el mapa (baja Argentina de Geofabrik, recorta el AMBA y lo procesa con MLD; prioridad baja)…"
+  systemctl start osrm-actualizar.service || { journalctl -u osrm-actualizar -n 40 --no-pager -o cat >&2; exit 1; }
 fi
 
 for _ in $(seq 1 60); do curl -fs "http://127.0.0.1:5000/route/v1/driving/-58.3816,-34.6037;-58.4183,-34.6466?overview=false" >/dev/null && break; sleep 1; done

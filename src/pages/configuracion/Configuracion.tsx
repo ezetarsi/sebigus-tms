@@ -1,8 +1,8 @@
 /**
- * Configuración: los parámetros del negocio, las franjas de tráfico, el depósito, los usuarios y el
+ * Configuración: los parámetros del negocio, las franjas de tráfico, el depósito, la zona de reparto, los usuarios y el
  * estado del sistema (Odoo, mapa vial, la historia importada).
  */
-import { Building, Gauge, Server, SlidersHorizontal, Users } from 'lucide-react'
+import { Building, Gauge, Map as IconoMapa, Server, SlidersHorizontal, Users } from 'lucide-react'
 import { useState, type ReactNode } from 'react'
 import { useSesion } from '@/lib/auth'
 import { cn } from '@/lib/cn'
@@ -12,13 +12,15 @@ import { Parametros } from './Parametros'
 import { Sistema } from './Sistema'
 import { Trafico } from './Trafico'
 import { Usuarios } from './Usuarios'
+import { Zona } from './Zona'
 
-type Seccion = 'parametros' | 'trafico' | 'deposito' | 'usuarios' | 'sistema'
+type Seccion = 'parametros' | 'trafico' | 'deposito' | 'zona' | 'usuarios' | 'sistema'
 
 const SECCIONES: { id: Seccion; nombre: string; detalle: string; icono: ReactNode; soloAdmin?: boolean }[] = [
   { id: 'parametros', nombre: 'Parámetros', detalle: 'Horas, extra, carga, atención y costos', icono: <SlidersHorizontal className="size-4" /> },
   { id: 'trafico', nombre: 'Tráfico', detalle: 'Cuánto más se tarda según la hora', icono: <Gauge className="size-4" /> },
   { id: 'deposito', nombre: 'Depósito', detalle: 'De dónde salen y adónde vuelven', icono: <Building className="size-4" /> },
+  { id: 'zona', nombre: 'Zona de reparto', detalle: 'Hasta dónde llegan los camiones', icono: <IconoMapa className="size-4" /> },
   { id: 'usuarios', nombre: 'Usuarios', detalle: 'Quién entra y qué puede hacer', icono: <Users className="size-4" />, soloAdmin: true },
   { id: 'sistema', nombre: 'Sistema', detalle: 'Odoo, mapa vial e historia', icono: <Server className="size-4" /> },
 ]
@@ -77,6 +79,7 @@ export function Configuracion() {
           {actual === 'parametros' && <Parametros />}
           {actual === 'trafico' && <Trafico />}
           {actual === 'deposito' && <Deposito />}
+          {actual === 'zona' && <Zona />}
           {actual === 'usuarios' && esAdmin && <Usuarios />}
           {actual === 'sistema' && <Sistema />}
         </main>

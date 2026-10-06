@@ -10,6 +10,7 @@ import { depositos, sincronizaciones } from '../db/schema'
 import { guardarParametros, leerParametros } from '../parametros'
 import { sincronizarOdoo } from '../odoo/sincronizar'
 import { ubicarPendientes } from '../geo/ubicar'
+import { marcarZona } from '../zona'
 import { importarHistoria } from '../costos'
 import { APP_VERSION } from '../version'
 
@@ -47,7 +48,10 @@ export function sincronizarYUbicar(ctx: Contexto, origen: string) {
   sincronizando ??= sincronizarOdoo(ctx.database.db, ctx.odoo, ctx.log, origen)
     .then((r) => {
       ctx.bus.publicar({ canal: 'pedidos', tipo: 'sincronizado', datos: r })
-      void ubicarPendientes(ctx).catch((err) => ctx.log.error('Ubicando destinos', err))
+      void ubicarPendientes(ctx)
+        // Los destinos nuevos que vinieron con punto de Odoo y los recién ubicados ya se marcan solos; esto es por las dudas.
+        .then(() => marcarZona(ctx.database.db))
+        .catch((err) => ctx.log.error('Ubicando destinos', err))
       void importarHistoria(ctx).catch((err) => ctx.log.error('Costos: importando la historia de Odoo', err))
       return r
     })

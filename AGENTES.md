@@ -52,6 +52,35 @@ API_PORT=88xx WEB_PORT=51xx npx vite --port 51xx --strictPort
   CDP propio también sirve.
 - Los procesos que lances en segundo plano, matalos al terminar (por puerto/PID).
 
+## Mapa vial local (OSRM, sin el público de demostración)
+
+`scripts/osrm/local.ps1` arma y sirve un OSRM propio en esta PC, igual que el del servidor (sin compilar, sin Docker,
+sin instalar nada): baja los binarios de OSRM v26.10.0 para Windows, los perfiles y Argentina de Geofabrik (~430 MB),
+recorta el AMBA con el perfil `scripts/osrm/tms.lua` y lo sirve en `127.0.0.1:5000` con `--max-table-size 1000`.
+
+```bash
+# una vez (≈ 1 min de extract + el índice; ver abajo), y queda andando en segundo plano:
+powershell -ExecutionPolicy Bypass -File scripts/osrm/local.ps1 -Fondo -Datos C:/tms/data/osrm
+# el servidor del TMS lo usa con:
+OSRM_URL=http://127.0.0.1:5000 OSRM_DEMO=0 npx tsx server/index.ts      # (con tus otras variables)
+# medir (ruta y tabla de 150×150 del AMBA) y parar:
+powershell -ExecutionPolicy Bypass -File scripts/osrm/local.ps1 -Accion medir
+powershell -ExecutionPolicy Bypass -File scripts/osrm/local.ps1 -Accion parar -Datos C:/tms/data/osrm
+```
+
+- Los datos van fuera de git, en `data/osrm` de la copia (o donde diga `-Datos`: con `C:/tms/data/osrm` hay **una sola
+  copia para todos los worktrees**). El puerto 5000 es uno solo: si ya responde
+  `curl -s "http://127.0.0.1:5000/route/v1/driving/-58.3816,-34.6037;-58.4183,-34.6466?overview=false"`, usalo y no
+  levantes otro.
+- Repetirlo no rehace nada que ya esté (huella del archivo, el recorte y los perfiles). `-Accion preparar -Actualizar`
+  baja el OpenStreetMap más nuevo; `-Forzar` rearma igual; `-Recorte ""` arma toda la Argentina.
+- En esta PC el control de aplicaciones de Windows (Smart App Control) **bloquea `osrm-customize.exe`** (y
+  `osrm-datastore.exe`): el script se da cuenta y arma el índice con **CH** (`osrm-contract`) en vez de MLD. Las rutas
+  y los tiempos son los mismos; sólo tarda más en armarse (~16 min con 20 hilos contra segundos de MLD). En el
+  servidor va MLD.
+- Medido acá (22 núcleos, 32 GB): extract del recorte **46 s** (pico 2,4 GB), partition 8 s, contract (CH) 941 s
+  (0,8 GB); mapa 470 MB en disco y ~350 MB de RAM al servir; tabla 150×150 del AMBA **~0,2 s**, 1000×1000 ~2,3 s.
+
 ## Entregar
 
 - Commits chicos y con mensaje en castellano que diga qué cambia para la persona que lo usa.

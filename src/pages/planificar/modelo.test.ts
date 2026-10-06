@@ -5,12 +5,13 @@
 import { describe, expect, it } from 'vitest'
 import { evaluarJornada } from '@shared/optimizador/evaluar'
 import type { JornadaOpt, ParadaOpt } from '@shared/optimizador/tipos'
-import type { DestinoPlan, PedidoPlan } from '@shared/planes/tipos'
+import type { DestinoFueraDelMapa, DestinoPlan, PedidoPlan } from '@shared/planes/tipos'
 import {
   adentro,
   alternarFija,
   desdeDiasHabiles,
   filtrar,
+  filtrarFuera,
   FILTROS_INICIALES,
   indiceBusqueda,
   iguales,
@@ -167,12 +168,14 @@ describe('filtros de pendientes', () => {
     cargaMasNueva: '2026-10-05T12:00:00.000Z',
     prioridad: 1,
     noEntregados: 0,
+    fueraDeZona: false,
+    tipos: ['reparto_propio'],
     ...extra,
   })
   const destinos = [
-    d(1, { bultos: 50, esExpreso: true, nombre: 'Expreso Oliva' }),
+    d(1, { bultos: 50, esExpreso: true, nombre: 'Expreso Oliva', tipos: ['expreso'] }),
     d(2, { bultos: 5, cargaMasVieja: '2026-09-28T12:00:00.000Z', cargaMasNueva: '2026-09-28T12:00:00.000Z' }),
-    d(3, { bultos: 120 }),
+    d(3, { bultos: 120, tipos: ['reparto_propio', 'sin_transportista'] }),
   ]
   const pedidos = [{ id: 9, nombre: 'RI/00480', destinoId: 3, clienteNombre: 'MARTIGNONE CLAUDIO', venta: 'S47009', expreso: null, codigoWms: 'T16416' } as PedidoPlan]
   const indice = indiceBusqueda(destinos, pedidos)
@@ -185,9 +188,14 @@ describe('filtros de pendientes', () => {
     expect(filtrar(destinos, { ...FILTROS_INICIALES, recientes: false }, '2026-10-06', indice)).toHaveLength(3)
   })
 
-  it('expresos, bultos, búsqueda por remito o cliente, y orden', () => {
+  it('tipo de entrega, bultos, búsqueda por remito o cliente, y orden', () => {
     const todo = { ...FILTROS_INICIALES, recientes: false }
-    expect(filtrar(destinos, { ...todo, tipo: 'expresos' }, '2026-10-06', indice).map((x) => x.id)).toEqual([1])
+    expect(filtrar(destinos, { ...todo, tipo: 'expreso' }, '2026-10-06', indice).map((x) => x.id)).toEqual([1])
+    expect(filtrar(destinos, { ...todo, tipo: 'reparto_propio' }, '2026-10-06', indice).map((x) => x.id)).toEqual([3, 2])
+    expect(filtrar(destinos, { ...todo, tipo: 'sin_transportista' }, '2026-10-06', indice).map((x) => x.id)).toEqual([3])
+    // Un filtro viejo guardado en el navegador sigue andando.
+    expect(filtrar(destinos, { ...todo, tipo: 'expresos' as never }, '2026-10-06', indice).map((x) => x.id)).toEqual([1])
+    expect(filtrar(destinos, { ...todo, tipo: 'clientes' as never }, '2026-10-06', indice)).toHaveLength(3)
     expect(filtrar(destinos, { ...todo, bultosMin: 30 }, '2026-10-06', indice).map((x) => x.id)).toEqual([3, 1])
     expect(filtrar(destinos, { ...todo, texto: 'martignone' }, '2026-10-06', indice).map((x) => x.id)).toEqual([3])
     expect(filtrar(destinos, { ...todo, texto: 'RI/00480' }, '2026-10-06', indice).map((x) => x.id)).toEqual([3])
@@ -199,6 +207,26 @@ describe('filtros de pendientes', () => {
     const r = filtrar(conReintento, FILTROS_INICIALES, '2026-10-06', indice)
     expect(r.map((x) => x.id)).toEqual([4, 3, 1])
     expect(filtrar(conReintento, { ...FILTROS_INICIALES, noEntregados: true }, '2026-10-06', indice).map((x) => x.id)).toEqual([4])
+  })
+})
+
+describe('lo que no entra al mapa', () => {
+  const fuera = (id: number, motivo: DestinoFueraDelMapa['motivo'], nombre: string, transportista: string | null, carga = '2026-10-05T12:00:00.000Z'): DestinoFueraDelMapa => ({
+    motivo,
+    destino: { id, nombre, direccion: 'Calle 1', localidad: null, lat: -34.6, lng: -58.4, esExpreso: false, geoRevisar: false, geoFuente: 'georef' },
+    remitos: 1,
+    bultos: 3,
+    cargaMasVieja: carga,
+    cargaMasNueva: carga,
+    pedidos: [{ id, nombre: `R/${id}`, clienteNombre: 'Cliente', bultos: 3, tipoEntrega: motivo === 'retiro' ? 'retiro' : 'reparto_propio', transportista, fechaCarga: carga }],
+  })
+  const lista = [fuera(1, 'retiro', 'Juguetería', 'CABIFY'), fuera(2, 'fuera_de_zona', 'Rosario Centro', 'Reparto Propio'), fuera(3, 'retiro', 'Viejo', 'RETIRO', '2026-09-20T12:00:00.000Z')]
+
+  it('por motivo, con la búsqueda (también por transportista) y los últimos 3 días', () => {
+    expect(filtrarFuera(lista, FILTROS_INICIALES, '2026-10-06', 'retiro').map((x) => x.destino.id)).toEqual([1])
+    expect(filtrarFuera(lista, { ...FILTROS_INICIALES, recientes: false }, '2026-10-06', 'retiro').map((x) => x.destino.id)).toEqual([1, 3])
+    expect(filtrarFuera(lista, { ...FILTROS_INICIALES, texto: 'cabify' }, '2026-10-06').map((x) => x.destino.id)).toEqual([1])
+    expect(filtrarFuera(lista, FILTROS_INICIALES, '2026-10-06', 'fuera_de_zona').map((x) => x.destino.nombre)).toEqual(['Rosario Centro'])
   })
 })
 

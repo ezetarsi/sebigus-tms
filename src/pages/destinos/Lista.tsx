@@ -11,7 +11,7 @@ import { Cargando, Vacio } from '@/ui/Estados'
 import { Insignia } from '@/ui/Insignia'
 import { Panel } from '@/ui/Panel'
 import { Pista } from '@/ui/Pista'
-import { ESTADOS_GEO, estadoGeo, FILTROS, type FilaDestino, type Filtro } from './tipos'
+import { ESTADOS_GEO, estadoGeo, FILTROS, pasaFiltro, repiteZona, type FilaDestino, type Filtro } from './tipos'
 
 export function Lista({
   filas,
@@ -40,7 +40,7 @@ export function Lista({
   ubicando: boolean
   puedeEditar: boolean
 }) {
-  const cuenta = (f: Filtro) => todas.filter((x) => (f === 'todos' ? true : f === 'revisar' ? ['revisar', 'calle'].includes(estadoGeo(x.destino)) : f === 'sin_ubicar' ? estadoGeo(x.destino) === 'sin_ubicar' : f === 'expresos' ? x.destino.esExpreso : x.pendientes > 0)).length
+  const cuenta = (f: Filtro) => todas.filter((x) => pasaFiltro(x, f)).length
   const lista = useRef<HTMLDivElement>(null)
 
   // Al elegir desde el mapa, la fila se hace visible.
@@ -124,7 +124,18 @@ export function Lista({
                     {f.destino.esExpreso && <Truck className="size-3.5 shrink-0 text-celeste" aria-label="Expreso" />}
                   </span>
                   <span className="block truncate text-xs text-tenue">{f.destino.direccion}</span>
-                  {(e === 'revisar' || e === 'sin_ubicar') && f.destino.geoMotivo && (
+                  {f.destino.fueraDeZona && (
+                    <span className="mt-0.5 flex items-start gap-1 text-[11px] text-naranja">
+                      <AlertTriangle className="mt-px size-3 shrink-0" />
+                      <span>Fuera de la zona de reparto: no se rutea</span>
+                    </span>
+                  )}
+                  {f.retiros > 0 && (
+                    <span className="mt-0.5 block text-[11px] text-tenue">
+                      {f.retiros === f.pendientes ? 'Retiro' : `${f.retiros} de ${f.pendientes} son retiros`} · no va en camión
+                    </span>
+                  )}
+                  {(e === 'revisar' || e === 'sin_ubicar') && f.destino.geoMotivo && !(f.destino.fueraDeZona && repiteZona(f.destino.geoMotivo)) && (
                     <span className={cn('mt-0.5 flex items-start gap-1 text-[11px]', e === 'sin_ubicar' ? 'text-rojo' : 'text-naranja')}>
                       {e === 'sin_ubicar' ? <MapPinOff className="mt-px size-3 shrink-0" /> : <AlertTriangle className="mt-px size-3 shrink-0" />}
                       <span className="line-clamp-2">{f.destino.geoMotivo}</span>
