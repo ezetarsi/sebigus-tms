@@ -209,7 +209,9 @@ el arranque dice `Mapa vial: osrm`), y En vivo tiene que actualizarse solo, al i
   sudo /opt/tms/restaurar.sh /mnt/datos/tms/respaldos/<archivo>.dump
   ```
   Arma una base **nueva** con el respaldo (en una sola transacción: si falla, no cambia nada), frena el TMS, guarda la
-  base en uso como `tms_antes_<fecha>`, pone la restaurada en su lugar y vuelve a arrancar. Cuando todo anda:
+  base en uso como `tms_antes_<fecha>`, pone la restaurada en su lugar y vuelve a arrancar. Mientras cambia de base
+  apaga el respaldo de cada hora (su `pg_dump` frenaría el cambio de nombre) y, si algo falla en el medio, deja todo
+  como estaba: la base en uso con su nombre, el TMS andando y el respaldo prendido. Cuando todo anda:
   `sudo -u postgres dropdb tms_antes_<fecha>`. **No** usar `pg_restore --clean` sobre la base en uso: sólo borra lo
   que está en el respaldo, así que las tablas y claves foráneas que sumó una migración más nueva quedan, los DROP
   fallan y sale una mezcla de datos nuevos y viejos (y pg_restore termina con error).

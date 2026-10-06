@@ -41,7 +41,9 @@ describe('scripts del servidor', () => {
     const restaurar = codigo('infra/servidor/restaurar.sh')
     expect(restaurar).toMatch(/create database \$NUEVA/)
     expect(restaurar).toMatch(/pg_restore --no-owner --exit-on-error --single-transaction/)
-    expect(restaurar).toMatch(/alter database tms rename to \$ANTES/)
+    expect(restaurar).toMatch(/renombrar tms "\$ANTES"/)
+    // Lo que pasa si falla en el medio del cambio se prueba corriendo el script: scripts/restaurar.test.ts.
+    expect(restaurar).toMatch(/trap al_salir EXIT/)
     expect(codigo('scripts/deploy.sh')).toContain('sudo /opt/tms/restaurar.sh $PGBK')
     expect(codigo('infra/servidor/preparar.sh')).toContain('/opt/tms/restaurar.sh')
   })
