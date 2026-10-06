@@ -64,12 +64,15 @@ async function sembrarDeposito(ctx: Contexto) {
   if (ya.length) return
   await db.insert(depositos).values({
     nombre: 'Parque Logístico Sur (PLS)',
-    direccion: 'Ubicación a confirmar en Configuración',
-    lat: -34.6705,
-    lng: -58.4195,
+    // La dirección la dio Ezequiel (5/10/2026). Georef no tiene la numeración de esa calle en
+    // Avellaneda: el punto es el de la calle en OpenStreetMap (Dock Sud, entre Isla Maciel y Exolgan).
+    // El portón exacto se ajusta arrastrando el pin en Configuración.
+    direccion: 'Carlos Pellegrini 1101, Dock Sud, Avellaneda',
+    lat: -34.641,
+    lng: -58.355,
     principal: true,
   })
-  ctx.log.warn('Creé el depósito "Parque Logístico Sur" con una ubicación PROVISORIA: corregila en Configuración.')
+  ctx.log.warn('Creé el depósito "Parque Logístico Sur" en Carlos Pellegrini 1101, Dock Sud, con el punto de la calle: ajustá el pin al portón en Configuración.')
 }
 
 export async function startServer({ config, log }: { config: Config; log: Logger }): Promise<RunningServer> {
