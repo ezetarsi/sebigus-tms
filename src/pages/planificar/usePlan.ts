@@ -9,7 +9,8 @@
  * servidor) en cada cambio.
  *
  * La matriz y el dibujo por calle valen para las COORDENADAS con las que se pidieron: si se corrige
- * un pin o se mueve el depósito, se vuelven a pedir solos.
+ * un pin o se mueve el depósito, se vuelven a pedir solos. Si la matriz es una estimación en línea
+ * recta (el mapa vial no respondió) o no se pudo calcular, se dice y se vuelve a pedir sola.
  */
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { toast } from 'sonner'
@@ -18,13 +19,17 @@ import { contextoEvaluacion, evaluarAsignacionDia, resumir, vuelveAlDeposito } f
 import type { GeometriaVuelta, MatrizPlan, ResumenPlan } from '@shared/planes/tipos'
 import { api } from '@/lib/api'
 import { ID_PESTANA, useVivo } from '@/lib/vivo'
-import { claveDibujo, firmaPuntos, leerClaveVuelta, matrizVigente, planesGuardados, ubicaciones, type FirmaPuntos, type Ubicacion } from './modelo'
+import { claveDibujo, estadoTiempos, firmaPuntos, leerClaveVuelta, matrizVigente, planesGuardados, reintentarTiempos, ubicaciones, type EstadoMatriz, type FirmaPuntos, type Ubicacion } from './modelo'
 import { SincroPlan, type Metodo } from './sincro'
 
 export type { EstadoGuardado } from './sincro'
+export type { EstadoMatriz } from './modelo'
 
 /** Cada cuánto se vuelve a pedir un dibujo por calle que no salió (OSRM caído, destino sin punto). */
 const REINTENTO_DIBUJO_MS = 30_000
+
+/** Cada cuánto se vuelve a pedir la matriz mientras es una estimación o no se pudo calcular. */
+const REINTENTO_MATRIZ_MS = 45_000
 
 /**
  * Lo que todavía escribe la pantalla anterior de cada fecha (al irse, guarda lo pendiente). Una
@@ -52,43 +57,12 @@ export function usePlan(fecha: string) {
   })
   const { dia, error, hist, guardado, conflicto, propuesta } = useSyncExternalStore(sincro.suscribir, sincro.obtener)
   const [matriz, setMatriz] = useState<MatrizPlan | null>(null)
+  /** Cómo están los tiempos de viaje (`vez` cambia con cada respuesta: reprograma el reintento). */
+  const [estadoMatriz, setEstadoMatriz] = useState<{ estado: EstadoMatriz; vez: number }>({ estado: 'cargando', vez: 0 })
   const [geoms, setGeoms] = useState<Map<string, [number, number][]>>(() => new Map())
 
   const vivo = useRef(true)
   const diaActual = () => sincro.obtener().dia
-
-  // ── Matriz: la última que se pidió manda (una respuesta vieja que llega tarde no pisa a la nueva)
-  const pedidosMatriz = useRef(0)
-  const firmaMatriz = useRef<FirmaPuntos | null>(null)
-  const pidiendoMatriz = useRef<FirmaPuntos | null>(null)
-  const cargarMatriz = useCallback(async () => {
-    const d = diaActual()
-    if (!d) return
-    const n = ++pedidosMatriz.current
-    const firma = firmaPuntos(d)
-    pidiendoMatriz.current = firma
-    try {
-      const m = await pedir<MatrizPlan>(`/api/planes/${fecha}/matriz`)
-      if (!vivo.current || n !== pedidosMatriz.current) return
-      firmaMatriz.current = firma
-      setMatriz(m)
-    } catch (e) {
-      if (vivo.current && n === pedidosMatriz.current) toast.error(`No pude calcular los tiempos de viaje: ${(e as Error).message}`)
-    } finally {
-      if (n === pedidosMatriz.current) pidiendoMatriz.current = null
-    }
-  }, [fecha])
-
-  // Si cambian los puntos (un destino ubicado o corregido, el depósito movido) y la matriz ya no
-  // sirve, se vuelve a pedir: no depende de qué aviso llegó.
-  const firma = useMemo(() => (dia ? firmaPuntos(dia) : null), [dia?.deposito, dia?.destinos])
-  useEffect(() => {
-    if (!firma) return
-    if (matrizVigente(matriz, firmaMatriz.current, firma)) return
-    if (pidiendoMatriz.current && matrizVigente({ nodos: [...pidiendoMatriz.current.destinos.keys()] }, pidiendoMatriz.current, firma)) return
-    const t = setTimeout(() => void cargarMatriz(), matriz ? 250 : 0)
-    return () => clearTimeout(t)
-  }, [firma, matriz, cargarMatriz])
 
   // ── Dibujo por calle de las vueltas guardadas (lo que el servidor ya tiene dibujado)
   const cargarGeometria = useCallback(async () => {
@@ -109,6 +83,65 @@ export function usePlan(fecha: string) {
       /* el dibujo por calle es un lujo: sin él, líneas rectas */
     }
   }, [fecha])
+
+  // ── Matriz: la última que se pidió manda (una respuesta vieja que llega tarde no pisa a la nueva)
+  const pedidosMatriz = useRef(0)
+  const firmaMatriz = useRef<FirmaPuntos | null>(null)
+  const pidiendoMatriz = useRef<FirmaPuntos | null>(null)
+  const matrizActual = useRef<MatrizPlan | null>(null)
+  /** Ya se avisó que no se pudieron calcular (los reintentos solos no vuelven a avisar). */
+  const errorAvisado = useRef(false)
+  const cargarMatriz = useCallback(async () => {
+    const d = diaActual()
+    if (!d) return
+    const n = ++pedidosMatriz.current
+    const firma = firmaPuntos(d)
+    pidiendoMatriz.current = firma
+    // Después de un error, mientras se reintenta se ve «Calculando…».
+    setEstadoMatriz((e) => (e.estado === 'error' ? { estado: 'cargando', vez: e.vez } : e))
+    try {
+      const m = await pedir<MatrizPlan>(`/api/planes/${fecha}/matriz`)
+      if (!vivo.current || n !== pedidosMatriz.current) return
+      firmaMatriz.current = firma
+      matrizActual.current = m
+      errorAvisado.current = false
+      setMatriz(m)
+      setEstadoMatriz((e) => ({ estado: estadoTiempos(m, null), vez: e.vez + 1 }))
+    } catch (e) {
+      if (!vivo.current || n !== pedidosMatriz.current) return
+      // Si la que hay sigue sirviendo para estos puntos (un reintento de una estimada), se queda esa.
+      const actual = matrizActual.current
+      const estado = estadoTiempos(null, matrizVigente(actual, firmaMatriz.current, firma) ? actual : null)
+      if (estado === 'error' && !errorAvisado.current) toast.error(`No pude calcular los tiempos de viaje: ${(e as Error).message}`)
+      errorAvisado.current ||= estado === 'error'
+      setEstadoMatriz((x) => ({ estado, vez: x.vez + 1 }))
+    } finally {
+      if (n === pedidosMatriz.current) pidiendoMatriz.current = null
+    }
+  }, [fecha])
+
+  // Si cambian los puntos (un destino ubicado o corregido, el depósito movido) y la matriz ya no
+  // sirve, se vuelve a pedir: no depende de qué aviso llegó. Y el dibujo guardado del plan también
+  // (el servidor rehace y guarda el de los puntos nuevos, que es el que ve el chofer).
+  const firma = useMemo(() => (dia ? firmaPuntos(dia) : null), [dia?.deposito, dia?.destinos])
+  useEffect(() => {
+    if (!firma) return
+    if (matrizVigente(matriz, firmaMatriz.current, firma)) return
+    if (pidiendoMatriz.current && matrizVigente({ nodos: [...pidiendoMatriz.current.destinos.keys()] }, pidiendoMatriz.current, firma)) return
+    const t = setTimeout(() => {
+      void cargarMatriz()
+      if (matriz) void cargarGeometria()
+    }, matriz ? 250 : 0)
+    return () => clearTimeout(t)
+  }, [firma, matriz, cargarMatriz, cargarGeometria])
+
+  // Estimada en línea recta o con error: se vuelve a pedir sola en un rato (cuando OSRM vuelve, los
+  // números de la pantalla pasan a ser los de verdad, los mismos con los que guarda el servidor).
+  useEffect(() => {
+    if (!reintentarTiempos(estadoMatriz.estado)) return
+    const t = setTimeout(() => void cargarMatriz(), REINTENTO_MATRIZ_MS)
+    return () => clearTimeout(t)
+  }, [estadoMatriz, cargarMatriz])
 
   useEffect(() => {
     vivo.current = true
@@ -259,6 +292,7 @@ export function usePlan(fecha: string) {
     dia,
     error,
     matriz,
+    estadoMatriz: estadoMatriz.estado,
     geoms,
     asignacion: hist.presente,
     vista,

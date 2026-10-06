@@ -10,6 +10,7 @@ import {
   adentro,
   alternarFija,
   claveDibujo,
+  estadoTiempos,
   desdeDiasHabiles,
   filtrar,
   filtrarFuera,
@@ -28,6 +29,7 @@ import {
   planesGuardados,
   quitar,
   reemplazarVueltas,
+  reintentarTiempos,
   sumar,
   tramos,
   ubicaciones,
@@ -322,6 +324,26 @@ describe('lo que vale para ciertos puntos (matriz y dibujo por calle)', () => {
     expect(claveDibujo(dia, porId(dia), [10, 11], true)).not.toBe(antes)
     expect(leerClaveVuelta('v:10,11')).toEqual({ destinoIds: [10, 11], vuelve: true })
     expect(leerClaveVuelta('f:7')).toEqual({ destinoIds: [7], vuelve: false })
+  })
+})
+
+describe('cómo están los tiempos de viaje', () => {
+  it('si la matriz no se pudo calcular queda en error (no «Calculando…» para siempre) y se reintenta sola', () => {
+    expect(estadoTiempos(null, null)).toBe('error')
+    expect(reintentarTiempos('error')).toBe(true)
+  })
+
+  it('la estimada en línea recta se dice y se vuelve a pedir; la de verdad no', () => {
+    expect(estadoTiempos({ estimada: true }, null)).toBe('estimada')
+    expect(reintentarTiempos('estimada')).toBe(true)
+    expect(estadoTiempos({}, null)).toBe('lista')
+    expect(reintentarTiempos('lista')).toBe(false)
+    expect(reintentarTiempos('cargando')).toBe(false)
+  })
+
+  it('un reintento que falla no borra la que sigue sirviendo para estos puntos', () => {
+    expect(estadoTiempos(null, { estimada: true })).toBe('estimada')
+    expect(estadoTiempos(null, {})).toBe('lista')
   })
 })
 

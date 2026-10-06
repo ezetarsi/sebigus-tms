@@ -52,7 +52,7 @@ import { Pendientes } from './Pendientes'
 import { Segmentado, Tecla, useEvento, useRecordado } from './piezas'
 import { Ruta, type AccionesRuta } from './Ruta'
 import { TarjetaMapa } from './TarjetaMapa'
-import { pedir, usePlan } from './usePlan'
+import { pedir, usePlan, type EstadoMatriz } from './usePlan'
 
 const RX_FECHA = /^\d{4}-\d{2}-\d{2}$/
 
@@ -721,6 +721,35 @@ function PantallaPlan({ fecha }: { fecha: string }) {
   )
 }
 
+/**
+ * Cómo están los tiempos de viaje: calculándose (se ve lo guardado), estimados en línea recta (el mapa
+ * vial no respondió) o sin calcular. En los dos últimos se vuelven a pedir solos; el botón, ya.
+ */
+function AvisoTiempos({ estado, hayMatriz, alReintentar }: { estado: EstadoMatriz; hayMatriz: boolean; alReintentar: () => void }) {
+  if (estado === 'lista' || (estado === 'cargando' && hayMatriz)) return null
+  if (estado === 'cargando')
+    return (
+      <div className="mt-2 flex items-center gap-1.5 text-[11px] text-tenue" aria-live="polite">
+        <Loader2 className="size-3 animate-spin" /> Calculando los tiempos de viaje: los números son los del último guardado.
+      </div>
+    )
+  const texto =
+    estado === 'estimada'
+      ? 'Tiempos estimados en línea recta: el mapa vial no responde. Los vuelvo a pedir solos.'
+      : hayMatriz
+        ? 'No pude calcular los tiempos de los puntos nuevos: los vuelvo a pedir solos.'
+        : 'Sin tiempos de viaje: los números son los del último guardado. Los vuelvo a pedir solos.'
+  return (
+    <div className="mt-2 flex items-start gap-1.5 rounded-lg bg-naranja/10 px-2.5 py-1.5 text-[11px] text-naranja" aria-live="polite">
+      <TriangleAlert className="mt-px size-3.5 shrink-0" />
+      <span className="flex-1">{texto}</span>
+      <button type="button" className="shrink-0 font-semibold underline-offset-2 hover:underline" onClick={alReintentar}>
+        Reintentar
+      </button>
+    </div>
+  )
+}
+
 function Encabezado({
   fecha,
   dia,
@@ -778,11 +807,7 @@ function Encabezado({
           <ChevronRight className="size-4" />
         </Boton>
       </div>
-      {dia && !plan.matriz && !plan.error && (
-        <div className="mt-2 flex items-center gap-1.5 text-[11px] text-tenue" aria-live="polite">
-          <Loader2 className="size-3 animate-spin" /> Calculando los tiempos de viaje: los números son los del último guardado.
-        </div>
-      )}
+      {dia && <AvisoTiempos estado={plan.estadoMatriz} hayMatriz={!!plan.matriz} alReintentar={() => void plan.cargarMatriz()} />}
       {dia?.plan.historico && dia.referencia.length > 0 && (
         <div className="mt-2 flex gap-1.5 rounded-lg bg-celeste/10 px-2.5 py-1.5 text-[11px] text-celeste">
           <History className="mt-px size-3.5 shrink-0" />

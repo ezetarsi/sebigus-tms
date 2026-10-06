@@ -238,6 +238,25 @@ export function matrizVigente(m: Pick<MatrizPlan, 'nodos'> | null, pedida: Firma
   return true
 }
 
+/**
+ * Los tiempos de viaje: 'cargando' (todavía no hay), 'lista', 'estimada' (en línea recta: el mapa
+ * vial no respondió) o 'error' (no se pudieron calcular). Estimada y error se vuelven a pedir solas.
+ */
+export type EstadoMatriz = 'cargando' | 'lista' | 'estimada' | 'error'
+
+/**
+ * Cómo quedan los tiempos de viaje después de pedir la matriz: con la que llegó (`nueva`) o, si el
+ * pedido falló (null), con la que había si todavía sirve para estos puntos (`vigente`).
+ */
+export function estadoTiempos(nueva: Pick<MatrizPlan, 'estimada'> | null, vigente: Pick<MatrizPlan, 'estimada'> | null): EstadoMatriz {
+  const m = nueva ?? vigente
+  if (!m) return 'error'
+  return m.estimada ? 'estimada' : 'lista'
+}
+
+/** ¿Hay que volver a pedir la matriz sola en un rato? */
+export const reintentarTiempos = (e: EstadoMatriz) => e === 'estimada' || e === 'error'
+
 /** Clave del dibujo por calle de una vuelta: sus destinos, si vuelve y por qué puntos pasa. */
 export function claveDibujo(dia: { deposito: ConPunto }, destinos: Map<number, ConPunto>, destinoIds: number[], vuelve: boolean): string {
   return `${claveVuelta(destinoIds, vuelve)}@${punto(dia.deposito)};${destinoIds.map((id) => punto(destinos.get(id))).join(';')}`
