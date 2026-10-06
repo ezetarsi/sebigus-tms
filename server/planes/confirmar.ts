@@ -117,7 +117,8 @@ export async function confirmarPlan(ctx: Contexto, fecha: string, version: numbe
   const nueva = await db.transaction(async (tx) => {
     const nv = await subirVersion(tx, plan.id, version)
     await escribirAsignacion(ctx, tx, dto, asignacion, planesJ)
-    for (const j of filas) await tx.update(jornadas).set({ estado: 'confirmada', codigo: codigos.get(j.id)! }).where(eq(jornadas.id, j.id))
+    // Con las habilidades con que se validó (las del vehículo hoy): la foto de lo que se confirmó.
+    for (const j of filas) await tx.update(jornadas).set({ estado: 'confirmada', codigo: codigos.get(j.id)!, habilidades: j.habilidades }).where(eq(jornadas.id, j.id))
     const ps = await tx
       .select({ id: paradas.id })
       .from(paradas)

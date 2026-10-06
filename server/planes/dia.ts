@@ -12,6 +12,7 @@ import { motivoFueraDelMapa, TIPOS_ENTREGA, type FueraDelMapa } from '../../shar
 import type { Executor } from '../db/client'
 import { depositos, destinos, jornadas, paradas, pedidos, planes, transportistas, usuarios, vehiculos } from '../db/schema'
 import { atencionEstimada, leerParametros, type Parametros } from '../parametros'
+import { habilidadesVehiculo } from '../../shared/requisitos'
 import { fechaBA, instanteBA } from '../../shared/tiempo'
 
 export class ErrorPlan extends Error {
@@ -133,13 +134,17 @@ export async function cargarDia(db: Executor, fecha: string, usuarioId: number |
     : await db.select().from(depositos).orderBy(asc(depositos.id)).limit(1)
   if (!dep) throw new ErrorPlan(422, 'No hay depósito cargado: configuralo primero.')
 
-  const filasJ = await db
+  const leidasJ = await db
     .select({ j: jornadas, v: vehiculos, t: transportistas })
     .from(jornadas)
     .innerJoin(vehiculos, eq(vehiculos.id, jornadas.vehiculoId))
     .leftJoin(transportistas, eq(transportistas.id, vehiculos.transportistaId))
     .where(and(eq(jornadas.planId, filaPlan.id), eq(jornadas.origen, 'tms'), ne(jornadas.estado, 'cancelada')))
     .orderBy(asc(jornadas.id))
+  // Las habilidades se releen del vehículo (las de Flota más las que se deducen de su tipo: un semi es
+  // semi): si se corrigen en Flota, el sugerido, la validación y la confirmación de este plan se enteran
+  // sin sacar el camión. Lo que se copió al sumarlo (y al confirmar) queda como foto.
+  const filasJ = leidasJ.map((f) => ({ ...f, j: { ...f.j, habilidades: habilidadesVehiculo(f.v) } }))
   const jornadaIds = filasJ.map((f) => f.j.id)
 
   // La historia de Odoo de ese día (la importa Costos): sólo referencia.
