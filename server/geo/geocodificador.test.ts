@@ -5,7 +5,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { openDatabase, type Database } from '../db/client'
 import { silentLogger } from '../log'
 import { partirDireccion, variantesCalle } from './direcciones'
-import { dentroDeAmba, GeocodificadorEncadenado, mismaCalle } from './geocodificador'
+import { dentroDeAmba, GeocodificadorEncadenado, igualCalle, mismaCalle } from './geocodificador'
 
 describe('partirDireccion', () => {
   const casos: [string, Partial<ReturnType<typeof partirDireccion>>][] = [
@@ -60,6 +60,15 @@ describe('partirDireccion', () => {
     expect(variantesCalle('CARLOS M RAMIREZ').map((v) => v.texto)).toContain('CARLOS RAMIREZ')
     expect(variantesCalle('MONTE VERDE').map((v) => v.texto)).toContain('MONTEVERDE')
   })
+
+  it('con números como los escribe Georef ("9 DE JULIO", "1RO DE MAYO"), justo después de la fiel', () => {
+    expect(variantesCalle('NUEVE DE JULIO').map((v) => v.texto).slice(0, 2)).toEqual(['NUEVE DE JULIO', '9 DE JULIO'])
+    expect(variantesCalle('1 DE MAYO').map((v) => v.texto).slice(0, 2)).toEqual(['1 DE MAYO', '1RO DE MAYO'])
+    expect(variantesCalle('PRIMERO DE MAYO').map((v) => v.texto)).toContain('1RO DE MAYO')
+    expect(variantesCalle('TRES DE FEBRERO').map((v) => v.texto)).toContain('3 DE FEBRERO')
+    // Un número que no es una fecha queda como está.
+    expect(variantesCalle('DON SEGUNDO SOMBRA').map((v) => v.texto)).not.toContain('DON 2 SOMBRA')
+  })
 })
 
 describe('mismaCalle (lo que devolvió Georef de verdad)', () => {
@@ -91,9 +100,36 @@ describe('mismaCalle (lo que devolvió Georef de verdad)', () => {
     ['CALLE 11', 'CALLE 11', true],
     ['HIPOLITO IRIGOYEN', 'HIPOLITO YRIGOYEN', true],
     ['LISANDRO DE LA TORRE', 'DIAG LISANDRO DE LA TORRE', true],
+    // Los números escritos de otra forma ("1°", "1ro", "primero", "nueve"): la misma calle.
+    ['1 DE MAYO', '947 1RO DE MAYO', true],
+    ['PRIMERO DE MAYO', '947 1RO DE MAYO', true],
+    ['TRES DE FEBRERO', '3 DE FEBRERO', true],
+    ['NUEVE DE JULIO', 'AV 9 DE JULIO', true],
+    ['VEINTICINCO DE MAYO', '256 25 DE MAYO', true],
+    ['TREINTA Y TRES ORIENTALES', '33 ORIENTALES', true],
+    // …pero otro número es otra calle.
+    ['NUEVE DE JULIO', '14 DE JULIO', false],
+    ['1 DE MAYO', '256 25 DE MAYO', false],
   ]
   for (const [pedida, georef, esperado] of casos) {
     it(`${pedida} ${esperado ? '=' : '≠'} ${georef}`, () => expect(mismaCalle(pedida, georef)).toBe(esperado))
+  }
+})
+
+describe('igualCalle (se llama como la pedida, no sólo la contiene)', () => {
+  const casos: [string, string, boolean][] = [
+    ['SAN MARTIN', 'AV SAN MARTIN', true],
+    ['SAN MARTIN', 'SAN MARTIN DE TOURS', false],
+    ['SAN MARTIN', 'R DE ESCALADA DE SAN MARTIN', false],
+    ['PERON', 'PRESIDENTE PERON', false],
+    ['PERON', 'AV 125 EVA PERON', false],
+    ['EVA PERON', 'AV 125 EVA PERON', true],
+    ['HIPOLITO IRIGOYEN', 'H YRIGOYEN', true],
+    ['1 DE MAYO', '947 1RO DE MAYO', true],
+    ['CALLE 11', 'CALLE 11', true],
+  ]
+  for (const [pedida, georef, esperado] of casos) {
+    it(`${pedida} ${esperado ? '=' : '≠'} ${georef}`, () => expect(igualCalle(pedida, georef)).toBe(esperado))
   }
 })
 
@@ -107,7 +143,20 @@ const calles: Dir[] = [
   // Tres de Febrero: 25 de Mayo llega hasta el 900; con 1500 sólo está "1ro de Mayo", a 9 km.
   { calle: '256 25 DE MAYO', altura: 900, lat: -34.636, lng: -58.541, dep: 'Tres de Febrero', prov: '06' },
   { calle: '947 1RO DE MAYO', altura: 1500, lat: -34.565, lng: -58.61, dep: 'Tres de Febrero', prov: '06' },
-  { calle: 'EVA PERON', altura: 1200, lat: -34.58, lng: -58.55, dep: 'General San Martín', prov: '06' },
+  // San Martín: "PERON 1200" está en dos calles distintas, a 4 km (como en Georef de verdad).
+  { calle: 'PRESIDENTE PERON', altura: 1200, lat: -34.5628, lng: -58.5323, dep: 'General San Martín', prov: '06' },
+  { calle: 'AV 125 EVA PERON', altura: 1200, lat: -34.5713, lng: -58.5714, dep: 'General San Martín', prov: '06' },
+  { calle: 'AV 125 EVA PERON', altura: 1250, lat: -34.5717, lng: -58.571, dep: 'General San Martín', prov: '06' },
+  { calle: 'PRESIDENTE PERON', altura: 1300, lat: -34.5635, lng: -58.533, dep: 'General San Martín', prov: '06' },
+  { calle: 'AV 125 EVA PERON', altura: 1300, lat: -34.572, lng: -58.5705, dep: 'General San Martín', prov: '06' },
+  // CABA: el 2900 de "SAN MARTIN" está en la avenida y en dos calles que la contienen.
+  { calle: 'AV SAN MARTIN', altura: 2900, lat: -34.6024, lng: -58.4666, dep: 'Comuna 11', prov: '02' },
+  { calle: 'SAN MARTIN DE TOURS', altura: 2900, lat: -34.5786, lng: -58.4047, dep: 'Comuna 14', prov: '02' },
+  { calle: 'R DE ESCALADA DE SAN MARTIN', altura: 2900, lat: -34.6154, lng: -58.4782, dep: 'Comuna 11', prov: '02' },
+  // Números: Georef no encuentra "1 DE MAYO" ni "NUEVE DE JULIO" (los tiene así).
+  { calle: '9 DE JULIO', altura: 500, lat: -34.7825, lng: -58.4016, dep: 'Lomas de Zamora', prov: '06' },
+  { calle: '14 DE JULIO', altura: 500, lat: -34.766, lng: -58.3766, dep: 'Lomas de Zamora', prov: '06' },
+  { calle: '3 DE FEBRERO', altura: 1000, lat: -34.5693, lng: -58.443, dep: 'Comuna 14', prov: '02' },
   // Georef la tiene más corta que Odoo ("GRAL JOSE MARIA PIRAN").
   { calle: 'GRL PIRAN', altura: 46, lat: -34.69, lng: -58.51, dep: 'La Matanza', prov: '06' },
   // Zárate y Campana son AMBA (y el mapa vial de OSRM los tiene).
@@ -164,6 +213,7 @@ const fetchFalso: typeof fetch = async (entrada) => {
   if (url.hostname === 'nominatim.falso') {
     const texto = q.get('q') ?? ''
     if (texto.startsWith('COLECTORA ESTE')) return json([{ lat: '-34.35', lon: '-58.78', display_name: 'Colectora Este 2348, Escobar, Buenos Aires', addresstype: 'building' }])
+    if (texto.startsWith('PERON 1300,')) return json([{ lat: '-34.5721', lon: '-58.5703', display_name: 'Avenida 125 Eva Perón 1300, Villa Ballester, Partido de General San Martín, Buenos Aires', addresstype: 'building' }])
     if (texto.startsWith('BELGRANO 100, GLEW')) return json([{ lat: '-34.886', lon: '-58.383', display_name: 'Belgrano 100, Glew, Almirante Brown, Buenos Aires', addresstype: 'building' }])
     return json([])
   }
@@ -214,8 +264,33 @@ describe('GeocodificadorEncadenado', () => {
   })
 
   it('una variante más corta no acepta otra calle ("Presidente Perón" ≠ "Eva Perón")', async () => {
-    const r = await geo.geocodificar({ texto: 'Presidente Peron 1200, 1650, San Martin' })
-    expect(r).toBeNull()
+    // El 1250 sólo lo tiene Eva Perón: queda la calle pedida, sin la altura y para revisar.
+    const r = await geo.geocodificar({ texto: 'Presidente Peron 1250, 1650, San Martin' })
+    expect(r).toMatchObject({ precision: 'calle', dudosa: true, normalizada: expect.stringMatching(/^PRESIDENTE PERON/) })
+  })
+
+  it('un nombre corto que está en dos calles distintas no se adivina ("Perón": Presidente Perón y Eva Perón)', async () => {
+    const r = await geo.geocodificar({ texto: 'Peron 1200, 1650, San Martin' })
+    expect(r).toMatchObject({ fuente: 'georef', dudosa: true, motivo: expect.stringMatching(/más de una calle.*PRESIDENTE PERON.*EVA PERON/) })
+  })
+
+  it('…y Nominatim no lo resuelve: también adivina con el mismo nombre corto', async () => {
+    // Nominatim devuelve la casa en Eva Perón, pero eso no dice que la dirección sea ésa.
+    const r = await geo.geocodificar({ texto: 'Peron 1300, 1650, San Martin' })
+    expect(r).toMatchObject({ fuente: 'georef', dudosa: true, motivo: expect.stringMatching(/más de una calle/) })
+    expect(r).not.toHaveProperty('entreCalles')
+  })
+
+  it('la que se llama como la pedida manda sobre las que la contienen ("San Martín" → "AV SAN MARTIN")', async () => {
+    const r = await geo.geocodificar({ texto: 'San Martin 2900, CABA' })
+    expect(r).toMatchObject({ precision: 'exacta', dudosa: false, normalizada: expect.stringMatching(/^AV SAN MARTIN/) })
+    expect((await geo.geocodificar({ texto: 'Eva Peron 1200, 1650, San Martin' }))?.normalizada).toMatch(/EVA PERON/)
+  })
+
+  it('encuentra las calles con números escritos de otra forma ("1° de Mayo", "Nueve de Julio", "Tres de Febrero")', async () => {
+    expect(await geo.geocodificar({ texto: '1° de Mayo 1500, 1702, Ciudadela' })).toMatchObject({ precision: 'exacta', dudosa: false, normalizada: expect.stringMatching(/1RO DE MAYO/) })
+    expect(await geo.geocodificar({ texto: 'Nueve de Julio 500, Lomas de Zamora' })).toMatchObject({ precision: 'exacta', dudosa: false, normalizada: expect.stringMatching(/^9 DE JULIO/) })
+    expect(await geo.geocodificar({ texto: 'Tres de Febrero 1000, CABA' })).toMatchObject({ precision: 'exacta', dudosa: false, departamento: 'Comuna 14' })
   })
 
   it('con sólo el apellido la encuentra si es la misma calle escrita más corta', async () => {

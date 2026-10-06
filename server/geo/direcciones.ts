@@ -291,6 +291,41 @@ for (const [entera, abrev] of [
   for (const a of abrev.split(' ')) ABREVIATURAS[a] = entera
 }
 
+// ───────────────────────────── Números en los nombres ─────────────────────────────
+
+const CARDINALES: Record<string, number> = {}
+'UNO DOS TRES CUATRO CINCO SEIS SIETE OCHO NUEVE DIEZ ONCE DOCE TRECE CATORCE QUINCE DIECISEIS DIECISIETE DIECIOCHO DIECINUEVE VEINTE VEINTIUNO VEINTIDOS VEINTITRES VEINTICUATRO VEINTICINCO VEINTISEIS VEINTISIETE VEINTIOCHO VEINTINUEVE'
+  .split(' ')
+  .forEach((x, i) => (CARDINALES[x] = i + 1))
+const DECENAS: Record<string, number> = { TREINTA: 30, CUARENTA: 40, CINCUENTA: 50, SESENTA: 60, SETENTA: 70, OCHENTA: 80, NOVENTA: 90 }
+const PRIMERO = new Set(['PRIMERO', 'PRIMERA', 'PRIMER'])
+
+/**
+ * Los números de un nombre de calle en cifras, para comparar cómo lo escribe Odoo con cómo lo tiene
+ * Georef: "1RO DE MAYO" / "1 DE MAYO" / "PRIMERO DE MAYO" → "1 DE MAYO"; "NUEVE DE JULIO" → "9 DE
+ * JULIO"; "TREINTA Y TRES ORIENTALES" → "33 ORIENTALES". Una palabra suelta que es un número sólo se
+ * pasa si es una fecha (va seguida de "DE"): "DON SEGUNDO SOMBRA" o "LAS CUATRO" quedan como están.
+ */
+export function enCifras(ts: string[]): string[] {
+  const out: string[] = []
+  for (let i = 0; i < ts.length; i++) {
+    const t = ts[i]
+    const ordinal = /^(\d+)(?:RO|RA|ER|ERA|DO|DA|TO|TA|MO|MA|VO|VA|NO|NA)$/.exec(t)
+    if (ordinal) out.push(String(Number(ordinal[1])))
+    else if (DECENAS[t] && ts[i + 1] === 'Y' && (CARDINALES[ts[i + 2]] ?? 10) < 10) {
+      out.push(String(DECENAS[t] + CARDINALES[ts[i + 2]]))
+      i += 2
+    } else if (ts[i + 1] === 'DE' && (CARDINALES[t] || DECENAS[t] || PRIMERO.has(t))) out.push(String(CARDINALES[t] ?? DECENAS[t] ?? 1))
+    else out.push(t)
+  }
+  return out
+}
+
+/** Cómo escribe Georef los números de un nombre: "NUEVE DE JULIO" → "9 DE JULIO"; el 1 de las fechas, "1RO DE MAYO". */
+function comoGeoref(ts: string[]): string[] {
+  return enCifras(ts).map((x, i, xs) => (x === '1' && xs[i + 1] === 'DE' ? '1RO' : x))
+}
+
 /** Lo que viene después de la altura y no es una dirección. */
 const RX_RUIDO =
   /\b(PISO|P|PB|PA|DTO|DPTO|DEPTO|DEPARTAMENTO|DEP|UF|U F|UNIDAD FUNCIONAL|UNIDAD|LOCAL|LOC|OF|OFICINA|TIMBRE|TORRE|BLOCK|MODULO|MOD|NAVE|GALPON|DEPOSITO|DEP|PORTON|PUERTA|LOTE|MZ|MZA|MANZANA|CASA|BARRIO PRIVADO|CC|COUNTRY|PARCELA|ENTRADA|INTERNO|INT)\b/
@@ -540,6 +575,8 @@ export function variantesCalle(nombre: string): { texto: string; suelta: boolean
     if (s && !out.some((o) => o.texto === s)) out.push({ texto: s, suelta })
   }
   agregar(t)
+  // Georef no encuentra "NUEVE DE JULIO" ni "1 DE MAYO": los tiene como "9 DE JULIO" y "1RO DE MAYO".
+  agregar(comoGeoref(t))
   const sinTitulos = t.filter((x, i) => !TITULOS.has(x) || i === t.length - 1)
   agregar(sinTitulos)
   const conIniciales = sinTitulos.filter((x) => x.length > 1 || esNumero(x))

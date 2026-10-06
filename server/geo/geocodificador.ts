@@ -11,24 +11,32 @@
  *     "Tte. Gral."), sin iniciales, y por último sólo el apellido. Lo que devuelve Georef tiene que
  *     ser esa calle (mismaCalle): "GRL PIRAN" por "Gral. José María Pirán" sí; otra calle que sólo
  *     comparte una palabra ("1ro de Mayo" por "25 de Mayo", "Martín Fierro" por "San Martín") nunca.
- *  3. Dudas: sin altura (sólo la calle), adivinando la zona, fuera del AMBA. Lo adivinado nunca sale
- *     como seguro: las dudosas las revisa una persona en Destinos.
+ *     Si ninguna se llama como la pedida y hay más de una calle que la contiene ("PERON": "PRESIDENTE
+ *     PERON" y "EVA PERON"), no se elige: queda dudosa con las dos.
+ *  3. Dudas: sin altura (sólo la calle), adivinando la zona, entre varias calles, fuera del AMBA. Lo
+ *     adivinado nunca sale como seguro: las dudosas las revisa una persona en Destinos.
  */
 import { eq } from 'drizzle-orm'
 import type { Db } from '../db/client'
 import { geocache } from '../db/schema'
 import type { Logger } from '../log'
-import { ABREVIATURAS, partirDireccion as partir, plano, PROVINCIAS, TITULOS, variantesCalle, type DireccionPartida } from './direcciones'
+import { ABREVIATURAS, enCifras, partirDireccion as partir, plano, PROVINCIAS, TITULOS, variantesCalle, type DireccionPartida } from './direcciones'
 import type { CandidatoGeo, DireccionGeo, Geocodificador, LatLng, PrecisionGeo, ResultadoGeo } from './tipos'
 import { metrosEntre } from './motores'
 
-/** Lo que devuelve un proveedor: además, los otros lugares posibles (para la segunda opinión). */
-type ResultadoInterno = ResultadoGeo & { alternativas?: LatLng[] }
+/** Un lugar posible y cómo lo llama el proveedor. */
+type Alternativa = LatLng & { normalizada?: string }
+
+/**
+ * Lo que devuelve un proveedor: además, los otros lugares posibles (para la segunda opinión) y si la
+ * duda es entre calles distintas (entonces Nominatim no la resuelve: también busca por el nombre corto).
+ */
+type ResultadoInterno = ResultadoGeo & { alternativas?: Alternativa[]; entreCalles?: boolean }
 
 export { plano } from './direcciones'
 
 /** Versión de las reglas: un resultado del caché de otra versión se vuelve a calcular. */
-export const VERSION_GEO = 3
+export const VERSION_GEO = 4
 
 /** Lo que entendemos de una dirección de Odoo (lo usa la sincronización para el destino). */
 export type { DireccionPartida } from './direcciones'
@@ -132,11 +140,12 @@ const TIPOS_VIA = new Set(['AV', 'CALLE', 'PJE', 'DIAG', 'BV'])
 /**
  * Las palabras de un nombre de calle para compararlo: sin lo que va entre paréntesis ("OSCAR BONAVENA
  * (EX ELIA)"), el tipo de vía ni los artículos, y con las abreviaturas enteras ("STA" → "SANTA").
- * `propias` además sin el código que Georef antepone a algunas ("947 1RO DE MAYO", "CALLE 54
- * MITRE"); un número seguido de "DE" no es código, es el nombre ("25 DE MAYO").
+ * Los números, en cifras ("1RO DE MAYO", "PRIMERO DE MAYO" → "1 DE MAYO"; "NUEVE DE JULIO" → "9 DE
+ * JULIO"). `propias` además sin el código que Georef antepone a algunas ("947 1RO DE MAYO", "CALLE
+ * 54 MITRE"); un número seguido de "DE" no es código, es el nombre ("25 DE MAYO").
  */
 function palabrasDeCalle(nombre: string): { todas: string[]; propias: string[] } {
-  let t = plano(nombre.replace(/\([^)]*\)/g, ' ')).split(' ').filter(Boolean)
+  let t = enCifras(plano(nombre.replace(/\([^)]*\)/g, ' ')).split(' ').filter(Boolean))
   while (t.length > 1 && TIPOS_VIA.has(t[0])) t = t.slice(1)
   const codigo = t.length > 1 && /^\d+$/.test(t[0]) && t[1] !== 'DE' && t[1] !== 'DEL'
   const utiles = (xs: string[]) => xs.filter((x) => !IGNORAR.has(x)).map((x) => ABREVIATURAS[x] ?? x)
@@ -187,13 +196,25 @@ export function mismaCalle(buscada: string, encontrada: string): boolean {
 }
 
 /**
+ * ¿Georef la llama igual que la dirección? Las mismas palabras de los dos lados (con abreviaturas,
+ * iniciales y números en cifras), sin el tipo de vía ni el código de Georef: "AV SAN MARTIN" es "SAN
+ * MARTIN" y "947 1RO DE MAYO" es "1 DE MAYO"; "SAN MARTIN DE TOURS" o "PRESIDENTE PERON" (por "PERON")
+ * la contienen, pero no son iguales.
+ */
+export function igualCalle(buscada: string, encontrada: string): boolean {
+  const o = palabrasDeCalle(buscada).todas
+  const g = palabrasDeCalle(encontrada).propias
+  return o.length > 0 && g.length > 0 && todasEn(o, g) && todasEn(g, o)
+}
+
+/**
  * Qué tan bien el nombre de calle de Georef corresponde a lo buscado: cuántas palabras buscadas
  * aparecen (las de más restan un poco). null = no es esa calle (Georef a veces devuelve parecidas:
  * ROLON → COLON).
  */
 function puntajeCalle(buscada: string, encontrada: string, suelta: boolean): number | null {
-  const q = plano(buscada).split(' ').filter((x) => !IGNORAR.has(x))
-  const c = plano(encontrada).split(' ').filter((x) => !IGNORAR.has(x))
+  const q = enCifras(plano(buscada).split(' ')).filter((x) => x && !IGNORAR.has(x))
+  const c = enCifras(plano(encontrada).split(' ')).filter((x) => x && !IGNORAR.has(x))
   if (!q.length) return 0
   // También pegadas de a dos: "D ONOFRIO" = "DONOFRIO".
   const pegadas = c.slice(1).map((y, i) => c[i] + y)
@@ -246,6 +267,9 @@ export class GeocodificadorEncadenado implements Geocodificador {
         this.log.warn(`Geocodificación con ${proveedor} falló para "${d.texto}"`, (err as Error).message)
       }
       if (r && !r.dudosa) break
+      // Dudó entre calles distintas ("PERON": la de Eva o la de Juan D.): Nominatim también adivinaría
+      // con el mismo nombre corto ("PERON 2282, CABA" lo manda a Eva Perón y el CP dice Balvanera).
+      if (r?.entreCalles) break
       // Georef dudó: Nominatim de segunda opinión. Si Georef sólo tenía la calle y Nominatim la casa,
       // gana Nominatim; si Georef dudaba entre varios lugares y Nominatim cae en uno, es ése.
       if (r?.dudosa && proveedor === 'georef' && this.opciones.orden.includes('nominatim')) {
@@ -258,12 +282,15 @@ export class GeocodificadorEncadenado implements Geocodificador {
         if (n && !n.dudosa) {
           const confirmada = (r.alternativas ?? [r]).find((a) => metrosEntre(a, n) < 400)
           if (r.precision !== 'exacta') r = n
-          else if (confirmada) r = { ...r, lat: confirmada.lat, lng: confirmada.lng, dudosa: false, motivo: (r.alternativas?.length ?? 0) > 1 ? 'Georef la encontraba en más de un lugar; Nominatim confirmó éste.' : 'Nominatim confirmó el punto de Georef.' }
+          else if (confirmada) r = { ...r, lat: confirmada.lat, lng: confirmada.lng, normalizada: confirmada.normalizada ?? r.normalizada, dudosa: false, motivo: (r.alternativas?.length ?? 0) > 1 ? 'Georef la encontraba en más de un lugar; Nominatim confirmó éste.' : 'Nominatim confirmó el punto de Georef.' }
         }
         break
       }
     }
-    if (r) delete r.alternativas
+    if (r) {
+      delete r.alternativas
+      delete r.entreCalles
+    }
     if (r && !dentroDeAmba(r.lat, r.lng) && !r.dudosa) r = { ...r, dudosa: true, motivo: 'Queda fuera del AMBA: ¿es una entrega por expreso?' }
     if (r || !fallo) {
       const fuente = r?.fuente ?? 'ninguno'
@@ -345,7 +372,8 @@ export class GeocodificadorEncadenado implements Geocodificador {
     if (!p.nombreCalle) return null
     const zonas = await this.zonas(p)
     const variantes = variantesCalle(p.nombreCalle)
-    type Hallazgo = { g: GeorefDireccion; zona: Zona; varias: boolean; puntaje: number; alternativas: LatLng[] }
+    /** `calles`: si ninguna se llama como la pedida, las distintas que la contienen (más de una = no se sabe cuál). */
+    type Hallazgo = { g: GeorefDireccion; zona: Zona; varias: boolean; calles: string[]; puntaje: number; alternativas: Alternativa[] }
     const conAltura: Hallazgo[] = []
 
     // Con altura (o entre calles): por zona, de la variante más fiel a la más suelta. Sin altura no se
@@ -365,12 +393,22 @@ export class GeocodificadorEncadenado implements Geocodificador {
           .filter((o): o is { g: GeorefDireccion; puntaje: number } => o.puntaje != null)
           .sort((a, b) => b.puntaje - a.puntaje)
         if (!ordenados.length) continue
-        const mejor = ordenados[0]
-        // ¿Otra calle distinta, igual de parecida y lejos? Entonces no se sabe cuál es.
+        // La que se llama como la pedida manda sobre las que sólo la contienen: "AV SAN MARTIN" y no
+        // "SAN MARTIN DE TOURS" ni "R DE ESCALADA DE SAN MARTIN" (las tres tienen el 2900 en CABA).
+        const iguales = ordenados.filter((o) => igualCalle(p.nombreCalle, o.g.calle_nombre ?? ''))
+        const elegibles = iguales.length ? iguales : ordenados
+        const mejor = elegibles[0]
+        const lejos = (o: { g: GeorefDireccion }) => metrosEntre(punto(o.g), punto(mejor.g)) > 300
+        // ¿La misma calle, igual de parecida, en otro lugar? Entonces no se sabe cuál es.
         // (Georef a veces repite el mismo punto o los dos lados de la calle: eso está a metros.)
-        const parejos = ordenados.filter((o) => o.puntaje >= mejor.puntaje - 0.01)
-        const varias = parejos.some((o) => metrosEntre(punto(o.g), punto(mejor.g)) > 300)
-        conAltura.push({ g: mejor.g, zona, varias, puntaje: mejor.puntaje, alternativas: parejos.map((o) => punto(o.g)) })
+        const parejos = elegibles.filter((o) => o.puntaje >= mejor.puntaje - 0.01)
+        const varias = parejos.some(lejos)
+        // Ninguna se llama como la pedida y otra calle que también la contiene está en otro lado
+        // ("PERON 1200": "PRESIDENTE PERON" y "AV 125 EVA PERON"): elegir una sería adivinar.
+        const otras = iguales.length ? [] : ordenados.filter(lejos)
+        const calles = [...new Set([mejor, ...otras].map((o) => o.g.calle_nombre ?? ''))]
+        const posibles = calles.length > 1 ? [mejor, ...otras] : parejos
+        conAltura.push({ g: mejor.g, zona, varias, calles, puntaje: mejor.puntaje, alternativas: posibles.map((o) => ({ ...punto(o.g), normalizada: o.g.nomenclatura })) })
         break
       }
       // Con la zona dicha por la dirección alcanza el primero; si se adivinó, se prueban todas.
@@ -388,6 +426,7 @@ export class GeocodificadorEncadenado implements Geocodificador {
           alternativas: conAltura.flatMap((c) => c.alternativas),
         }
       }
+      if (h.calles.length > 1) return { ...r, dudosa: true, entreCalles: true, motivo: `Hay más de una calle que puede ser "${p.nombreCalle}" (${h.calles.join(', ')}): confirmá cuál es.`, alternativas: h.alternativas }
       if (h.varias) return { ...r, dudosa: true, motivo: 'Georef la encuentra en más de un lugar: confirmá cuál es.', alternativas: h.alternativas }
       if (h.zona.adivinada && h.zona.provincia === '06') return { ...r, dudosa: true, motivo: 'La dirección no dice el partido.' }
       if (p.entre) return { ...r, dudosa: false, motivo: `Ubicada en la esquina (${h.g.nomenclatura}).` }
