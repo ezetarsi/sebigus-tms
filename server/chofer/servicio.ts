@@ -7,7 +7,7 @@
  * `operaciones_chofer`; si vuelve a llegar, se responde lo mismo sin tocar nada. Las posiciones no
  * pasan por esa tabla: el índice único (jornada, hora) ya las deduplica.
  */
-import { and, asc, eq, gte, inArray, lte, max, ne, notInArray, sql } from 'drizzle-orm'
+import { and, asc, eq, gt, gte, inArray, isNotNull, lte, max, ne, notInArray, sql } from 'drizzle-orm'
 import type { Contexto } from '../contexto'
 import type { Db, Executor, Tx } from '../db/client'
 import { depositos, destinos, dispositivos, eventos, gastos, jornadas, latidos, operacionesChofer, paradas, pedidos, planes, posiciones, transportistas, vehiculos } from '../db/schema'
@@ -206,6 +206,29 @@ function coords(op: Coordenadas) {
 }
 
 /**
+ * ¿Esa parada ya se cerró con una marca MÁS NUEVA (otra entrega o "no pude", con la hora del teléfono posterior)?
+ * Pasa con dos teléfonos en la misma jornada, o con uno que se quedó sin batería con la cola llena: lo que llega
+ * último no es lo último que pasó. Lo viejo no pisa lo nuevo (ni en los remitos ni en Odoo).
+ */
+async function hayMarcaMasNueva(tx: Tx, jornadaId: number, paradaId: number, opId: string, ts: Date): Promise<boolean> {
+  const [otra] = await tx
+    .select({ id: operacionesChofer.id })
+    .from(operacionesChofer)
+    .where(
+      and(
+        eq(operacionesChofer.jornadaId, jornadaId),
+        eq(operacionesChofer.paradaId, paradaId),
+        inArray(operacionesChofer.tipo, ['entregada', 'no_entregada']),
+        ne(operacionesChofer.id, opId),
+        gt(operacionesChofer.ts, ts),
+        isNotNull(operacionesChofer.resultado),
+      ),
+    )
+    .limit(1)
+  return !!otra
+}
+
+/**
  * Aplica una operación del chofer una sola vez. `foto` es opcional (entregada, no entregada, gasto).
  */
 export async function procesarOperacion(ctx: Contexto, jornadaId: number, op: OpServidor, foto?: File | null): Promise<ResultadoOp> {
@@ -241,7 +264,8 @@ export async function procesarOperacion(ctx: Contexto, jornadaId: number, op: Op
         if (!estaCerrada(p.estado)) {
           await tx
             .update(paradas)
-            .set({ estado: 'en_destino', llegadaReal: p.llegadaReal ?? ts, ...coords(op) })
+            // Dos teléfonos: vale la llegada más temprana, llegue en el orden que llegue.
+            .set({ estado: 'en_destino', llegadaReal: p.llegadaReal && p.llegadaReal <= ts ? p.llegadaReal : ts, ...coords(op) })
             .where(eq(paradas.id, p.id))
           // Si había otra "en camino", ya no.
           await tx.update(paradas).set({ estado: 'pendiente' }).where(and(eq(paradas.jornadaId, jornadaId), eq(paradas.estado, 'en_camino'), ne(paradas.id, p.id)))
@@ -254,6 +278,11 @@ export async function procesarOperacion(ctx: Contexto, jornadaId: number, op: Op
       case 'entregada': {
         j = await iniciarSiHaceFalta(tx, j, ts, ef)
         const p = await paradaDeJornada(tx, jornadaId, op.paradaId)
+        if (await hayMarcaMasNueva(tx, jornadaId, p.id, op.id, ts)) {
+          await bitacora(tx, jornadaId, 'chofer.marca_vieja', 'parada', p.id, { ts, tipo: op.tipo, receptor: op.receptor ?? null, quedo: p.estado })
+          resultado = { ok: true, repetida: false, estado: p.estado, paradaId: p.id }
+          break
+        }
         // Lo que Odoo anuló no se entrega ni cuenta: queda anulado.
         const remitos = await tx
           .select({ id: pedidos.id, bultos: pedidos.bultos })
@@ -300,6 +329,11 @@ export async function procesarOperacion(ctx: Contexto, jornadaId: number, op: Op
       case 'no_entregada': {
         j = await iniciarSiHaceFalta(tx, j, ts, ef)
         const p = await paradaDeJornada(tx, jornadaId, op.paradaId)
+        if (await hayMarcaMasNueva(tx, jornadaId, p.id, op.id, ts)) {
+          await bitacora(tx, jornadaId, 'chofer.marca_vieja', 'parada', p.id, { ts, tipo: op.tipo, motivo: op.motivo, quedo: p.estado })
+          resultado = { ok: true, repetida: false, estado: p.estado, paradaId: p.id }
+          break
+        }
         const archivo = foto ? await guardarFoto(ctx, jornadaId, `parada-${p.id}-${op.id}`, foto) : null
         await tx
           .update(paradas)
