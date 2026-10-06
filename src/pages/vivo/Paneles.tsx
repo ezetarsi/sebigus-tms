@@ -35,7 +35,8 @@ import {
 } from 'lucide-react'
 import { useMemo, useState } from 'react'
 import { cn } from '@/lib/cn'
-import { duracion, hhmm, pesos, pesosCorto } from '@/lib/formato'
+import { duracion, hhmm, pesosCorto } from '@/lib/formato'
+import { pesosExactos } from '../chofer/numeros'
 import { Insignia } from '@/ui/Insignia'
 import { TIPOS_GASTO, type AlertaVivo, type DetalleJornada, type JornadaVivo } from '@shared/chofer'
 import { TEXTO_ESTADO } from '@shared/seguimiento'
@@ -460,7 +461,7 @@ export function PanelCamion({
           </Dato>
           {d && d.gastos.length > 0 && (
             <Dato icono={<Receipt className="size-3.5" />} etiqueta="Gastos del chofer">
-              <span className="numeros font-semibold">{pesos(d.gastos.reduce((s, g) => s + g.importe, 0))}</span>
+              <span className="numeros font-semibold">{pesosExactos(d.gastos.reduce((s, g) => s + g.importe, 0))}</span>
               <ul className="mt-0.5 space-y-0.5">
                 {d.gastos.map((g) => (
                   <li key={g.id} className="flex items-baseline gap-1.5">
@@ -469,7 +470,7 @@ export function PanelCamion({
                       {TIPO_GASTO[g.tipo] ?? g.tipo}
                       {g.nota ? <span className="text-suave"> · {g.nota}</span> : null}
                     </span>
-                    <span className="numeros ml-auto shrink-0">{pesos(g.importe)}</span>
+                    <span className="numeros ml-auto shrink-0">{pesosExactos(g.importe)}</span>
                     {g.foto ? (
                       <a href={g.foto} target="_blank" rel="noreferrer" className="inline-flex shrink-0 items-center gap-0.5 text-celeste hover:underline" title="Ver la foto del ticket">
                         <Camera className="size-3" /> ticket

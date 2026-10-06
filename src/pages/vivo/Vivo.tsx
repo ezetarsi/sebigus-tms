@@ -142,8 +142,8 @@ export function Vivo() {
         <Encuadre detalles={v.detalles} visibles={visibles.map((j) => j.id)} seleccion={seleccion} deposito={v.estado?.deposito ?? null} margen={{ top: 70, bottom: seleccion != null ? 350 : 70, left: margenIzq, right: margenDer }} seguir={seguir} />
       </Mapa>
 
-      {/* Arriba: capas, repetir y pantalla de control */}
-      <div className={cn('absolute top-3 z-20 flex items-center gap-2', control ? 'left-4' : 'left-[404px]')}>
+      {/* Arriba: capas, repetir y pantalla de control (en la de control no se mete debajo del panel de la derecha: baja de línea). */}
+      <div className={cn('absolute top-3 z-20 flex items-center gap-2', control ? 'left-4 flex-wrap' : 'left-[404px]')} style={control ? { right: margenDer + 8 } : undefined}>
         {control && <RelojControl fecha={fecha} conectado={v.conectado} />}
         <BotonCapas capas={capas} cambiar={cambiarCapas} />
         <button
@@ -164,7 +164,7 @@ export function Vivo() {
             <KpiLinea etiqueta="Extra" valor={kpi.extra ? pesosCorto(kpi.extra) : '$ 0'} tono={kpi.extra ? 'text-rojo' : 'text-verde'} />
           </div>
         )}
-        {control && hayFiltros(filtros) && (
+        {control && hayFiltros(filtros) && v.jornadas.length > 0 && (
           // En la pantalla de control no se ven los filtros: que se sepa que hay y se puedan sacar.
           <button onClick={limpiarFiltros} className="vidrio flex h-9 items-center gap-1.5 rounded-xl px-3 text-xs font-medium text-magenta shadow-flota" title="Sacar los filtros">
             <Filter className="size-3.5" /> Filtrado: {visibles.length} de {v.jornadas.length} · Limpiar
