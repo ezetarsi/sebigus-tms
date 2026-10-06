@@ -85,6 +85,27 @@ describe('feed de alertas', () => {
     expect(armarFeed([sin], v2).map((a) => a.clave)).not.toContain('hito:7:noplan:500')
   })
 
+  it('el corte que volvió (o el desvío que terminó) es UNA fila: la alerta resuelta no queda al lado, igual que después de recargar', () => {
+    // Durante el corte: el hueco abierto y la alerta del camión, una fila.
+    const enCorte = detalle([hito('hueco:1000', 'sin_senal', 1000, null, { minutos: 3 }), hito('desvio:100', 'desvio', 100, null, { metrosMax: 1000 })])
+    let v = conAlertasDelEstado(new Map(), [jornada([alerta('Sin señal hace 3 min', 'atencion', 'sin_senal', T(1000)), alerta('Se desvió de la ruta', 'atencion', 'desvio', T(100))])], T(1180), ms(1180))
+    expect(armarFeed([enCorte], v)).toHaveLength(2)
+    // Vuelve la señal: el servidor borra el hueco y deja lo que pasó (llegaron los puntos juntos); el desvío terminó.
+    const volvio = detalle([hito('senal:1004', 'sin_senal', 1004, 1176, { recuperado: true, puntos: 31 }), hito('desvio:100', 'desvio', 100, 400, { metrosMax: 1000, minutos: 5 })])
+    // El estado todavía trae la alerta (se arma cada 20 s) y después la suelta: siempre una fila por cada cosa.
+    expect(armarFeed([volvio], v).map((a) => a.clave)).toEqual(['hito:7:senal:1004', 'hito:7:desvio:100'])
+    v = conAlertasDelEstado(v, [jornada([])], T(1200), ms(1200))
+    const feed = armarFeed([volvio], v)
+    expect(feed.map((a) => [a.clave, a.activa])).toEqual([
+      ['hito:7:senal:1004', false],
+      ['hito:7:desvio:100', false],
+    ])
+    expect(feed.map((a) => a.texto)).toEqual(armarFeed([volvio], conAlertasDelEstado(new Map(), [jornada([])], T(1200), ms(1200))).map((a) => a.texto))
+    // Un desvío nuevo (más tarde) no es el de antes: es otra fila.
+    const otro = conAlertasDelEstado(v, [jornada([alerta('Se desvió de la ruta', 'atencion', 'desvio', T(1500))])], T(1510), ms(1510))
+    expect(armarFeed([volvio], otro).filter((a) => a.activa).map((a) => a.clave)).toEqual(['alerta:7:desvio'])
+  })
+
   it('un aviso sin clave no es una alerta que sigue (la no entrega sale de la parada)', () => {
     const v = conAlertaDelEvento(new Map(), 7, { nivel: 'info', texto: 'No pudo entregar en Kiosco', ts: T(5) })
     expect(v.size).toBe(0)

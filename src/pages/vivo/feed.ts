@@ -10,7 +10,8 @@
  *  - Las alertas activas de cada camión (el estado de cada 20 s y el SSE al instante): una fila por
  *    alerta (jornada y tipo) que se actualiza en el lugar, aunque cambie el número ("Va 46 min…",
  *    "45"…) o el nivel. Si hay un hito que es esa misma alerta (el desvío que sigue), es esa fila.
- *    Resuelta, queda unos minutos apagada y se va: no quedan alertas viejas que ya no aplican.
+ *    Resuelta, queda unos minutos apagada y se va: no quedan alertas viejas que ya no aplican (y si
+ *    es un hito que ya terminó, el corte que volvió o el desvío, es la fila de ese hito: no una más).
  */
 import { textoMotivo, type DetalleJornada, type JornadaVivo, type NivelAlerta } from '@shared/chofer'
 
@@ -46,6 +47,8 @@ export type AlertasVivas = Map<string, AlertaViva>
 /** Una alerta resuelta queda en el feed (apagada) este rato y se va. */
 export const GRACIA_RESUELTA_MS = 3 * 60_000
 const MAX = 200
+/** Una alerta y un hito del mismo tipo que empiezan con esta diferencia son lo mismo (la alerta cuenta desde el último dato; el hito, desde el primero que llegó tarde). */
+const MARGEN_MISMO_MS = 90_000
 
 /** Lo que trae el estado del día: las alertas que están, al día; las que ya no, resueltas (y, pasado un rato, afuera). */
 export function conAlertasDelEstado(vivas: AlertasVivas, jornadas: JornadaVivo[], ahoraServidor: string | null, ahora = Date.now()): AlertasVivas {
@@ -178,6 +181,15 @@ export function armarFeed(detalles: Iterable<DetalleJornada>, vivas: AlertasViva
     }
     // Lo de fuera de secuencia ya está, parada por parada.
     if (d.hitos.some((h) => h.tipo === 'fuera_de_secuencia')) for (const a of suyas) if (a.tipo === 'fuera_de_secuencia') unidas.add(a.clave)
+    // Una alerta que ya terminó (o que el estado todavía no soltó) y es un hito del mismo tipo en el
+    // mismo momento (el corte que ya volvió, el desvío que ya terminó) es la fila de ese hito: no queda
+    // otra "resuelta" al lado (y después de recargar se ve lo mismo).
+    for (const a of vivas.values()) {
+      if (a.jornadaId !== d.id || unidas.has(a.clave) || !HITO_DE_ALERTA[a.tipo]) continue
+      const t = Date.parse(a.desde)
+      const esa = d.hitos.some((h) => h.tipo === HITO_DE_ALERTA[a.tipo] && Date.parse(h.ts) - MARGEN_MISMO_MS <= t && t <= (h.hasta ? Date.parse(h.hasta) : Infinity) + MARGEN_MISMO_MS)
+      if (esa) unidas.add(a.clave)
+    }
     for (const p of d.paradas) {
       if (p.estado !== 'no_entregada') continue
       const ts = p.salidaReal ?? p.llegadaReal
