@@ -470,9 +470,11 @@ function PantallaPlan({ fecha }: { fecha: string }) {
           ? 'Clic: ver su camión · clic derecho: más opciones'
           : 'Clic: elegir a qué camión va'
 
+  // Los +/− y la atribución del mapa van arriba de la línea de tiempo (y a la izquierda de la ruta). Con
+  // `!`: el CSS de MapLibre entra sin capa y, si no, le gana a las utilidades de Tailwind.
   return (
     <div
-      className="relative h-full w-full overflow-hidden [&_.maplibregl-ctrl-bottom-right]:right-[var(--derecha)] [&_.maplibregl-ctrl-bottom-right]:bottom-[var(--abajo)] [&_.maplibregl-ctrl-bottom-right]:transition-all"
+      className="relative h-full w-full overflow-hidden [&_.maplibregl-ctrl-bottom-right]:right-[var(--derecha)]! [&_.maplibregl-ctrl-bottom-right]:bottom-[var(--abajo)]! [&_.maplibregl-ctrl-bottom-right]:transition-all"
       style={estiloMapa}
     >
       <Mapa
