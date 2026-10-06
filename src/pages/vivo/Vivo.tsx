@@ -25,7 +25,7 @@ import { useAhora, useEnVivo } from './datos'
 import { eleccionFecha, fechaVisible, useHoy } from './dia'
 import { claveListas, encuadraSolo, puntosDelDia, REENCUADRE_CONTROL_MS } from './encuadre'
 import { fotoEn, kpiEn, rangoRepeticion, type FotoRepeticion } from './repetir'
-import { filtrar, hayFiltros, sanearFiltros, useCapas, useFiltros } from './filtros'
+import { filtrar, grupoDe, hayFiltros, sanearFiltros, useCapas, useFiltros } from './filtros'
 import { CapasVivo } from './MapaVivo'
 import { BarraFiltros, BarraRepetir, BotonCapas, ListaAlertas, PanelCamion, TarjetaCamion, type Apretada } from './Paneles'
 
@@ -47,7 +47,19 @@ export function Vivo() {
   // Otro día (la medianoche o el calendario): lo que se estaba repitiendo era del anterior.
   useEffect(() => setRepetir(null), [fecha])
 
-  const visibles = useMemo(() => filtrar(v.jornadas, filtros), [v.jornadas, filtros])
+  // Repitiendo el día: cómo estaba cada camión a esa hora. La lista, los números de arriba y los estados
+  // del filtro (cuántos hay en cada uno, y a quiénes muestra tocar uno) siguen esa hora, no la de ahora.
+  const tRepetir = repetir?.t ?? null
+  const fotos = useMemo(() => (tRepetir == null ? null : new Map(v.jornadas.map((j) => [j.id, fotoEn(j, v.detalles.get(j.id), tRepetir)]))), [tRepetir, v.jornadas, v.detalles])
+  const grupoVisto = useCallback((j: JornadaVivo) => fotos?.get(j.id)?.grupo ?? grupoDe(j), [fotos])
+  // Repitiendo, el estado cambia con la hora: la lista es la misma mientras no cambie quién entra.
+  const claveVisibles = filtrar(v.jornadas, filtros, grupoVisto)
+    .map((j) => j.id)
+    .join(',')
+  const visibles = useMemo(() => {
+    const ids = new Set(claveVisibles ? claveVisibles.split(',').map(Number) : [])
+    return v.jornadas.filter((j) => ids.has(j.id))
+  }, [v.jornadas, claveVisibles])
   const idsVisibles = useMemo(() => visibles.map((j) => j.id), [visibles])
   const sel = seleccion != null ? v.porId.get(seleccion) : undefined
   const elegir = (id: number | null) => {
@@ -66,10 +78,11 @@ export function Vivo() {
     return () => clearInterval(t)
   }, [seleccion, cargarDetalle])
 
-  // ── Repetir el día: el rango es el de los recorridos de los camiones visibles, hasta que terminó el
-  // último (el "Terminé" llega después de su último punto: al final de la repetición, todos los que
-  // terminaron dicen "Terminó").
-  const rango = useMemo(() => rangoRepeticion(visibles.map((j) => v.detalles.get(j.id))), [visibles, v.detalles])
+  // ── Repetir el día: el rango es el de los recorridos de los camiones que pasan los filtros (sin el
+  // estado, que repitiendo cambia con la hora), hasta que terminó el último (el "Terminé" llega
+  // después de su último punto: al final de la repetición, todos los que terminaron dicen "Terminó").
+  const sinEstado = useMemo(() => filtrar(v.jornadas, { ...filtros, estados: [] }), [v.jornadas, filtros])
+  const rango = useMemo(() => rangoRepeticion(sinEstado.map((j) => v.detalles.get(j.id))), [sinEstado, v.detalles])
   useEffect(() => {
     if (!repetir?.jugando || !rango) return
     let ultimo = performance.now()
@@ -102,13 +115,9 @@ export function Vivo() {
     }
   }, [control])
 
-  // Repitiendo el día: cómo estaba cada camión a esa hora (la lista y los números de arriba la siguen).
-  const tRepetir = repetir?.t ?? null
-  const fotos = useMemo(() => (tRepetir == null ? null : new Map(visibles.map((j) => [j.id, fotoEn(j, v.detalles.get(j.id), tRepetir)]))), [tRepetir, visibles, v.detalles])
-
   const kpi = useMemo(() => {
     const js = visibles
-    const enElTiempo = fotos ? kpiEn([...fotos.values()]) : null
+    const enElTiempo = fotos ? kpiEn(js.flatMap((j) => fotos.get(j.id) ?? [])) : null
     const total = enElTiempo?.total ?? js.reduce((s, j) => s + j.paradas.total, 0)
     const cerradas = enElTiempo?.cerradas ?? js.reduce((s, j) => s + j.paradas.cerradas, 0)
     return {
@@ -208,7 +217,7 @@ export function Vivo() {
               )}
             </div>
             <div className="mt-3">
-              <BarraFiltros jornadas={v.jornadas} filtros={filtros} cambiar={cambiarFiltros} limpiar={limpiarFiltros} visibles={visibles.length} />
+              <BarraFiltros jornadas={v.jornadas} filtros={filtros} cambiar={cambiarFiltros} limpiar={limpiarFiltros} visibles={visibles.length} grupo={grupoVisto} repitiendo={tRepetir} />
             </div>
           </div>
           <div className="min-h-0 flex-1 space-y-2 overflow-y-auto p-3">

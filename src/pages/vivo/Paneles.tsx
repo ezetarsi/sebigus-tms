@@ -50,10 +50,28 @@ import { LineaTiempo } from './LineaTiempo'
 
 // ───────────────────────────── Filtros ─────────────────────────────
 
-export function BarraFiltros({ jornadas, filtros, cambiar, limpiar, visibles }: { jornadas: JornadaVivo[]; filtros: Filtros; cambiar: (f: Partial<Filtros>) => void; limpiar: () => void; visibles: number }) {
+export function BarraFiltros({
+  jornadas,
+  filtros,
+  cambiar,
+  limpiar,
+  visibles,
+  grupo = grupoDe,
+  repitiendo = null,
+}: {
+  jornadas: JornadaVivo[]
+  filtros: Filtros
+  cambiar: (f: Partial<Filtros>) => void
+  limpiar: () => void
+  visibles: number
+  /** El estado de cada camión que cuentan (y filtran) los chips: el de ahora o, repitiendo el día, el de esa hora. */
+  grupo?: (j: JornadaVivo) => GrupoEstado
+  /** La hora que se está repitiendo, si se repite el día. */
+  repitiendo?: number | null
+}) {
   const transportistas = useMemo(() => [...new Set(jornadas.map((j) => j.transportista ?? '—'))].sort(), [jornadas])
   const zonas = useMemo(() => [...new Set(jornadas.map((j) => j.zona).filter((z): z is string => !!z))].sort(), [jornadas])
-  const cuenta = (g: GrupoEstado) => jornadas.filter((j) => grupoDe(j) === g).length
+  const cuenta = (g: GrupoEstado) => jornadas.filter((j) => grupo(j) === g).length
   const alternar = <T,>(lista: T[], x: T) => (lista.includes(x) ? lista.filter((y) => y !== x) : [...lista, x])
   return (
     <div className="space-y-2">
@@ -72,6 +90,12 @@ export function BarraFiltros({ jornadas, filtros, cambiar, limpiar, visibles }: 
         )}
       </div>
       <div className="flex flex-wrap gap-1">
+        {repitiendo != null && (
+          <span className="flex h-6 items-center gap-1 rounded-full bg-magenta/15 px-2 text-[11px] font-semibold text-magenta" title="Repitiendo el día: los estados (y a quiénes muestra tocar uno) son los de esa hora">
+            <History className="size-3" />
+            <span className="numeros">{horaCorta(repitiendo)}</span>
+          </span>
+        )}
         {GRUPOS.map((g) => {
           const n = cuenta(g.id)
           const activo = filtros.estados.includes(g.id)

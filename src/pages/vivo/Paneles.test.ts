@@ -6,7 +6,8 @@ import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
 import type { AlertaVivo, DetalleJornada, JornadaVivo } from '@shared/chofer'
-import { alertaMasGrave, PanelCamion, TarjetaCamion, textoGrupo, type Apretada } from './Paneles'
+import { SIN_FILTROS } from './filtros'
+import { alertaMasGrave, BarraFiltros, PanelCamion, TarjetaCamion, textoGrupo, type Apretada } from './Paneles'
 
 const j = {
   id: 7,
@@ -135,5 +136,20 @@ describe('pantalla de control: las tarjetas entran todas', () => {
     expect(dos).not.toContain('EXPRESO EL PAQUETE')
     expect(dos).not.toContain('Fin ')
     expect(dos).toContain('>1/4<')
+  })
+})
+
+describe('repetir el día: los estados del filtro', () => {
+  it('cuentan cómo estaba cada camión a la hora que se repite, y la muestran', () => {
+    const js = [7, 8].map((id) => ({ ...j, id, estado: 'en_curso', finReal: null }) as JornadaVivo)
+    const barra = (repitiendo: number | null, grupo?: (x: JornadaVivo) => 'en_cliente') =>
+      renderToStaticMarkup(createElement(BarraFiltros, { jornadas: js, filtros: SIN_FILTROS, cambiar: () => {}, limpiar: () => {}, visibles: 2, repitiendo, grupo }))
+    // Ahora: sin seguimiento ni posición, "Sin iniciar".
+    expect(barra(null)).toContain('Sin iniciar<span class="numeros opacity-70">2</span>')
+    // A las 10:15 (13:15 UTC) los dos estaban en el cliente.
+    const repitiendo = barra(Date.parse('2026-10-05T13:15:00.000Z'), () => 'en_cliente')
+    expect(repitiendo).toContain('En cliente<span class="numeros opacity-70">2</span>')
+    expect(repitiendo).not.toContain('Sin iniciar')
+    expect(repitiendo).toContain('>10:15<')
   })
 })

@@ -61,12 +61,16 @@ const norm = (s: string) =>
     .normalize('NFD')
     .replace(/[̀-ͯ]/g, '')
 
-export function filtrar(js: JornadaVivo[], f: Filtros): JornadaVivo[] {
+/**
+ * Las jornadas que pasan los filtros. `grupo`: el estado de cada una con el que se filtra (el de ahora,
+ * o al repetir el día, el de la hora que se repite).
+ */
+export function filtrar(js: JornadaVivo[], f: Filtros, grupo: (j: JornadaVivo) => GrupoEstado = grupoDe): JornadaVivo[] {
   const q = norm(f.texto.trim())
   return js.filter((j) => {
     if (f.jornadas.length && !f.jornadas.includes(j.id)) return false
     if (f.transportistas.length && !f.transportistas.includes(j.transportista ?? '—')) return false
-    if (f.estados.length && !f.estados.includes(grupoDe(j))) return false
+    if (f.estados.length && !f.estados.includes(grupo(j))) return false
     if (f.zona && j.zona !== f.zona) return false
     if (f.conAlertas && !j.alertas.length) return false
     if (f.atrasados && !((j.atrasoMin ?? 0) > 20 && j.estado !== 'terminada')) return false
