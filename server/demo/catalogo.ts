@@ -160,9 +160,10 @@ export const CALLES_RESPALDO = [
   'Alsina',
 ]
 
-/** "Avenida Rivadavia" → "Av. Rivadavia" (como se escribe en los remitos). */
+/** "Avenida Rivadavia" → "Av. Rivadavia" (como se escribe en los remitos); "56 - Domingo Matheu" → "Domingo Matheu". */
 export function abreviarCalle(nombre: string): string {
   return nombre
+    .replace(/^\d+\s*-\s*/, '')
     .replace(/^Avenida\s+/i, 'Av. ')
     .replace(/^Calle\s+/i, '')
     .replace(/^Pasaje\s+/i, 'Pje. ')
