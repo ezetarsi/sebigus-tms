@@ -19,6 +19,8 @@ const ETIQUETA = 200
 const RAYADO_CARGA = 'bg-[repeating-linear-gradient(135deg,rgb(115_118_136/0.55)_0_2px,rgb(115_118_136/0.18)_2px_6px)]'
 const RAYADO_ESPERA = 'bg-[repeating-linear-gradient(135deg,rgb(234_179_8/0.7)_0_2px,rgb(234_179_8/0.2)_2px_6px)]'
 const RAYADO_EXTRA = 'bg-[repeating-linear-gradient(135deg,rgb(239_68_68/0.5)_0_3px,rgb(239_68_68/0.15)_3px_7px)]'
+/** La extra dentro de la tolerancia (no se paga): naranja, como en la barra. */
+const RAYADO_TOLERANCIA = 'bg-[repeating-linear-gradient(135deg,rgb(240_138_1/0.5)_0_3px,rgb(240_138_1/0.15)_3px_7px)]'
 
 type Detalle = { x: number; y: number; titulo: string; lineas: string[]; color: string }
 
@@ -180,6 +182,8 @@ export function LineaTiempo({
               {filas.map(({ j, plan, tramos: ts }) => {
                 const fin = plan?.paradas ? plan.fin : null
                 const finPago = j.inicioMin + j.pagasMin
+                // La extra que no se paga (dentro de la tolerancia) va en naranja, no en rojo.
+                const tolerada = !!plan && plan.extraPagaMin <= 0.5
                 return (
                   <div key={j.id} className={cn('relative flex h-7 items-center rounded-md', sel === j.id && 'bg-superficie-2/70')}>
                     <button onClick={() => alElegir(j.id)} className="flex shrink-0 items-center gap-1.5 overflow-hidden pr-2 text-left" style={{ width: ETIQUETA }}>
@@ -227,14 +231,14 @@ export function LineaTiempo({
                         ))}
                       {plan && fin != null && fin > finPago + 0.5 && (
                         <div
-                          className={cn(RAYADO_EXTRA, 'absolute inset-y-0 rounded-r-[5px] ring-1 ring-rojo/70 ring-inset')}
+                          className={cn(tolerada ? RAYADO_TOLERANCIA : RAYADO_EXTRA, 'absolute inset-y-0 rounded-r-[5px] ring-1 ring-inset', tolerada ? 'ring-naranja/70' : 'ring-rojo/70')}
                           style={{ left: x(finPago), width: w(finPago, fin) }}
                           onMouseMove={(e) => mostrar(e, j, plan, 'extra')}
                         />
                       )}
                       {plan && fin != null && fin > finPago + 0.5 && (
                         <span
-                          className="pointer-events-none absolute top-1/2 -translate-y-1/2 pl-1 text-[10px] font-semibold whitespace-nowrap text-rojo numeros"
+                          className={cn('pointer-events-none absolute top-1/2 -translate-y-1/2 pl-1 text-[10px] font-semibold whitespace-nowrap numeros', tolerada ? 'text-naranja' : 'text-rojo')}
                           style={{ left: `min(${x(fin + (plan.regresoNoPagoMin || 0))}, calc(100% - ${ANCHO_TEXTO_EXTRA}px))` }}
                         >
                           +{duracion(plan.extraMin)}

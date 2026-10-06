@@ -128,6 +128,8 @@ const Pastilla = memo(function Pastilla({
 }) {
   const usada = !!plan?.paradas
   const extra = (plan?.extraMin ?? 0) > 0.5
+  // La extra que se paga va en rojo; la de la tolerancia (no se paga), en naranja.
+  const extraPaga = (plan?.extraPagaMin ?? 0) > 0.5
   const problema = plan?.vueltas.some((v) => v.sobrecarga || v.paradas.some((p) => p.fueraDeVentana))
   return (
     <button
@@ -147,7 +149,7 @@ const Pastilla = memo(function Pastilla({
         {usada ? (
           <>
             {plan!.paradas} p ·{' '}
-            <b className={cn(extra && (elegida ? 'rounded bg-white/25 px-1' : 'text-rojo'))}>{hhmm(plan!.fin)}</b>
+            <b className={cn(extra && (elegida ? 'rounded bg-white/25 px-1' : extraPaga ? 'text-rojo' : 'text-naranja'))}>{hhmm(plan!.fin)}</b>
           </>
         ) : (
           'vacío'
