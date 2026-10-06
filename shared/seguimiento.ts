@@ -24,11 +24,15 @@ export type AjustesSeguimiento = {
   radioDepositoM: number
   /** Radio de la geocerca de cada parada. */
   radioParadaM: number
-  /** Tiempo mínimo casi quieto dentro de la geocerca para contar la llegada. */
+  /**
+   * Tiempo mínimo casi quieto dentro de la geocerca para contar la llegada a la parada que le toca (o a
+   * la que marcó con los botones). En cualquier otra hace falta visitaMinSeg.
+   */
   quietoLlegadaSeg: number
   /**
-   * Una estadía que ya terminó y duró menos que esto no es una visita (un semáforo o un embotellamiento
-   * a una cuadra del cliente), salvo que coincida con lo que marcó el chofer.
+   * Una estadía más corta que esto no es una visita (un semáforo o un embotellamiento a una cuadra del
+   * cliente), salvo que coincida con lo que marcó el chofer o, mientras sigue ahí, que sea la parada
+   * que le toca.
    */
   visitaMinSeg: number
   /** Por debajo de esto (m/s) se considera casi quieto. */
@@ -479,19 +483,22 @@ export function analizarRecorrido(e: EntradaAnalisis): ResultadoAnalisis {
   for (const p of ps) {
     const previa = zonas.at(-1)
     const dDep = e.deposito ? metrosEntre(p, e.deposito) : Infinity
+    let mejor: { id: number; d: number } | null = null
+    for (const q of paradasGeo) {
+      const d = metrosEntre(p, q)
+      if (d <= aj.radioParadaM && (!mejor || d < mejor.d)) mejor = { id: q.id, d }
+    }
+    const margen = Math.max(25, (p.precision ?? 10) * 1.5)
     let z: Zona
-    if (dDep <= aj.radioDepositoM || (previa?.tipo === 'deposito' && dDep <= aj.radioDepositoM * FACTOR_SALIDA)) z = { tipo: 'deposito' }
+    if (dDep <= aj.radioDepositoM) z = { tipo: 'deposito' }
+    // Saliendo del depósito el margen de la histéresis no se traga a un cliente que está ahí nomás:
+    // si el punto está en la geocerca de una parada y más cerca de ella, es la parada.
+    else if (previa?.tipo === 'deposito' && dDep <= aj.radioDepositoM * FACTOR_SALIDA && !(mejor != null && mejor.d + margen < dDep)) z = { tipo: 'deposito' }
     else {
-      let mejor: { id: number; d: number } | null = null
-      for (const q of paradasGeo) {
-        const d = metrosEntre(p, q)
-        if (d <= aj.radioParadaM && (!mejor || d < mejor.d)) mejor = { id: q.id, d }
-      }
       z = mejor ? { tipo: 'parada', id: mejor.id } : { tipo: 'ruta' }
       const actual = previa?.tipo === 'parada' ? porId.get(previa.id) : undefined
       if (previa?.tipo === 'parada' && actual) {
         const dAct = metrosEntre(p, actual)
-        const margen = Math.max(25, (p.precision ?? 10) * 1.5)
         const otraMasCerca = mejor != null && mejor.id !== previa.id && mejor.d + margen < dAct
         if (dAct <= aj.radioParadaM * FACTOR_SALIDA && !otraMasCerca) z = previa
       }
@@ -528,11 +535,15 @@ export function analizarRecorrido(e: EntradaAnalisis): ResultadoAnalisis {
     return [p?.llegadaBoton, p?.salidaBoton].some((m) => m != null && m >= llegada - MARGEN_BOTON_MS && m <= hasta)
   }
 
-  // ── Visitas a paradas: dentro de la geocerca y casi quieto más de ~1 minuto (para saber que llegó);
-  // si ya se fue, tiene que haberse quedado unos minutos (o coincidir con los botones).
+  // ── Visitas a paradas: dentro de la geocerca, casi quieto y unos minutos (visitaMinSeg), o lo que
+  // coincida con los botones. Mientras sigue ahí, alcanza con ~1 minuto sólo en la parada que le toca
+  // (la primera del plan que no está cerrada ni visitada): un semáforo a una cuadra de un cliente que
+  // viene después no se anuncia como "llegó a" mientras dura.
   type Visita = VisitaAuto & { principal: boolean; coincide: boolean }
   const visitas: Visita[] = []
   const enVisita = new Set<number>()
+  const enOrdenPlan = [...e.paradas].sort((a, b) => a.vuelta - b.vuelta || a.orden - b.orden)
+  const leToca = () => enOrdenPlan.find((p) => !estaCerradaTxt(p.estado) && !visitas.some((v) => v.paradaId === p.id && v.salida != null))?.id ?? null
   for (const c of corridas) {
     if (c.zona.tipo !== 'parada') continue
     const vs = vel.slice(c.i0, c.i1 + 1)
@@ -548,11 +559,11 @@ export function analizarRecorrido(e: EntradaAnalisis): ResultadoAnalisis {
     const ids = new Set([c.zona.id, ...paradasGeo.filter((q) => metrosEntre(centro, q) <= aj.radioParadaM).map((q) => q.id)])
     const llegada = ps[c.i0].ts
     const salida = sigue ? null : salidaDe(c)
-    const corta = !sigue && largo < aj.visitaMinSeg * 1000
+    const corta = largo < aj.visitaMinSeg * 1000
     let alguna = false
     for (const id of ids) {
       const coincide = marcoAhi(id, llegada, salida)
-      if (corta && !coincide) continue
+      if (corta && !coincide && !(sigue && id === leToca())) continue
       alguna = true
       visitas.push({ paradaId: id, llegada, salida, minutos: r1(minutos((salida ?? e.ahora) - llegada)), principal: id === c.zona.id, coincide })
     }

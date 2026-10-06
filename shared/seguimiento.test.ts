@@ -252,6 +252,35 @@ describe('visitas que no se dejan engañar', () => {
     expect(enCurso.paradaActualDesde).toBe(a.llegada)
   })
 
+  it('un semáforo a una cuadra de un cliente que viene después no se anuncia como "llegó a" mientras dura', () => {
+    // Yendo a A (la que le toca), 75 s parado a 70 m de B.
+    const v = new Viaje(T(600), DEP).ir(alNorte(B, 70)).quieto(1.25)
+    const r = analizarRecorrido(entrada(v.puntos))
+    expect(r.estado).not.toBe('en_cliente')
+    expect(r.paradaActualId).toBeNull()
+    expect(r.visitas).toEqual([])
+    expect(r.hitos.some((h) => h.clave === 'parada:2:llegada')).toBe(false)
+    // En la que le toca, al minuto ya está en el cliente.
+    const enA = analizarRecorrido(entrada(new Viaje(T(600), DEP).ir(A).quieto(1.25).puntos))
+    expect(enA.estado).toBe('en_cliente')
+    expect(enA.paradaActualId).toBe(1)
+    expect(enA.hitos.some((h) => h.clave === 'parada:1:llegada')).toBe(true)
+    // Y si el chofer marcó "Llegué" en B, también (manda lo que marcó).
+    const marco = analizarRecorrido(entrada(v.puntos, { paradas: [parada(1, A, 1, 1), parada(2, B, 1, 2, { llegadaBoton: v.t - 30_000 }), parada(3, C, 2, 1)] }))
+    expect(marco.paradaActualId).toBe(2)
+  })
+
+  it('un cliente a 320 m del depósito: la histéresis del depósito no se traga la visita', () => {
+    const cerca = alNorte(DEP, 320)
+    const paradas = [parada(1, cerca, 1, 1), parada(2, B, 1, 2), parada(3, C, 2, 1)]
+    const v = new Viaje(T(415), DEP).quieto(45).ir(cerca, 20).quieto(15).ir(B).quieto(10)
+    const r = analizarRecorrido(entrada(v.puntos, { paradas }))
+    const a = r.visitas.find((x) => x.paradaId === 1)
+    expect(a?.minutos).toBeGreaterThan(14.5)
+    expect(r.vueltas[0].cargaMin).toBeLessThan(47)
+    expect(r.visitas.map((x) => x.paradaId)).toEqual([1, 2])
+  })
+
   it('salir un momento de la geocerca y volver es la misma visita', () => {
     // Da la vuelta a la manzana (≈ 250 m afuera, menos de 2 minutos) y vuelve a A.
     const v = new Viaje(T(600), DEP).ir(A).quieto(5).ir(alNorte(A, 250), 20).ir(A, 20).quieto(10).ir(B)
