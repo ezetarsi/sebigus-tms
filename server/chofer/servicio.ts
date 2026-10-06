@@ -34,10 +34,11 @@ import {
   type MotivoNoEntrega,
   type ParadaChofer,
   type PosicionChofer,
+  type SinFotoRemito,
   type TipoGastoChofer,
 } from '../../shared/chofer'
 import { fechaBA, hhmm, instanteBA } from '../../shared/tiempo'
-import { ErrorChofer, guardarFoto } from './fotos'
+import { avisarSinFoto, ErrorChofer, filasDeFotos, fotosParaChofer, guardarFoto, guardarFotosDeMarca } from './fotos'
 import { anotarEscrituras, escribirPendientesEnOdoo } from './odoo'
 
 // ───────────────────────────── Mi jornada ─────────────────────────────
@@ -74,9 +75,11 @@ export async function cargarMiJornada(db: Db, jornadaId: number): Promise<MiJorn
         .where(and(inArray(pedidos.paradaId, ids), ne(pedidos.estado, 'anulado')))
         .orderBy(asc(pedidos.nombre))
     : []
+  const fotosDe = await filasDeFotos(db, ids)
 
   const lista: ParadaChofer[] = filasParadas.map(({ p, d }) => {
     const r = remitos.filter((x) => x.paradaId === p.id)
+    const fotos = fotosParaChofer(p, fotosDe.get(p.id) ?? [])
     return {
       id: p.id,
       vuelta: p.vuelta,
@@ -94,7 +97,10 @@ export async function cargarMiJornada(db: Db, jornadaId: number): Promise<MiJorn
       motivo: p.motivo,
       nota: p.nota,
       bultosEntregados: p.bultosEntregados,
-      conFoto: !!p.foto,
+      conFoto: fotos.length > 0,
+      fotos,
+      fotosEsperadas: p.fotosEsperadas,
+      sinFoto: p.sinFoto ?? null,
     }
   })
 
@@ -139,8 +145,19 @@ type OpBase = Coordenadas & { id: string; ts: number }
 export type OpServidor =
   | (OpBase & { tipo: 'iniciar' })
   | (OpBase & { tipo: 'llegue'; paradaId: number })
-  | (OpBase & { tipo: 'entregada'; paradaId: number; bultosEntregados?: number | null; receptor?: string | null; nota?: string | null; remitosNoEntregados?: number[] })
-  | (OpBase & { tipo: 'no_entregada'; paradaId: number; motivo: MotivoNoEntrega; nota?: string | null })
+  | (OpBase & {
+      tipo: 'entregada'
+      paradaId: number
+      bultosEntregados?: number | null
+      receptor?: string | null
+      nota?: string | null
+      remitosNoEntregados?: number[]
+      /** Cuántas fotos del remito manda aparte (la app nueva siempre lo dice; la vieja, no). */
+      fotos?: number
+      /** Sin fotos: por qué. */
+      sinFoto?: SinFotoRemito | null
+    })
+  | (OpBase & { tipo: 'no_entregada'; paradaId: number; motivo: MotivoNoEntrega; nota?: string | null; fotos?: number })
   | (OpBase & { tipo: 'gasto'; gasto: TipoGastoChofer; importe: number; nota?: string | null })
   | (OpBase & { tipo: 'terminar' })
 
@@ -149,6 +166,8 @@ export type ResultadoOp = { ok: true; repetida: boolean; estado?: string; parada
 /** Lo que hay que avisar cuando la transacción ya se guardó (bus en vivo, Odoo). */
 type Efectos = {
   paradas: { paradaId: number; estado: string; ts: Date; nombre: string; motivo?: string | null }[]
+  /** Entregas que se cerraron sin la foto del remito (aviso a logística). */
+  sinFoto?: { nombre: string; sinFoto: SinFotoRemito; ts: Date }[]
   jornada?: { estado: string; ts: Date }
   odooParadas: number[]
   cerrarOdoo: boolean
@@ -347,8 +366,15 @@ const NOTA_SIN_MARCAR_TERMINE = 'Quedó sin marcar: el chofer tocó "Terminé" s
 const NOTA_SIN_MARCAR_CIERRE = 'Quedó sin marcar: la jornada no se cerró desde la app y se cerró sola al terminar el día.'
 
 /**
- * Aplica una operación del chofer una sola vez. `foto` es opcional (entregada, no entregada, gasto). `sesion` es la
- * del teléfono que la manda (cuánto atrasa su reloj).
+ * Aplica una operación del chofer una sola vez. `foto`: las fotos que vienen adentro de la marca (la app vieja manda una
+ * en la entrega, el "no pude" o el gasto; la nueva manda las de las paradas aparte, ver guardarFotoDeParada). `sesion`
+ * es la del teléfono que la manda (cuánto atrasa su reloj).
+ *
+ * La entrega necesita la foto del remito firmado: la app nueva dice cuántas manda (`fotos`) y, si no puede sacarla, por
+ * qué (`sinFoto`): la entrega se cierra igual, queda marcada "sin foto" con su motivo y En vivo recibe el aviso. Sin
+ * fotos ni motivo, no se cierra (422). Una app vieja que no manda la foto ni el motivo se acepta (no se pierde la
+ * entrega) y queda "sin foto: la app no la mandó". Si la parada ya tenía fotos del remito (se corrige la entrega), no
+ * hace falta otra.
  *
  * La hora del teléfono se valida contra el día del plan: nada antes de 3 h de la citación (una jornada de mañana no
  * se puede empezar hoy) ni después de que cerró su día (las 4 de la mañana siguiente). Un "Terminé" tocado otro día,
@@ -361,18 +387,19 @@ export async function procesarOperacion(
   ctx: Contexto,
   jornadaId: number,
   op: OpServidor,
-  foto?: File | null,
+  foto?: File | File[] | null,
   sesion: Pick<ChoferSesion, 'desfaseMs'> = {},
 ): Promise<ResultadoOp> {
   const db = ctx.database.db
   const ts = horaDispositivo(op.ts, ahoraDe(ctx).getTime(), sesion.desfaseMs ?? null)
   const paradaId = 'paradaId' in op ? op.paradaId : null
   const ef: Efectos = { paradas: [], odooParadas: [], cerrarOdoo: false }
+  const adjuntas = !foto ? [] : Array.isArray(foto) ? foto : [foto]
 
   const salida = await db.transaction(async (tx) => {
     const insertada = await tx
       .insert(operacionesChofer)
-      .values({ id: op.id, jornadaId, tipo: op.tipo, paradaId, ts, datos: { ...op, conFoto: !!foto } })
+      .values({ id: op.id, jornadaId, tipo: op.tipo, paradaId, ts, datos: { ...op, conFoto: adjuntas.length > 0 } })
       .onConflictDoNothing()
       .returning({ id: operacionesChofer.id })
     if (!insertada.length) {
@@ -425,13 +452,24 @@ export async function procesarOperacion(
       case 'entregada': {
         j = await iniciarSiHaceFalta(tx, j, ts, ef)
         const p = await paradaDeJornada(tx, jornadaId, op.paradaId)
+        // Las fotos del remito de esta marca: las que vienen adentro (app vieja) o las que anuncia (llegan aparte).
+        const anunciadas = Math.max(op.fotos ?? 0, adjuntas.length)
+        const marcaFotos = { jornadaId, paradaId: p.id, opId: op.id, tipo: 'entrega' as const, ts }
         if (await hayMarcaMasNueva(tx, jornadaId, p.id, op.id, ts)) {
-          // No cambia nada, pero la foto (la firma del remito) se guarda igual y queda en la bitácora.
-          const archivo = foto ? await guardarFoto(ctx, jornadaId, `parada-${p.id}-${op.id}`, foto) : null
-          await bitacora(tx, jornadaId, 'chofer.marca_vieja', 'parada', p.id, { ts, tipo: op.tipo, receptor: op.receptor ?? null, quedo: p.estado, foto: archivo })
+          // No cambia nada, pero las fotos (la firma del remito) se guardan igual y quedan en la bitácora.
+          const archivos = await guardarFotosDeMarca(ctx, tx, marcaFotos, adjuntas)
+          if (anunciadas) await tx.update(paradas).set({ fotosEsperadas: p.fotosEsperadas + anunciadas }).where(eq(paradas.id, p.id))
+          await bitacora(tx, jornadaId, 'chofer.marca_vieja', 'parada', p.id, { ts, tipo: op.tipo, receptor: op.receptor ?? null, quedo: p.estado, fotos: anunciadas, archivos })
           resultado = { ok: true, repetida: false, estado: p.estado, paradaId: p.id }
           break
         }
+        // La foto del remito: la de esta marca, o la que ya tenía la parada (una corrección de la entrega).
+        const conFotos = anunciadas > 0 || p.fotosEsperadas > 0 || !!p.foto
+        if (!conFotos && !op.sinFoto && op.fotos !== undefined) {
+          throw new ErrorChofer(422, 'Falta la foto del remito firmado. Sacale una foto o tocá "No puedo sacar la foto" y elegí por qué.')
+        }
+        // La app vieja no pide la foto ni el motivo: la entrega entra igual (no se pierde), marcada.
+        const sinFoto: SinFotoRemito | null = conFotos ? null : (op.sinFoto ?? { motivo: 'no_informado' })
         // Lo que Odoo anuló no se entrega ni cuenta: queda anulado.
         const remitos = await tx
           .select({ id: pedidos.id, bultos: pedidos.bultos })
@@ -445,7 +483,7 @@ export async function procesarOperacion(
         const unDecimal = (n: number) => Math.round(n * 10) / 10
         const bultos = unDecimal(Math.max(0, op.bultosEntregados ?? deLosEntregados))
         const estado: EstadoParadaChofer = noEntregados.size > 0 || bultos < unDecimal(total) ? 'parcial' : 'entregada'
-        const archivo = foto ? await guardarFoto(ctx, jornadaId, `parada-${p.id}-${op.id}`, foto) : null
+        const archivos = await guardarFotosDeMarca(ctx, tx, marcaFotos, adjuntas)
         const yaCerrada = estaCerrada(p.estado)
         const llegada = p.llegadaReal && p.llegadaReal <= ts ? p.llegadaReal : ts
         await tx
@@ -458,10 +496,13 @@ export async function procesarOperacion(
             nota: op.nota?.trim() || null,
             motivo: null,
             bultosEntregados: bultos,
-            ...(archivo ? { foto: archivo } : {}),
+            fotosEsperadas: p.fotosEsperadas + anunciadas,
+            sinFoto,
             ...coords(op),
           })
           .where(eq(paradas.id, p.id))
+        // Logística se entera de la entrega sin la foto del remito (una vez por motivo: corregir la entrega no repite el aviso).
+        if (sinFoto && JSON.stringify(sinFoto) !== JSON.stringify(p.sinFoto)) (ef.sinFoto ??= []).push({ nombre: p.nombre, sinFoto, ts })
         const entregados = remitos.filter((r) => !noEntregados.has(r.id)).map((r) => r.id)
         if (entregados.length) await tx.update(pedidos).set({ estado: 'entregado', actualizado: new Date() }).where(inArray(pedidos.id, entregados))
         if (noEntregados.size) await tx.update(pedidos).set({ estado: 'no_entregado', actualizado: new Date() }).where(inArray(pedidos.id, [...noEntregados]))
@@ -471,7 +512,7 @@ export async function procesarOperacion(
           if (nuevo !== p.atencionAprendidaMin) await tx.update(destinos).set({ atencionAprendidaMin: nuevo, actualizado: new Date() }).where(eq(destinos.id, p.destinoId))
         }
         await marcarProxima(tx, jornadaId)
-        await bitacora(tx, jornadaId, 'chofer.entregada', 'parada', p.id, { ts, estado, bultos, receptor: op.receptor, noEntregados: [...noEntregados], foto: archivo })
+        await bitacora(tx, jornadaId, 'chofer.entregada', 'parada', p.id, { ts, estado, bultos, receptor: op.receptor, noEntregados: [...noEntregados], fotos: anunciadas, archivos, sinFoto })
         ef.paradas.push({ paradaId: p.id, estado, ts, nombre: p.nombre })
         ef.odooParadas.push(p.id)
         resultado = { ok: true, repetida: false, estado, paradaId: p.id }
@@ -480,13 +521,15 @@ export async function procesarOperacion(
       case 'no_entregada': {
         j = await iniciarSiHaceFalta(tx, j, ts, ef)
         const p = await paradaDeJornada(tx, jornadaId, op.paradaId)
+        // La foto del lugar (opcional): adentro de la marca (app vieja) o aparte, detrás de ella.
+        const marcaFotos = { jornadaId, paradaId: p.id, opId: op.id, tipo: 'no_entrega' as const, ts }
         if (await hayMarcaMasNueva(tx, jornadaId, p.id, op.id, ts)) {
-          const archivo = foto ? await guardarFoto(ctx, jornadaId, `parada-${p.id}-${op.id}`, foto) : null
-          await bitacora(tx, jornadaId, 'chofer.marca_vieja', 'parada', p.id, { ts, tipo: op.tipo, motivo: op.motivo, quedo: p.estado, foto: archivo })
+          const archivos = await guardarFotosDeMarca(ctx, tx, marcaFotos, adjuntas)
+          await bitacora(tx, jornadaId, 'chofer.marca_vieja', 'parada', p.id, { ts, tipo: op.tipo, motivo: op.motivo, quedo: p.estado, archivos })
           resultado = { ok: true, repetida: false, estado: p.estado, paradaId: p.id }
           break
         }
-        const archivo = foto ? await guardarFoto(ctx, jornadaId, `parada-${p.id}-${op.id}`, foto) : null
+        const archivos = await guardarFotosDeMarca(ctx, tx, marcaFotos, adjuntas)
         await tx
           .update(paradas)
           .set({
@@ -497,7 +540,8 @@ export async function procesarOperacion(
             nota: op.nota?.trim() || null,
             receptor: null,
             bultosEntregados: 0,
-            ...(archivo ? { foto: archivo } : {}),
+            // No se entregó: no hay remito firmado que esperar.
+            sinFoto: null,
             ...coords(op),
           })
           .where(eq(paradas.id, p.id))
@@ -506,7 +550,7 @@ export async function procesarOperacion(
           .set({ estado: 'no_entregado', actualizado: new Date() })
           .where(and(eq(pedidos.paradaId, p.id), ne(pedidos.estado, 'anulado')))
         await marcarProxima(tx, jornadaId)
-        await bitacora(tx, jornadaId, 'chofer.no_entregada', 'parada', p.id, { ts, motivo: op.motivo, nota: op.nota, foto: archivo })
+        await bitacora(tx, jornadaId, 'chofer.no_entregada', 'parada', p.id, { ts, motivo: op.motivo, nota: op.nota, fotos: op.fotos ?? adjuntas.length, archivos })
         ef.paradas.push({ paradaId: p.id, estado: 'no_entregada', ts, nombre: p.nombre, motivo: op.motivo })
         ef.odooParadas.push(p.id)
         resultado = { ok: true, repetida: false, estado: 'no_entregada', paradaId: p.id }
@@ -515,7 +559,7 @@ export async function procesarOperacion(
       case 'gasto': {
         // El peaje vive sólo en `gastos` (lo que leen Costos, lo real y el cierre en Odoo): `jornadas.peajes` es el
         // de la citación de Odoo o el que carga el analista. Sumarlo a los dos lo contaba dos veces.
-        const archivo = foto ? await guardarFoto(ctx, jornadaId, `gasto-${op.id}`, foto) : null
+        const archivo = adjuntas[0] ? await guardarFoto(ctx, jornadaId, `gasto-${op.id}`, adjuntas[0]) : null
         const [g] = await tx
           .insert(gastos)
           .values({ jornadaId, tipo: op.gasto, importe: op.importe, nota: op.nota?.trim() || null, comprobante: archivo, creado: ts, porChofer: true })
@@ -617,6 +661,7 @@ function publicarEfectos(ctx: Contexto, jornadaId: number, ef: Efectos) {
       ctx.bus.publicar({ canal: 'vivo', tipo: 'alerta', datos: { jornadaId, nivel: 'info', texto: `No pudo entregar en ${p.nombre}: ${textoMotivo(p.motivo)}`, ts: p.ts.toISOString() } })
     }
   }
+  for (const s of ef.sinFoto ?? []) avisarSinFoto(ctx, jornadaId, s.nombre, s.sinFoto, s.ts)
   if (ef.odooAnotado) enSegundoPlano(ctx, 'Odoo: lo que marcó el chofer', escribirPendientesEnOdoo(ctx))
 }
 

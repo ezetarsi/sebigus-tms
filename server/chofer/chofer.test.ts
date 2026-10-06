@@ -2,7 +2,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { eq, inArray } from 'drizzle-orm'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { destinos, jornadas, paradas, pedidos, planes, posiciones } from '../db/schema'
+import { destinos, fotosParadas, jornadas, paradas, pedidos, planes, posiciones } from '../db/schema'
 import type { MiJornada, JornadaReal } from '../../shared/chofer'
 import { escribirPendientesEnOdoo } from './odoo'
 import { a, crearEntorno, fotoJpeg, ingresar, nuevoId, sembrarJornada, type Entorno } from './prueba'
@@ -89,8 +89,12 @@ describe('app del chofer', () => {
     expect(fila.salidaReal?.getTime()).toBe(a(525))
     expect(fila.receptor).toBe('Juan (encargado)')
     expect(fila.bultosEntregados).toBe(15)
-    expect(fila.foto).toMatch(/^fotos\/\d+\/parada-\d+-op-.+\.jpg$/)
-    expect(fs.existsSync(path.join(e.archivosDir, fila.foto!))).toBe(true)
+    // La foto de la app vieja (adentro de la marca) queda con las demás fotos de la parada: la del remito.
+    const fotos = await e.db.select().from(fotosParadas).where(eq(fotosParadas.paradaId, p.id))
+    expect(fotos.map((f) => [f.opId, f.orden, f.tipo])).toEqual([[op.id, 0, 'entrega']])
+    expect(fotos[0].archivo).toMatch(/^fotos\/\d+\/parada-\d+-op-.+-0\.jpg$/)
+    expect(fs.existsSync(path.join(e.archivosDir, fotos[0].archivo))).toBe(true)
+    expect(fila).toMatchObject({ fotosEsperadas: 1, sinFoto: null })
     // Una sola foto en disco aunque llegó dos veces.
     expect(fs.readdirSync(path.join(e.archivosDir, 'fotos', String(s.jornada.id)))).toHaveLength(1)
 

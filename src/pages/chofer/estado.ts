@@ -55,6 +55,9 @@ export function aplicarOp(j: MiJornada, op: OpChofer): MiJornada {
         const bultos = redondearBultos(op.bultosEntregados ?? entregadosBultos)
         // Como lo decide el servidor: con los bultos como los ve el chofer (un decimal).
         const parcial = no.size > 0 || esEntregaParcial(bultos, x.bultos)
+        // Las fotos del remito: las de esta entrega (se suben detrás) o las que ya tenía (una corrección).
+        const anunciadas = op.fotos ?? 0
+        const conFotos = anunciadas > 0 || tieneFotosDelRemito(x)
         return {
           ...x,
           estado: parcial ? 'parcial' : 'entregada',
@@ -64,6 +67,8 @@ export function aplicarOp(j: MiJornada, op: OpChofer): MiJornada {
           nota: op.nota ?? null,
           motivo: null,
           bultosEntregados: bultos,
+          fotosEsperadas: x.fotosEsperadas + anunciadas,
+          sinFoto: conFotos ? null : (op.sinFoto ?? null),
           remitos: x.remitos.map((r) => ({ ...r, estado: no.has(r.id) ? 'no_entregado' : 'entregado' })),
         }
       })
@@ -82,6 +87,7 @@ export function aplicarOp(j: MiJornada, op: OpChofer): MiJornada {
               nota: op.nota ?? null,
               receptor: null,
               bultosEntregados: 0,
+              sinFoto: null,
               remitos: x.remitos.map((r) => ({ ...r, estado: 'no_entregado' })),
             }
           : x,
@@ -99,9 +105,14 @@ export function aplicarOp(j: MiJornada, op: OpChofer): MiJornada {
       return { ...r, estado: 'terminada', finReal: iso(op.ts) }
     }
     case 'posiciones':
+    // Las fotos se ven por la cola (las que faltan subir) y por las que ya tiene el servidor.
+    case 'foto':
       return j
   }
 }
+
+/** ¿La parada ya tiene fotos del remito (en el servidor, o anunciadas por una entrega que todavía se está subiendo)? */
+export const tieneFotosDelRemito = (p: Pick<ParadaChofer, 'fotos' | 'fotosEsperadas'>) => p.fotosEsperadas > 0 || p.fotos.some((f) => f.tipo === 'entrega')
 
 /** Lo que se ve: el servidor más lo pendiente de enviar. */
 export function fusionar(servidor: MiJornada, pendientes: OpChofer[]): MiJornada {
@@ -160,7 +171,7 @@ export function rastreoActivo(j: MiJornada | null, pendientes: OpChofer[], ahora
   if (!j) return null
   if (ahora >= hastaDeJornada(j.fecha)) return false
   if (j.estado === 'en_curso') return true
-  if (j.estado === 'borrador') return j.inicioReal != null || pendientes.some((o) => o.tipo !== 'posiciones' && o.tipo !== 'gasto' && o.tipo !== 'terminar')
+  if (j.estado === 'borrador') return j.inicioReal != null || pendientes.some((o) => o.tipo !== 'posiciones' && o.tipo !== 'gasto' && o.tipo !== 'terminar' && o.tipo !== 'foto')
   return false
 }
 

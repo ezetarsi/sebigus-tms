@@ -22,7 +22,7 @@ import {
   timestamp,
   uniqueIndex,
 } from 'drizzle-orm/pg-core'
-import type { JornadaReal } from '../../shared/chofer'
+import type { JornadaReal, SinFotoRemito, TipoFoto } from '../../shared/chofer'
 import type { ResumenSeguimiento } from '../../shared/seguimiento'
 import type { FinModo, JornadaPlan, RedondeoExtra, Ventana } from '../../shared/optimizador/tipos'
 import type { DatosCitacionOdoo } from '../../shared/costos'
@@ -421,14 +421,52 @@ export const paradas = pgTable(
     receptor: text('receptor'),
     motivo: text('motivo'),
     nota: text('nota'),
-    /** Archivo de la foto del remito firmado (relativo a ARCHIVOS_DIR). */
+    /**
+     * La foto del remito firmado de antes (una sola, relativa a ARCHIVOS_DIR). Las de ahora (varias por entrega) van
+     * en `fotos_paradas`; ésta se sigue mostrando con ellas.
+     */
     foto: text('foto'),
+    /** Cuántas fotos del remito anunció el teléfono (las que van llegando están en `fotos_paradas`). */
+    fotosEsperadas: integer('fotos_esperadas').notNull().default(0),
+    /** Se entregó sin la foto del remito: el motivo ("No me firmaron el remito"…). Null si tiene foto o no se entregó. */
+    sinFoto: jsonb('sin_foto').$type<SinFotoRemito>(),
     bultosEntregados: doublePrecision('bultos_entregados'),
     /** Llegada y salida detectadas por el GPS (geocerca), aparte de las de los botones. */
     llegadaAuto: ts('llegada_auto'),
     salidaAuto: ts('salida_auto'),
   },
   (t) => [index('paradas_jornada_idx').on(t.jornadaId, t.vuelta, t.orden)],
+)
+
+/**
+ * Las fotos de cada parada: los remitos firmados de la entrega (una por remito, o varios en una) y la del lugar cuando
+ * no se pudo entregar. Cada una viene con la marca del chofer que la trajo (`opId`) y su lugar (`orden`): si llega dos
+ * veces (la cola sin señal reintenta) queda una sola. El archivo vive en ARCHIVOS_DIR/fotos/<jornada>/.
+ */
+export const fotosParadas = pgTable(
+  'fotos_paradas',
+  {
+    id: serial('id').primaryKey(),
+    jornadaId: integer('jornada_id')
+      .notNull()
+      .references(() => jornadas.id, { onDelete: 'cascade' }),
+    /** Si la parada sale del plan, la foto queda (es la prueba de una entrega): sin parada. */
+    paradaId: integer('parada_id').references(() => paradas.id, { onDelete: 'set null' }),
+    /** La marca del chofer (operaciones_chofer.id) con la que vino: la entrega o el "no pude". */
+    opId: text('op_id').notNull(),
+    /** Su lugar entre las fotos de esa marca (0, 1, 2…). */
+    orden: integer('orden').notNull(),
+    tipo: text('tipo').$type<TipoFoto>().notNull(),
+    /** Relativo a ARCHIVOS_DIR ("fotos/12/parada-34-<op>-0.jpg"). */
+    archivo: text('archivo').notNull(),
+    /** La miniatura que hizo el teléfono (las apps viejas no la mandan). */
+    miniatura: text('miniatura'),
+    bytes: integer('bytes').notNull(),
+    /** La hora (del teléfono) de la marca: cuándo se sacó, más o menos. */
+    ts: ts('ts').notNull(),
+    recibido: ts('recibido').notNull().defaultNow(),
+  },
+  (t) => [uniqueIndex('fotos_paradas_op_orden_idx').on(t.opId, t.orden), index('fotos_paradas_parada_idx').on(t.paradaId), index('fotos_paradas_jornada_idx').on(t.jornadaId)],
 )
 
 // ───────────────────────────── Ejecución ─────────────────────────────

@@ -86,6 +86,7 @@ const NOMBRE_OP: Record<OpChofer['tipo'], string> = {
   gasto: 'Gasto',
   terminar: 'Fin de la jornada',
   posiciones: 'Recorrido del GPS',
+  foto: 'Foto',
 }
 
 function describir(it: ItemCola, j: MiJornada | null): string {
