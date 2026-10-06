@@ -44,9 +44,11 @@ export function Costos() {
   const [f, setF] = useState<Guardado>(() => leerGuardado(hoy))
   const [abierta, setAbierta] = useState<number | null>(null)
   const [filtroTabla, setFiltroTabla] = useState<Filtro>('todas')
+  const [dia, setDia] = useState<string | null>(null)
   const tabla = useRef<HTMLDivElement>(null)
 
-  const cambiar = (c: Partial<Guardado>) =>
+  const cambiar = (c: Partial<Guardado>) => {
+    setDia(null)
     setF((v) => {
       const n = { ...v, ...c }
       try {
@@ -56,6 +58,7 @@ export function Costos() {
       }
       return n
     })
+  }
 
   const consulta = new URLSearchParams({ desde: f.desde, hasta: f.hasta })
   if (f.areas.length) consulta.set('areas', f.areas.join(','))
@@ -63,8 +66,9 @@ export function Costos() {
   const { datos, cargando, error, recargar } = useDatos<ResumenCostos>(`/api/costos?${consulta}`)
   useVivo(['costos'], () => void recargar())
 
-  const verTabla = (filtro: Filtro) => {
+  const verTabla = (filtro: Filtro, delDia: string | null = null) => {
     setFiltroTabla(filtro)
+    setDia(delDia)
     tabla.current?.scrollIntoView({ behavior: 'smooth', block: 'start' })
   }
 
@@ -207,14 +211,14 @@ export function Costos() {
                       </div>
                       <Leyenda items={[...SERIES_COSTO.map((s) => ({ nombre: s.nombre, trazo: s.trazo })), { nombre: 'Bultos', trazo: 'bg-[var(--g-4)]' }]} />
                     </div>
-                    <GraficoDiario serie={serieVisible(datos, hoy)} />
+                    <GraficoDiario serie={serieVisible(datos, hoy)} alElegirDia={(fecha) => verTabla('todas', fecha)} />
                   </section>
                   <section className="vidrio rounded-xl2 xl:max-h-[440px]">
                     <Ranking grupos={{ transportista: datos.porTransportista, vehiculo: datos.porVehiculo, area: datos.porArea }} />
                   </section>
                 </div>
                 <section ref={tabla} className="vidrio scroll-mt-4 overflow-hidden rounded-xl2">
-                  <TablaJornadas filas={datos.jornadas} alAbrir={setAbierta} filtro={filtroTabla} alFiltrar={setFiltroTabla} />
+                  <TablaJornadas filas={datos.jornadas} alAbrir={setAbierta} filtro={filtroTabla} alFiltrar={setFiltroTabla} dia={dia} alQuitarDia={() => setDia(null)} />
                 </section>
               </>
             )}
