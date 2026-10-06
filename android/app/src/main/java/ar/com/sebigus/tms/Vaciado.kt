@@ -94,6 +94,38 @@ object Vaciar {
 }
 
 /**
+ * El vaciado final al terminar la jornada (Terminé, fin del día, la cerraron desde otro teléfono).
+ *
+ * Antes de mandar nada queda agendado el respaldo (VaciadoJob, con red y persistido): con señal débil
+ * cada lote tarda hasta ~25 s, y si Android mata el proceso a mitad del vaciado lo que quedó en el
+ * teléfono sale igual, sin esperar a que el chofer abra la app. Después se manda lo que se pueda; si
+ * quedó algo por falta de señal, se reagenda para que salga apenas vuelva la red.
+ */
+object Cierre {
+    /** El respaldo no corre antes de esto: el vaciado del servicio suele terminar antes y no compiten. */
+    const val RESPALDO_MS = 60_000L
+
+    fun terminar(
+        agendar: (demoraMs: Long) -> Unit,
+        lanzar: (() -> Unit) -> Unit,
+        vaciar: () -> Boolean,
+        reagendar: () -> Unit,
+        despues: () -> Unit,
+    ) {
+        agendar(RESPALDO_MS)
+        lanzar {
+            val quedo = try {
+                vaciar()
+            } catch (e: Exception) {
+                true
+            }
+            if (quedo) reagendar()
+            despues()
+        }
+    }
+}
+
+/**
  * El aviso fijo del servicio. Una vez cerrado (el servicio se apaga) no se vuelve a publicar: un envío
  * que terminaba después de apagarlo dejaba "jornada en curso" colgado en la barra, sin servicio que
  * lo sacara.

@@ -140,6 +140,35 @@ class VaciadoTest {
     }
 }
 
+class CierreTest {
+    @Test
+    fun siAndroidMataElProcesoAMitadDelVaciadoFinalQuedaAgendado() {
+        val pasos = ArrayList<String>()
+        // El ejecutor está trabado en un envío con señal débil y el proceso muere antes de que corra el vaciado.
+        Cierre.terminar(
+            agendar = { pasos.add("respaldo en ${it / 1000} s") },
+            lanzar = { pasos.add("lanzado") },
+            vaciar = { pasos.add("vació"); false },
+            reagendar = { pasos.add("reagendó") },
+            despues = { pasos.add("apagó") },
+        )
+        assertEquals(listOf("respaldo en 60 s", "lanzado"), pasos)
+    }
+
+    @Test
+    fun sinSenalSeReagendaParaApenasVuelvaLaRed() {
+        val pasos = ArrayList<String>()
+        val cierre = { quedo: () -> Boolean ->
+            pasos.clear()
+            Cierre.terminar(agendar = { pasos.add("respaldo") }, lanzar = { it() }, vaciar = quedo, reagendar = { pasos.add("reagendó") }, despues = { pasos.add("apagó") })
+            pasos.toList()
+        }
+        assertEquals(listOf("respaldo", "reagendó", "apagó"), cierre { true })
+        assertEquals("un error al mandar cuenta como que quedó algo", listOf("respaldo", "reagendó", "apagó"), cierre { throw java.io.IOException("se cortó") })
+        assertEquals(listOf("respaldo", "apagó"), cierre { false })
+    }
+}
+
 class ControlAvisoTest {
     @Test
     fun despuesDeCerrarNoVuelveAPublicarElAvisoFijo() {

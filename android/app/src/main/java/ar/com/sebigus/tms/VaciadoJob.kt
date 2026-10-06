@@ -26,14 +26,16 @@ class VaciadoJob : JobService() {
         /**
          * Agenda el vaciado para cuando haya red. Si ya estaba agendado se deja (reagendar uno que está
          * corriendo lo corta), salvo que se pida `deNuevo` (p. ej. al tocar Terminé: que salga ya).
+         * `demoraMs`: no antes de eso (el respaldo del vaciado final, que no compita con él).
          */
-        fun programar(ctx: Context, deNuevo: Boolean = false) {
+        fun programar(ctx: Context, deNuevo: Boolean = false, demoraMs: Long = 0L) {
             val js = ctx.getSystemService(JobScheduler::class.java) ?: return
             if (!deNuevo && js.getPendingJob(ID) != null) return
             val info = JobInfo.Builder(ID, ComponentName(ctx, VaciadoJob::class.java))
                 .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY)
                 .setPersisted(true)
                 .setBackoffCriteria(REINTENTO_MS, JobInfo.BACKOFF_POLICY_EXPONENTIAL)
+                .apply { if (demoraMs > 0) setMinimumLatency(demoraMs) }
                 .build()
             runCatching { js.schedule(info) }
         }

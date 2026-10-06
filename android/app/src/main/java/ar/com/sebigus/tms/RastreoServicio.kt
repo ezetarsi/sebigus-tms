@@ -147,9 +147,10 @@ class RastreoServicio : Service() {
         }
         val c = ConfigRastreo.leer(this)
         if (terminando.get()) {
-            // Todavía está mandando lo de la jornada que terminó: si ya arrancó otra, sigue con ésa al terminar.
+            // Todavía está mandando lo de la jornada que terminó: si ya arrancó otra, sigue con ésa al terminar
+            // (y si Android lo mata mientras tanto, vuelve solo con la jornada nueva).
             if (intent?.action == null && c?.activo == true) revivir = true
-            return START_NOT_STICKY
+            return if (revivir) START_STICKY else START_NOT_STICKY
         }
         if (c == null || !c.activo) {
             // No hay jornada registrándose (p. ej. Android lo revivió después de Terminé): manda lo que haya y se apaga.
@@ -305,24 +306,26 @@ class RastreoServicio : Service() {
         if (fin == Fin.FIN_DEL_DIA) Avisos.finDelDia(this)
         val pendientes = runCatching { db.contarTodo() }.getOrDefault(0)
         if (pendientes > 0) aviso.mostrar("Mandando $pendientes puntos que quedaron en el teléfono…")
-        ejecutor.execute {
-            val quedo = try {
-                VaciadoJob.vaciar(this)
-            } catch (e: Exception) {
-                true
-            }
-            if (quedo) VaciadoJob.programar(this, deNuevo = true)
-            val otra = ConfigRastreo.leer(this)
-            if (revivir && otra != null && otra.activo && !Politica.vencioElDia(otra.hasta, System.currentTimeMillis())) {
-                revivir = false
-                terminando.set(false)
-                config = null
-                aviso.mostrar("Registrando tu recorrido")
-                registrar(otra)
-            } else {
-                apagar()
-            }
-        }
+        // El respaldo se agenda antes de lanzar el vaciado: el ejecutor puede estar trabado en un envío y,
+        // si Android mata el proceso (ACCION_TERMINAR no es sticky), lo que quedó sale igual.
+        Cierre.terminar(
+            agendar = { VaciadoJob.programar(this, demoraMs = it) },
+            lanzar = { tarea -> ejecutor.execute { tarea() } },
+            vaciar = { VaciadoJob.vaciar(this) },
+            reagendar = { VaciadoJob.programar(this, deNuevo = true) },
+            despues = {
+                val otra = ConfigRastreo.leer(this)
+                if (revivir && otra != null && otra.activo && !Politica.vencioElDia(otra.hasta, System.currentTimeMillis())) {
+                    revivir = false
+                    terminando.set(false)
+                    config = null
+                    aviso.mostrar("Registrando tu recorrido")
+                    registrar(otra)
+                } else {
+                    apagar()
+                }
+            },
+        )
     }
 
     /**
