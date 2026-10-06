@@ -20,7 +20,7 @@ import { z } from 'zod'
 import { requiereChofer } from '../auth'
 import type { AppEnv, Contexto } from '../contexto'
 import { ErrorChofer, MAX_FOTO_BYTES } from './fotos'
-import { cargarMiJornada, guardarLatido, guardarPosiciones, procesarOperacion, type OpServidor } from './servicio'
+import { cargarMiJornada, guardarLatido, guardarPosiciones, idDispositivo, procesarOperacion, type OpServidor } from './servicio'
 
 const idOp = z.string().regex(/^[A-Za-z0-9_-]{8,64}$/, 'id inválido')
 const tsDisp = z.number().int().min(1_500_000_000_000).max(4_000_000_000_000)
@@ -131,13 +131,15 @@ export function registrarChofer(app: Hono<AppEnv>, ctx: Contexto): void {
   app.post('/api/chofer/posiciones', requiereChofer(), async (c) => {
     const r = z.object({ posiciones: z.array(posicion).max(2000) }).safeParse(await c.req.json().catch(() => null))
     if (!r.success) return c.json({ error: 'Posiciones inválidas', detalle: r.error.issues.slice(0, 5) }, 400)
-    return c.json({ ok: true, ...(await guardarPosiciones(ctx, c.get('chofer')!.jornadaId, r.data.posiciones)) })
+    const chofer = c.get('chofer')!
+    return c.json({ ok: true, ...(await guardarPosiciones(ctx, chofer.jornadaId, r.data.posiciones, idDispositivo(chofer.tokenHash))) })
   })
 
   app.post('/api/chofer/latido', requiereChofer(), async (c) => {
     const r = latido.safeParse(await c.req.json().catch(() => null))
     if (!r.success) return c.json({ error: 'Latido inválido', detalle: r.error.issues.slice(0, 5) }, 400)
-    await guardarLatido(ctx, c.get('chofer')!.jornadaId, r.data)
+    const chofer = c.get('chofer')!
+    await guardarLatido(ctx, chofer.jornadaId, r.data, idDispositivo(chofer.tokenHash))
     return c.json({ ok: true, servidor: Date.now() })
   })
 }

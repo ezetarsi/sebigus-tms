@@ -12,6 +12,7 @@ import type { Contexto } from '../contexto'
 import type { Db, Executor, Tx } from '../db/client'
 import { depositos, destinos, dispositivos, eventos, gastos, jornadas, latidos, operacionesChofer, paradas, pedidos, planes, posiciones, transportistas, vehiculos } from '../db/schema'
 import { seguimiento } from '../vivo/seguimiento'
+import { trazaUnica } from '../../shared/seguimiento'
 import { cerrarJornadaEnOdoo, registrarParadaEnOdoo } from '../odoo/escribir'
 import { enSegundoPlano } from '../trabajos'
 import {
@@ -384,15 +385,24 @@ function publicarEfectos(ctx: Contexto, jornadaId: number, ef: Efectos) {
 
 // ───────────────────────────── Posiciones ─────────────────────────────
 
-/** Guarda un lote de posiciones (las repetidas se ignoran) y avisa la más nueva al mapa en vivo. */
-export async function guardarPosiciones(ctx: Contexto, jornadaId: number, lote: PosicionChofer[]): Promise<{ recibidas: number; nuevas: number }> {
+/** Con qué se identifica un celular en posiciones y latidos: el comienzo del hash de su token. */
+export const idDispositivo = (tokenHash: string) => tokenHash.slice(0, 16)
+
+/**
+ * Guarda un lote de posiciones (las repetidas se ignoran) y avisa la más nueva al mapa en vivo, si
+ * es del celular que sigue el seguimiento (con dos, el marcador no salta entre uno y otro).
+ */
+export async function guardarPosiciones(ctx: Contexto, jornadaId: number, lote: PosicionChofer[], dispositivo = ''): Promise<{ recibidas: number; nuevas: number }> {
   const db = ctx.database.db
   const ahora = Date.now()
   const validas = lote
     .filter((p) => Number.isFinite(p.lat) && Number.isFinite(p.lng) && Math.abs(p.lat) <= 90 && Math.abs(p.lng) <= 180 && !(p.lat === 0 && p.lng === 0))
     .map((p) => ({ ...p, ts: horaDispositivo(p.ts, ahora).getTime() }))
   if (!validas.length) return { recibidas: lote.length, nuevas: 0 }
-  const [{ ultima }] = await db.select({ ultima: max(posiciones.ts) }).from(posiciones).where(eq(posiciones.jornadaId, jornadaId))
+  const [{ ultima }] = await db
+    .select({ ultima: max(posiciones.ts) })
+    .from(posiciones)
+    .where(and(eq(posiciones.jornadaId, jornadaId), eq(posiciones.dispositivo, dispositivo)))
   const filas = await db
     .insert(posiciones)
     .values(
@@ -405,12 +415,13 @@ export async function guardarPosiciones(ctx: Contexto, jornadaId: number, lote: 
         velocidad: p.velocidad ?? null,
         rumbo: p.rumbo ?? null,
         bateria: p.bateria ?? null,
+        dispositivo,
       })),
     )
     .onConflictDoNothing()
-    .returning({ ts: posiciones.ts, lat: posiciones.lat, lng: posiciones.lng, precision: posiciones.precision, velocidad: posiciones.velocidad, rumbo: posiciones.rumbo, bateria: posiciones.bateria, recibido: posiciones.recibido })
+    .returning({ ts: posiciones.ts, lat: posiciones.lat, lng: posiciones.lng, precision: posiciones.precision, velocidad: posiciones.velocidad, rumbo: posiciones.rumbo, bateria: posiciones.bateria, recibido: posiciones.recibido, dispositivo: posiciones.dispositivo })
   const masNueva = validas.reduce((a, b) => (b.ts > a.ts ? b : a))
-  if (!ultima || masNueva.ts > ultima.getTime()) {
+  if ((!ultima || masNueva.ts > ultima.getTime()) && seguimiento(ctx).esPrincipal(jornadaId, dispositivo)) {
     ctx.bus.publicar({
       canal: 'vivo',
       tipo: 'posicion',
@@ -427,12 +438,14 @@ export async function guardarLatido(
   ctx: Contexto,
   jornadaId: number,
   l: { ts: number; bateria?: number | null; cargando?: boolean | null; red?: string | null; gps?: boolean | null; primerPlano?: boolean | null; app?: string | null; version?: string | null },
+  dispositivo = '',
 ) {
   const ts = horaDispositivo(l.ts)
-  await ctx.database.db.insert(latidos).values({ jornadaId, ts, bateria: l.bateria ?? null, cargando: l.cargando ?? null, red: l.red ?? null, gps: l.gps ?? null, primerPlano: l.primerPlano ?? null, app: l.app ?? null, version: l.version ?? null })
+  await ctx.database.db.insert(latidos).values({ jornadaId, ts, bateria: l.bateria ?? null, cargando: l.cargando ?? null, red: l.red ?? null, gps: l.gps ?? null, primerPlano: l.primerPlano ?? null, app: l.app ?? null, version: l.version ?? null, dispositivo })
   const datos = { jornadaId, ts: ts.toISOString(), bateria: l.bateria ?? null, cargando: l.cargando ?? null, red: l.red ?? null, gps: l.gps ?? null, primerPlano: l.primerPlano ?? null, app: l.app ?? null }
-  ctx.bus.publicar({ canal: 'vivo', tipo: 'latido', datos })
-  seguimiento(ctx).latido(jornadaId, { ts: ts.getTime(), gps: l.gps ?? null, primerPlano: l.primerPlano ?? null, bateria: l.bateria ?? null, red: l.red ?? null, app: l.app ?? null, cargando: l.cargando ?? null })
+  // Al mapa, sólo el del celular que se sigue (con dos, la batería no salta entre uno y otro).
+  if (seguimiento(ctx).esPrincipal(jornadaId, dispositivo)) ctx.bus.publicar({ canal: 'vivo', tipo: 'latido', datos })
+  seguimiento(ctx).latido(jornadaId, { ts: ts.getTime(), gps: l.gps ?? null, primerPlano: l.primerPlano ?? null, bateria: l.bateria ?? null, red: l.red ?? null, app: l.app ?? null, cargando: l.cargando ?? null, dispositivo })
 }
 
 // ───────────────────────────── Lo real ─────────────────────────────
@@ -457,7 +470,7 @@ export async function recalcularReal(db: Executor, jornadaId: number, ahora = ne
   if (j.inicioReal) filtroPos.push(gte(posiciones.ts, new Date(j.inicioReal.getTime() - 10 * 60_000)))
   if (j.finReal) filtroPos.push(lte(posiciones.ts, j.finReal))
   const pos = await db
-    .select({ ts: posiciones.ts, lat: posiciones.lat, lng: posiciones.lng, precision: posiciones.precision })
+    .select({ ts: posiciones.ts, lat: posiciones.lat, lng: posiciones.lng, precision: posiciones.precision, dispositivo: posiciones.dispositivo })
     .from(posiciones)
     .where(and(...filtroPos))
     .orderBy(asc(posiciones.ts))
@@ -475,7 +488,8 @@ export async function recalcularReal(db: Executor, jornadaId: number, ahora = ne
       finReal: j.finReal,
       paradas: ps.map((p) => ({ ...p, bultos: Number(p.bultos) })),
       gastos: gs,
-      metrosGps: metrosRecorridos(pos.map((p) => ({ ...p, ts: p.ts.getTime() }))),
+      // Una sola traza aunque hayan mandado dos celulares (ver trazaUnica).
+      metrosGps: metrosRecorridos(trazaUnica(pos.map((p) => ({ ...p, ts: p.ts.getTime() })), []).puntos),
       plan: j.plan ? { pagoMin: j.plan.pagoMin, extraPagaMin: j.plan.extraPagaMin, regresoNoPagoMin: j.plan.regresoNoPagoMin } : null,
     },
     ahora,
@@ -495,10 +509,10 @@ export async function ultimoContacto(db: Executor, jornadaIds: number[]): Promis
   return new Map(filas.filter((f) => f.ultimo).map((f) => [f.jornadaId, f.ultimo!]))
 }
 
-/** Posiciones de una jornada, ordenadas (para dibujar el recorrido real). */
+/** Posiciones de una jornada, ordenadas (para dibujar el recorrido real), con el celular de cada una. */
 export async function recorridoReal(db: Executor, jornadaId: number, hasta?: Date | null) {
   const filas = await db
-    .select({ ts: posiciones.ts, lat: posiciones.lat, lng: posiciones.lng, velocidad: posiciones.velocidad, precision: posiciones.precision })
+    .select({ ts: posiciones.ts, lat: posiciones.lat, lng: posiciones.lng, velocidad: posiciones.velocidad, precision: posiciones.precision, dispositivo: posiciones.dispositivo })
     .from(posiciones)
     .where(and(eq(posiciones.jornadaId, jornadaId), ...(hasta ? [lte(posiciones.ts, hasta)] : [])))
     .orderBy(asc(posiciones.ts))

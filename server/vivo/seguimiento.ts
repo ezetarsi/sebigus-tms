@@ -124,6 +124,8 @@ type Cache = {
   autos: Map<number, string> | null
   ruta: RutaViva | null
   resumen: ResumenSeguimiento | null
+  /** El celular cuya traza se sigue (null = uno solo, o no se sabe todavía). */
+  principal: string | null
   ultimoAnalisis: number
   ultimaEscritura: number
   timer: ReturnType<typeof setTimeout> | null
@@ -143,6 +145,7 @@ const nuevaCache = (): Cache => ({
   autos: null,
   ruta: null,
   resumen: null,
+  principal: null,
   ultimoAnalisis: 0,
   ultimaEscritura: 0,
   timer: null,
@@ -248,6 +251,15 @@ export class Seguimiento {
     return this.ajustes
   }
 
+  /**
+   * ¿Este celular es el que se sigue en la jornada? (Si todavía no se sabe, sí.) Lo de otro celular
+   * se guarda igual, pero no se muestra como la posición del camión.
+   */
+  esPrincipal(jornadaId: number, dispositivo: string | null | undefined): boolean {
+    const p = this.caches.get(jornadaId)?.principal
+    return !p || !dispositivo || p === dispositivo
+  }
+
   resumen(jornadaId: number): ResumenSeguimiento | null {
     return this.caches.get(jornadaId)?.resumen ?? null
   }
@@ -300,17 +312,17 @@ export class Seguimiento {
     }
     if (!c.puntos) {
       const filas = await db
-        .select({ ts: posiciones.ts, lat: posiciones.lat, lng: posiciones.lng, precision: posiciones.precision, velocidad: posiciones.velocidad, rumbo: posiciones.rumbo, bateria: posiciones.bateria, recibido: posiciones.recibido })
+        .select({ ts: posiciones.ts, lat: posiciones.lat, lng: posiciones.lng, precision: posiciones.precision, velocidad: posiciones.velocidad, rumbo: posiciones.rumbo, bateria: posiciones.bateria, recibido: posiciones.recibido, dispositivo: posiciones.dispositivo })
         .from(posiciones)
         .where(eq(posiciones.jornadaId, id))
         .orderBy(asc(posiciones.ts))
-      const puntos = filas.map((f) => ({ ...f, ts: f.ts.getTime(), recibido: f.recibido.getTime() }))
+      const puntos: PuntoGps[] = filas.map((f) => ({ ...f, ts: f.ts.getTime(), recibido: f.recibido.getTime() }))
       for (const p of c.puntosPendientes.splice(0)) insertarOrdenado(puntos, p)
       c.puntos = puntos
     }
     if (!c.latidos) {
       const filas = await db.select().from(latidos).where(eq(latidos.jornadaId, id)).orderBy(asc(latidos.ts))
-      const ls = filas.map((l) => ({ ts: l.ts.getTime(), gps: l.gps, primerPlano: l.primerPlano, bateria: l.bateria, red: l.red, app: l.app, cargando: l.cargando }))
+      const ls: LatidoGps[] = filas.map((l) => ({ ts: l.ts.getTime(), gps: l.gps, primerPlano: l.primerPlano, bateria: l.bateria, red: l.red, app: l.app, cargando: l.cargando, dispositivo: l.dispositivo }))
       for (const l of c.latidosPendientes.splice(0)) insertarOrdenado(ls, l)
       c.latidos = ls
     }
@@ -375,7 +387,9 @@ export class Seguimiento {
 
     // ── ETA en vivo y la ruta por las calles.
     const eta = this.etaVivo(id, c, j, r, ahora)
-    const ultimoLatido = c.latidos.at(-1) ?? null
+    // El último latido del celular que se sigue (con dos, la batería no salta entre uno y otro).
+    const ultimoLatido = r.ultimoLatido
+    c.principal = r.dispositivo
     const ultimaSenal = Math.max(r.ultimaPosicion?.recibido ?? r.ultimaPosicion?.ts ?? 0, ultimoLatido?.ts ?? 0) || null
     const resumen: ResumenSeguimiento = {
       calculado: ahora,
@@ -645,11 +659,11 @@ function firma(...xs: unknown[]): string {
   return JSON.stringify(xs)
 }
 
-/** Inserta manteniendo el orden por ts (lo más común: al final) y sin repetir. */
-function insertarOrdenado<T extends { ts: number }>(arr: T[], x: T) {
+/** Inserta manteniendo el orden por ts (lo más común: al final) y sin repetir (mismo celular y misma hora). */
+function insertarOrdenado<T extends { ts: number; dispositivo?: string | null }>(arr: T[], x: T) {
   let i = arr.length
   while (i > 0 && arr[i - 1].ts > x.ts) i--
-  if (i > 0 && arr[i - 1].ts === x.ts) return
+  for (let k = i - 1; k >= 0 && arr[k].ts === x.ts; k--) if ((arr[k].dispositivo ?? '') === (x.dispositivo ?? '')) return
   arr.splice(i, 0, x)
 }
 

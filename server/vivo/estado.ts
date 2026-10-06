@@ -20,7 +20,7 @@ import {
   type ResumenLiviano,
   type UltimaPosicion,
 } from '../../shared/chofer'
-import { cargasPorVuelta, type ResumenSeguimiento } from '../../shared/seguimiento'
+import { cargasPorVuelta, trazaUnica, type ResumenSeguimiento } from '../../shared/seguimiento'
 import { recorridoReal, ultimoContacto } from '../chofer/servicio'
 import type { Seguimiento } from './seguimiento'
 
@@ -116,10 +116,15 @@ export async function estadoVivo(db: Executor, fecha: string, ahora = new Date()
     const proy = proyectar(datos, ahora)
     const s = liviano(seg?.resumen(j.id) ?? j.seguimiento ?? null)
     const eta = j.estado === 'terminada' ? null : (s?.eta ?? null)
+    // La última posición del celular que sigue el seguimiento (si mandan dos, no la del que quedó en el depósito).
     const u = ultimas.find((x) => x.jornadaId === j.id)
-    const ultimaPosicion: UltimaPosicion | null = u
-      ? { lat: u.lat, lng: u.lng, ts: u.ts.toISOString(), velocidad: u.velocidad, rumbo: u.rumbo, precision: u.precision, bateria: u.bateria }
-      : null
+    const sp = s?.ultimaPosicion
+    const ultimaPosicion: UltimaPosicion | null =
+      sp && (!u || (u.dispositivo || '') !== (sp.dispositivo || ''))
+        ? { lat: sp.lat, lng: sp.lng, ts: new Date(sp.ts).toISOString(), velocidad: sp.velocidad ?? null, rumbo: sp.rumbo ?? null, precision: sp.precision ?? null, bateria: sp.bateria ?? null }
+        : u
+          ? { lat: u.lat, lng: u.lng, ts: u.ts.toISOString(), velocidad: u.velocidad, rumbo: u.rumbo, precision: u.precision, bateria: u.bateria }
+          : null
     const alertas = calcularAlertas(
       {
         ...datos,
@@ -212,10 +217,14 @@ export async function detalleJornada(db: Executor, id: number, seg?: Seguimiento
         .from(pedidos)
         .where(inArray(pedidos.paradaId, filas.map((x) => x.p.id)))
     : []
-  const pos = await recorridoReal(db, id, j.finReal ? new Date(j.finReal.getTime() + 5 * 60_000) : null)
+  // Una sola traza aunque hayan mandado dos celulares (sin picos hacia el que quedó en el depósito).
+  const pos = trazaUnica(
+    (await recorridoReal(db, id, j.finReal ? new Date(j.finReal.getTime() + 5 * 60_000) : null)).map((p) => ({ ...p, ts: p.ts.getTime() })),
+    [],
+  ).puntos
   // Hasta ~3000 puntos para el mapa y para repetir el día.
   const paso = Math.max(1, Math.ceil(pos.length / 3000))
-  const recorrido = pos.filter((_, i) => i % paso === 0 || i === pos.length - 1).map((p) => [p.lng, p.lat, p.ts.getTime()] as [number, number, number])
+  const recorrido = pos.filter((_, i) => i % paso === 0 || i === pos.length - 1).map((p) => [p.lng, p.lat, p.ts] as [number, number, number])
   const gs = await db.select().from(gastos).where(eq(gastos.jornadaId, id)).orderBy(asc(gastos.creado))
   const hs = await db.select().from(hitos).where(eq(hitos.jornadaId, id)).orderBy(asc(hitos.ts))
   const resumen = seg?.resumen(id) ?? j.seguimiento ?? null

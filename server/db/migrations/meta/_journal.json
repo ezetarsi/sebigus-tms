@@ -43,6 +43,13 @@
       "when": 1791254291934,
       "tag": "0005_planificar-ui",
       "breakpoints": true
+    },
+    {
+      "idx": 6,
+      "version": "7",
+      "when": 1791258299135,
+      "tag": "0006_seguimiento-vivo",
+      "breakpoints": true
     }
   ]
 }

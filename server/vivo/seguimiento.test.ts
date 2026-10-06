@@ -1,7 +1,7 @@
 import { asc, eq } from 'drizzle-orm'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { crearUsuario } from '../auth'
-import { destinos, hitos, jornadas, paradas, planes } from '../db/schema'
+import { destinos, hitos, jornadas, paradas, planes, posiciones } from '../db/schema'
 import { crearEntorno, ingresar, nuevoId, sembrarJornada, type Entorno } from '../chofer/prueba'
 import { fechaBA, minutoBA } from '../../shared/tiempo'
 import type { EstadoVivo } from '../../shared/chofer'
@@ -226,13 +226,47 @@ describe('seguimiento en vivo (servidor)', () => {
     const seg = seguimiento(e.ctx)
     // El primer análisis arranca a leer y, antes de que termine, avisa un lote que la lectura no vio.
     const corriendo = seg.analizar(s.jornada.id, ahora)
-    const tarde = { ...antes.at(-1)!, ts: ahora - 1000, velocidad: 0, recibido: ahora }
+    const [{ dispositivo }] = await e.db.select({ dispositivo: posiciones.dispositivo }).from(posiciones).limit(1)
+    const tarde = { ...antes.at(-1)!, ts: ahora - 1000, velocidad: 0, recibido: ahora, dispositivo }
     seg.posiciones(s.jornada.id, [tarde])
     seg.latido(s.jornada.id, { ts: ahora - 500, gps: true, primerPlano: true, bateria: 33, red: '4g', app: 'android' })
     await corriendo
     const r = (await seg.analizar(s.jornada.id, ahora))!
     expect(r.ultimaPosicion?.ts).toBe(tarde.ts)
     expect(r.ultimoLatido?.bateria).toBe(33)
+  })
+
+  it('dos celulares: el mapa y las alertas siguen al del camión, no al que quedó en el depósito', async () => {
+    const camion = await ingresar(e)
+    const olvidado = await ingresar(e)
+    await camion.post('/api/chofer/iniciar', { id: nuevoId(), ts: Date.now() - 30 * 60_000 })
+    const ahora = Date.now()
+    // El del camión sale del depósito hacia A; el otro manda desde el depósito cada 30 s (con 15 % de batería).
+    await camion.post('/api/chofer/posiciones', { posiciones: [...quieto(DEP, ahora - 20 * 60_000, 5), ...tramo(DEP, A, ahora - 15 * 60_000)].filter((p) => p.ts <= ahora - 5000) })
+    await olvidado.post('/api/chofer/posiciones', { posiciones: Array.from({ length: 40 }, (_, i) => ({ ts: ahora - 20 * 60_000 + 7000 + i * 30_000, lat: DEP.lat, lng: DEP.lng, velocidad: 0, precision: 10 })) })
+    for (let k = 0; k < 5; k++) {
+      await camion.post('/api/chofer/latido', { ts: ahora - 5 * 60_000 + k * 60_000, bateria: 85, red: '4g', gps: true, primerPlano: false, app: 'android' })
+      await olvidado.post('/api/chofer/latido', { ts: ahora - 5 * 60_000 + k * 60_000 + 30_000, bateria: 15, red: 'wifi', gps: true, primerPlano: false, app: 'android' })
+    }
+    const seg = seguimiento(e.ctx)
+    const r = (await seg.analizar(s.jornada.id, ahora))!
+    expect(r.ultimoLatido?.bateria).toBe(85)
+    expect(r.ultimaPosicion!.lat).toBeGreaterThan(DEP.lat + 0.01)
+    expect(e.eventos.some((x) => x.tipo === 'alerta' && (x.datos as { tipo: string }).tipo === 'bateria_baja')).toBe(false)
+    // Desde que se sabe cuál es el del camión, lo del otro no mueve el marcador ni la batería del mapa.
+    const antes = e.eventos.length
+    await olvidado.post('/api/chofer/posiciones', { posiciones: [{ ts: ahora - 1000, lat: DEP.lat, lng: DEP.lng, velocidad: 0, precision: 10 }] })
+    await olvidado.post('/api/chofer/latido', { ts: ahora - 900, bateria: 14, red: 'wifi', gps: true, primerPlano: false, app: 'android' })
+    expect(e.eventos.slice(antes).some((x) => x.tipo === 'posicion' || x.tipo === 'latido')).toBe(false)
+    await camion.post('/api/chofer/posiciones', { posiciones: [{ ts: ahora - 500, lat: A.lat, lng: A.lng, velocidad: 0, precision: 8 }] })
+    expect(e.eventos.slice(antes).some((x) => x.tipo === 'posicion')).toBe(true)
+    // El mismo segundo desde los dos celulares: entran los dos.
+    const mismo = { ts: ahora - 200, lat: DEP.lat, lng: DEP.lng, velocidad: 0, precision: 10 }
+    expect((await olvidado.post<{ nuevas: number }>('/api/chofer/posiciones', { posiciones: [mismo] })).json.nuevas).toBe(1)
+    expect((await camion.post<{ nuevas: number }>('/api/chofer/posiciones', { posiciones: [{ ...mismo, lat: A.lat, lng: A.lng }] })).json.nuevas).toBe(1)
+    // En vivo muestra la posición del camión y el recorrido no tiene picos hacia el depósito.
+    const est = await estadoVivo(e.db, fechaBA(), new Date(ahora), seg)
+    expect(est.jornadas[0].ultimaPosicion!.lat).toBeGreaterThan(DEP.lat + 0.01)
   })
 
   it('ajustes de las geocercas y la calibración del tráfico', async () => {

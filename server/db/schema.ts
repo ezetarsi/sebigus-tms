@@ -435,9 +435,15 @@ export const posiciones = pgTable(
     bateria: doublePrecision('bateria'),
     /** Cuándo llegó al servidor (si es mucho después de ts, el teléfono estaba sin señal). */
     recibido: ts('recibido').notNull().defaultNow(),
+    /**
+     * De qué celular vino (el comienzo del hash de su token; '' = de antes de guardarlo). Si mandan
+     * dos (uno olvidado en el depósito, o el viejo y el nuevo), el seguimiento usa una sola traza.
+     */
+    dispositivo: text('dispositivo').notNull().default(''),
   },
-  // Única: el mismo punto mandado dos veces (reintentos sin señal, la app y el servicio nativo) entra una sola vez.
-  (t) => [uniqueIndex('posiciones_jornada_ts_idx').on(t.jornadaId, t.ts)],
+  // Única: el mismo punto mandado dos veces por el mismo celular (reintentos sin señal, la app y el
+  // servicio nativo) entra una sola vez; el de otro celular en el mismo segundo, también.
+  (t) => [uniqueIndex('posiciones_jornada_disp_ts_idx').on(t.jornadaId, t.dispositivo, t.ts)],
 )
 
 export type TipoGasto = 'peaje' | 'combustible' | 'uber' | 'estacionamiento' | 'otro'
@@ -504,6 +510,8 @@ export const latidos = pgTable(
     /** 'android' | 'web' */
     app: text('app'),
     version: text('version'),
+    /** De qué celular vino (como en posiciones). */
+    dispositivo: text('dispositivo').notNull().default(''),
   },
   (t) => [index('latidos_jornada_ts_idx').on(t.jornadaId, t.ts)],
 )

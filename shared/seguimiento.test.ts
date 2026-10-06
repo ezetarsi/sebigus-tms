@@ -262,6 +262,51 @@ describe('visitas que no se dejan engañar', () => {
   })
 })
 
+describe('dos celulares en la misma jornada', () => {
+  // El celular "a" va en el camión; el "b" quedó en el depósito con la app andando (un punto cada 30 s).
+  const camion = new Viaje(T(420), DEP).quieto(45).ir(A).quieto(10).ir(B).quieto(2).saltar(3).quieto(10)
+  const enCamion = camion.puntos.map((p) => ({ ...p, dispositivo: 'a' }))
+  const olvidado: PuntoGps[] = []
+  for (let ts = T(421); ts <= camion.t; ts += 30_000) olvidado.push({ ts, lat: DEP.lat + 0.00005, lng: DEP.lng, velocidad: 0, precision: 12, dispositivo: 'b' })
+  const ahora = camion.t + 1000
+
+  it('el que quedó en el depósito no le gana la traza al del camión (ni con un hueco de 3 minutos)', () => {
+    const solo = analizarRecorrido(entrada(enCamion, { ahora }))
+    const r = analizarRecorrido(entrada([...enCamion, ...olvidado], { ahora }))
+    expect(r.dispositivo).toBe('a')
+    expect(r.estado).toBe('en_cliente')
+    expect(r.paradaActualId).toBe(2)
+    expect(r.vueltas.map((v) => v.numero)).toEqual([1])
+    expect(r.hitos.some((h) => h.tipo === 'regreso_deposito')).toBe(false)
+    expect(r.visitas.map((v) => [v.paradaId, v.llegada, v.salida])).toEqual(solo.visitas.map((v) => [v.paradaId, v.llegada, v.salida]))
+    expect(r.metros).toBe(solo.metros)
+    expect(r.ultimaPosicion?.dispositivo).toBe('a')
+  })
+
+  it('la batería y el GPS salen de los latidos del celular que se sigue', () => {
+    const latidos: LatidoGps[] = []
+    for (let ts = T(425); ts < camion.t; ts += 60_000) {
+      latidos.push({ ts, gps: true, primerPlano: false, bateria: 85, red: '4g', app: 'android', dispositivo: 'a' })
+      latidos.push({ ts: ts + 30_000, gps: false, primerPlano: false, bateria: 15, red: 'wifi', app: 'android', dispositivo: 'b' })
+    }
+    const r = analizarRecorrido(entrada([...enCamion, ...olvidado], { ahora, latidos }))
+    expect(r.ultimoLatido?.bateria).toBe(85)
+    // El hueco de 3 minutos del celular del camión no es "GPS apagado" por el latido del otro.
+    expect(r.hitos.some((h) => h.tipo === 'gps_apagado')).toBe(false)
+  })
+
+  it('si cambió de celular parado en un cliente, sigue con el nuevo', () => {
+    // El viejo ("a") dejó de mandar en B; el nuevo ("c") arranca ahí mismo y todavía no se movió.
+    const nuevo: PuntoGps[] = []
+    for (let ts = camion.t + 60_000; ts <= camion.t + 10 * 60_000; ts += 30_000) nuevo.push({ ts, lat: B.lat, lng: B.lng, velocidad: 0, precision: 10, dispositivo: 'c' })
+    const r = analizarRecorrido(entrada([...enCamion, ...nuevo], { ahora: camion.t + 10 * 60_000 + 1000 }))
+    expect(r.dispositivo).toBe('c')
+    expect(r.estado).toBe('en_cliente')
+    // Lo de la mañana (del celular viejo) sigue estando.
+    expect(r.visitas.map((v) => v.paradaId)).toEqual([1, 2])
+  })
+})
+
 describe('desvío de la ruta planificada', () => {
   const oeste = { lat: -34.6, lng: -58.5 }
   const este = { lat: -34.6, lng: -58.4 }
