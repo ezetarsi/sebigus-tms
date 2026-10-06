@@ -113,8 +113,13 @@ export type RutaViva = {
 
 type Cache = {
   ctx: JornadaCtx | null
+  /** Sube cada vez que se invalida ctx: lo leído mientras tanto no se guarda (puede ser de antes). */
+  versionCtx: number
   puntos: PuntoGps[] | null
   latidos: LatidoGps[] | null
+  /** Lo que llega mientras puntos/latidos todavía no se leyeron de la base: se suma al terminar de leer. */
+  puntosPendientes: PuntoGps[]
+  latidosPendientes: LatidoGps[]
   guardados: Map<string, string> | null
   autos: Map<number, string> | null
   ruta: RutaViva | null
@@ -129,8 +134,11 @@ type Cache = {
 
 const nuevaCache = (): Cache => ({
   ctx: null,
+  versionCtx: 0,
   puntos: null,
   latidos: null,
+  puntosPendientes: [],
+  latidosPendientes: [],
   guardados: null,
   autos: null,
   ruta: null,
@@ -182,7 +190,10 @@ export class Seguimiento {
       if (e.tipo === 'parada' || e.tipo === 'jornada') {
         const id = (e.datos as { jornadaId: number }).jornadaId
         const c = this.caches.get(id)
-        if (c) c.ctx = null
+        if (c) {
+          c.ctx = null
+          c.versionCtx++
+        }
         this.programar(id)
       }
     })
@@ -198,18 +209,22 @@ export class Seguimiento {
     return c
   }
 
-  /** Llegaron posiciones nuevas (ya guardadas). */
+  /**
+   * Llegaron posiciones nuevas (ya guardadas). Si todavía no se leyeron las de la jornada, quedan
+   * aparte y se suman al terminar de leer: con PostgreSQL (pool) un lote puede confirmarse después
+   * de la foto de esa lectura y avisar antes de que vuelva, y no estaría ni en la lectura ni en memoria.
+   */
   posiciones(jornadaId: number, nuevas: PuntoGps[]) {
     const c = this.cache(jornadaId)
-    if (c.puntos) {
-      for (const p of nuevas) insertarOrdenado(c.puntos, p)
-    }
+    if (c.puntos) for (const p of nuevas) insertarOrdenado(c.puntos, p)
+    else c.puntosPendientes.push(...nuevas)
     this.programar(jornadaId)
   }
 
   latido(jornadaId: number, l: LatidoGps) {
     const c = this.cache(jornadaId)
     if (c.latidos) insertarOrdenado(c.latidos, l)
+    else c.latidosPendientes.push(l)
     this.programar(jornadaId)
   }
 
@@ -272,20 +287,32 @@ export class Seguimiento {
       this.parametros = await leerParametros(db)
       this.ajustesLeidos = Date.now()
     }
-    c.ctx ??= await this.cargarJornada(id)
-    if (!c.ctx) return
-    const j = c.ctx
+    let j = c.ctx
+    if (!j) {
+      // Si un botón del chofer la invalida mientras se lee (otra conexión del pool confirma después de
+      // esta lectura), lo leído puede ser de antes: se usa en esta pasada pero no se guarda, y se lee
+      // de nuevo en la próxima.
+      const version = c.versionCtx
+      j = await this.cargarJornada(id)
+      if (!j) return
+      if (c.versionCtx === version) c.ctx = j
+      else c.otraVez = true
+    }
     if (!c.puntos) {
       const filas = await db
         .select({ ts: posiciones.ts, lat: posiciones.lat, lng: posiciones.lng, precision: posiciones.precision, velocidad: posiciones.velocidad, rumbo: posiciones.rumbo, bateria: posiciones.bateria, recibido: posiciones.recibido })
         .from(posiciones)
         .where(eq(posiciones.jornadaId, id))
         .orderBy(asc(posiciones.ts))
-      c.puntos = filas.map((f) => ({ ...f, ts: f.ts.getTime(), recibido: f.recibido.getTime() }))
+      const puntos = filas.map((f) => ({ ...f, ts: f.ts.getTime(), recibido: f.recibido.getTime() }))
+      for (const p of c.puntosPendientes.splice(0)) insertarOrdenado(puntos, p)
+      c.puntos = puntos
     }
     if (!c.latidos) {
       const filas = await db.select().from(latidos).where(eq(latidos.jornadaId, id)).orderBy(asc(latidos.ts))
-      c.latidos = filas.map((l) => ({ ts: l.ts.getTime(), gps: l.gps, primerPlano: l.primerPlano, bateria: l.bateria, red: l.red, app: l.app, cargando: l.cargando }))
+      const ls = filas.map((l) => ({ ts: l.ts.getTime(), gps: l.gps, primerPlano: l.primerPlano, bateria: l.bateria, red: l.red, app: l.app, cargando: l.cargando }))
+      for (const l of c.latidosPendientes.splice(0)) insertarOrdenado(ls, l)
+      c.latidos = ls
     }
     if (!c.guardados) {
       const filas = await db.select().from(hitos).where(and(eq(hitos.jornadaId, id), eq(hitos.origen, 'auto')))

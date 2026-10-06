@@ -192,6 +192,49 @@ describe('seguimiento en vivo (servidor)', () => {
     expect(avisos()).toHaveLength(3)
   })
 
+  it('un botón que se confirma mientras se leen las paradas no deja la parada vieja en memoria', async () => {
+    const yo = await ingresar(e)
+    await yo.post('/api/chofer/iniciar', { id: nuevoId(), ts: Date.now() - 30 * 60_000 })
+    const ahora = Date.now()
+    await yo.post('/api/chofer/posiciones', { posiciones: tramo(DEP, A, ahora - 60_000).filter((p) => p.ts <= ahora) })
+    const seg = seguimiento(e.ctx)
+    // Mientras se leen las paradas, otra conexión confirma "entregada" en A y avisa por el bus.
+    const s2 = seg as unknown as { cargarJornada: (id: number) => Promise<unknown> }
+    const original = s2.cargarJornada.bind(seg)
+    let una = true
+    s2.cargarJornada = async (id: number) => {
+      const leido = await original(id)
+      if (una) {
+        una = false
+        await e.db.update(paradas).set({ estado: 'entregada', salidaReal: new Date(ahora - 1000) }).where(eq(paradas.id, s.paradas[0].id))
+        e.ctx.bus.publicar({ canal: 'vivo', tipo: 'parada', datos: { jornadaId: s.jornada.id } })
+      }
+      return leido
+    }
+    await seg.analizar(s.jornada.id, ahora)
+    // La próxima pasada ya ve A cerrada (antes quedaba "pendiente" hasta el próximo botón).
+    const r = (await seg.analizar(s.jornada.id, ahora))!
+    expect(r.eta?.paradas.map((x) => x.id)).toEqual([s.paradas[1].id, s.paradas[2].id])
+  })
+
+  it('las posiciones que llegan mientras se leen las de la jornada no se pierden', async () => {
+    const yo = await ingresar(e)
+    await yo.post('/api/chofer/iniciar', { id: nuevoId(), ts: Date.now() - 30 * 60_000 })
+    const ahora = Date.now()
+    const antes = tramo(DEP, A, ahora - 120_000).filter((p) => p.ts <= ahora - 60_000)
+    await yo.post('/api/chofer/posiciones', { posiciones: antes })
+    const seg = seguimiento(e.ctx)
+    // El primer análisis arranca a leer y, antes de que termine, avisa un lote que la lectura no vio.
+    const corriendo = seg.analizar(s.jornada.id, ahora)
+    const tarde = { ...antes.at(-1)!, ts: ahora - 1000, velocidad: 0, recibido: ahora }
+    seg.posiciones(s.jornada.id, [tarde])
+    seg.latido(s.jornada.id, { ts: ahora - 500, gps: true, primerPlano: true, bateria: 33, red: '4g', app: 'android' })
+    await corriendo
+    const r = (await seg.analizar(s.jornada.id, ahora))!
+    expect(r.ultimaPosicion?.ts).toBe(tarde.ts)
+    expect(r.ultimoLatido?.bateria).toBe(33)
+  })
+
   it('ajustes de las geocercas y la calibración del tráfico', async () => {
     await crearUsuario(e.db, { usuario: 'ana', nombre: 'Ana', rol: 'analista', contrasena: 'clave-segura-1' })
     const login = await e.app.request('/api/auth/ingresar', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ usuario: 'ana', contrasena: 'clave-segura-1' }) })
