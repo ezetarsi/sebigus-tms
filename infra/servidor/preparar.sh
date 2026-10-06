@@ -4,10 +4,13 @@
 #
 # Qué hace:
 #   - usuario de sistema `tms` (sin login) y /opt/tms (app, node, .env, scripts)
+#   - Dueños: /opt/tms, /mnt/datos/tms, Node y los scripts son de root; tms sólo escribe en la app (la cambia el
+#     deploy), en /mnt/datos/tms/{data,archivos,respaldos,npm} y lee el .env por grupo. Así lo que corre como tms
+#     (el npm ci del deploy, usuarios.sh) no puede cambiar ni reemplazar lo que root ejecuta o reescribe con sudo.
 #   - Node en /opt/tms/node (copia del de /opt/pizarra o /opt/walden-erp si es >= 22.13; si no, lo baja de nodejs.org
 #     y verifica el SHA-256)
 #   - /mnt/datos/tms/{data,archivos,respaldos} (disco de datos de 1 TB; el del sistema tiene 30 GB)
-#   - /opt/tms/.env desde .env.ejemplo si no existe (600, del usuario tms). Si existe, NO lo toca.
+#   - /opt/tms/.env desde .env.ejemplo si no existe (root:tms 640). Si existe, NO cambia lo que tiene (sí los permisos).
 #   - /opt/tms/cargar-variable.sh, /opt/tms/respaldo.sh, /opt/tms/restaurar.sh y /opt/tms/usuarios.sh
 #   - tms.service, tms-respaldo.service y tms-respaldo.timer (habilita el timer; el servicio lo habilita el deploy)
 #
@@ -23,10 +26,15 @@ echo "› Usuario tms"
 if ! id tms >/dev/null 2>&1; then
   useradd --system --home-dir /opt/tms --shell /usr/sbin/nologin --user-group tms
 fi
-install -d -m 755 -o tms -g tms /opt/tms
+# Las carpetas donde root ejecuta o reescribe cosas son de root: el dueño de una carpeta puede renombrar y reemplazar
+# cualquier archivo de adentro (aunque sea de root), y un enlace en lugar del .env haría que root escriba otro archivo.
+install -d -m 755 -o root -g root /opt/tms /mnt/datos/tms
+chown root:root /opt/tms /mnt/datos/tms
+chmod 755 /opt/tms /mnt/datos/tms
 install -d -m 755 -o tms -g tms /opt/tms/app
-install -d -m 750 -o tms -g tms /mnt/datos/tms
-install -d -m 700 -o tms -g tms /mnt/datos/tms/data /mnt/datos/tms/archivos /mnt/datos/tms/respaldos
+install -d -m 700 -o tms -g tms /mnt/datos/tms/data /mnt/datos/tms/archivos /mnt/datos/tms/respaldos /mnt/datos/tms/npm
+# La caché de npm de antes (HOME=/opt/tms): ahora va en /mnt/datos/tms/npm.
+rm -rf /opt/tms/.npm
 
 echo "› Node"
 version_ok() { # $1 = binario de node; ok si es >= 22.13
@@ -62,21 +70,30 @@ else
     rm -rf "$T"
     COPIADO="nodejs.org v$NODE_VERSION"
   fi
-  chown -R tms:tms /opt/tms/node.nuevo
+  chown -R root:root /opt/tms/node.nuevo
+  chmod -R go-w /opt/tms/node.nuevo
   rm -rf /opt/tms/node
   mv /opt/tms/node.nuevo /opt/tms/node
   echo "  $(/opt/tms/node/bin/node -v) (de $COPIADO)"
 fi
+# tms sólo lo ejecuta (las instalaciones de antes lo dejaban de tms).
+chown -R root:root /opt/tms/node
+chmod -R go-w /opt/tms/node
 
 echo "› .env"
+# root:tms 640: systemd lo lee como root; respaldo.sh y usuarios.sh (como tms) lo leen por grupo; sólo root lo cambia.
+[ -L /opt/tms/.env ] && { echo "✖ /opt/tms/.env es un enlace: no lo toco (revisar a mano quién lo puso)." >&2; exit 1; }
 if [ -f /opt/tms/.env ]; then
-  echo "  /opt/tms/.env ya existe: no lo toco."
+  echo "  /opt/tms/.env ya existe: no cambio lo que tiene."
 else
-  install -m 600 -o tms -g tms "$ORIGEN/.env.ejemplo" /opt/tms/.env
+  install -m 640 -o root -g tms "$ORIGEN/.env.ejemplo" /opt/tms/.env
   echo "  /opt/tms/.env creado desde .env.ejemplo (completar con cargar-variable.sh y scripts/crear-base.sh)."
 fi
-chown tms:tms /opt/tms/.env
-chmod 600 /opt/tms/.env
+chown -h root:tms /opt/tms/.env
+chmod 640 /opt/tms/.env
+for f in /opt/tms/env.antes-*; do
+  if [ -f "$f" ] && [ ! -L "$f" ]; then chown -h root:tms "$f"; chmod 640 "$f"; fi
+done
 
 echo "› Scripts del servidor"
 install -m 755 -o root -g root "$ORIGEN/infra/servidor/cargar-variable.sh" /opt/tms/cargar-variable.sh

@@ -74,15 +74,19 @@ if [ -n "$URL" ] && sudo -n -u tms psql -X -q -t -A -d "$URL" -c "select 1 from 
 fi
 
 sudo -n rm -rf $R/app.new $R/app.old
-sudo -n install -d -o tms -g tms $R/app.new
+# Se extrae en una carpeta nueva de root y recién después pasa a tms (lo que sigue corre como tms, no como root: la
+# app en uso es de tms y root no tiene por qué leer ni copiar nada de ahí).
+sudo -n install -d -m 755 -o root -g root $R/app.new
 sudo -n tar -xzf /tmp/tms-app.tgz -C $R/app.new
 rm -f /tmp/tms-app.tgz
+sudo -n chown -R tms:tms $R/app.new
 # Las pestañas abiertas desde antes del deploy siguen pidiendo los archivos de la versión en uso (/assets con hash):
 # se conservan todos (y los heredados de antes, una semana) para que no den 404 al cambiar de sección.
-sudo -n bash $R/app.new/scripts/conservar-assets.sh $R/app $R/app.new 7
-sudo -n chown -R tms:tms $R/app.new
+sudo -n -u tms bash $R/app.new/scripts/conservar-assets.sh $R/app $R/app.new 7
 cd $R/app.new
-sudo -n -u tms env HOME=$R PATH=$R/node/bin:/usr/bin:/bin npm ci --omit=dev --no-audit --no-fund --loglevel=error
+# npm corre como tms con su casa y su caché en el disco de datos: /opt/tms es de root (tms no escribe ahí).
+sudo -n install -d -m 700 -o tms -g tms $D/npm
+sudo -n -u tms env HOME=$D/npm npm_config_cache=$D/npm/cache PATH=$R/node/bin:/usr/bin:/bin npm ci --omit=dev --no-audit --no-fund --loglevel=error
 ANTES=$(cat $R/app/VERSION 2>/dev/null || echo "ninguna")
 PRIMERA=0
 [ -d $R/app/dist-server ] || PRIMERA=1

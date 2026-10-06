@@ -46,6 +46,27 @@ describe('scripts del servidor', () => {
     expect(codigo('infra/servidor/preparar.sh')).toContain('/opt/tms/restaurar.sh')
   })
 
+  it('lo que root ejecuta o reescribe con sudo no está en carpetas de tms ni se puede cambiar por un enlace', () => {
+    const preparar = codigo('infra/servidor/preparar.sh')
+    // /opt/tms y /mnt/datos/tms de root (el dueño de una carpeta puede reemplazar cualquier archivo de adentro).
+    expect(preparar).toMatch(/install -d -m 755 -o root -g root \/opt\/tms \/mnt\/datos\/tms\n/)
+    expect(preparar).not.toMatch(/-o tms -g tms \/opt\/tms(\s|$)/)
+    expect(preparar).not.toMatch(/-o tms -g tms \/mnt\/datos\/tms(\s|$)/)
+    expect(preparar).not.toMatch(/chown -R tms:tms \/opt\/tms\/node/)
+    // El .env: root:tms 640, nunca de tms, nunca siguiendo un enlace.
+    for (const f of ['infra/servidor/preparar.sh', 'infra/servidor/cargar-variable.sh', 'scripts/crear-base.sh']) {
+      const c = codigo(f)
+      expect(c, f).not.toMatch(/chown (-h )?tms:tms [^\n]*(\.env|\$E|\\\$E)/)
+      expect(c, f).not.toMatch(/-m 600 -o tms -g tms [^\n]*\.env|install -m 600 -o tms -g tms \/dev\/null "\$E"/)
+      expect(c, f).toMatch(/\[ -L [^\]]*(\.env|\$E)/)
+      expect(c, f).toMatch(/chown -h root:tms/)
+    }
+    // El npm ci del deploy (corre los scripts de instalación de las dependencias como tms) no usa /opt/tms de casa.
+    const deploy = codigo('scripts/deploy.sh')
+    expect(deploy).not.toMatch(/HOME=\$R\b/)
+    expect(deploy).toMatch(/sudo -n -u tms bash \$R\/app\.new\/scripts\/conservar-assets\.sh/)
+  })
+
   it('el deploy conserva los archivos de la versión en uso sin mirar cuándo se compilaron', () => {
     const deploy = codigo('scripts/deploy.sh')
     expect(deploy).toContain('scripts/conservar-assets.sh')

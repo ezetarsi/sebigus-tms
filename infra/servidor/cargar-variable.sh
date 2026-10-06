@@ -24,7 +24,9 @@ if printf '%s' "$VALOR" | grep -q '[[:space:][:cntrl:]]'; then
   exit 1
 fi
 E=/opt/tms/.env
-[ -f "$E" ] || install -m 600 -o tms -g tms /dev/null "$E"
+# Nunca seguir un enlace: root escribiría (y le cambiaría el dueño a) otro archivo.
+[ -L "$E" ] && { echo "✖ $E es un enlace: no lo toco (revisar a mano quién lo puso)." >&2; exit 1; }
+[ -f "$E" ] || install -m 640 -o root -g tms /dev/null "$E"
 cp -p "$E" "/opt/tms/env.antes-$(date +%Y%m%d-%H%M%S)"
 # Se queda con las 10 copias más nuevas.
 ls -1t /opt/tms/env.antes-* 2>/dev/null | tail -n +11 | xargs -r rm -f
@@ -46,8 +48,9 @@ if not hecho:
 with open(p, 'w', encoding='utf-8') as f:
     f.write('\n'.join(lineas) + '\n')
 PY
-chown tms:tms "$E"
-chmod 600 "$E"
+# root:tms 640: sólo root lo cambia; el TMS (systemd, como root), respaldo.sh y usuarios.sh lo leen.
+chown -h root:tms "$E"
+chmod 640 "$E"
 if ! systemctl is-enabled --quiet tms.service 2>/dev/null; then
   echo "✓ $CLAVE cargado (${#VALOR} caracteres). El servicio tms todavía no está instalado: se usa al arrancar."
   exit 0

@@ -12,8 +12,9 @@ Odoo, el ERP de Walden y las otras apps. Todo se maneja desde la PC con Git Bash
 | Qué | Dónde |
 |---|---|
 | App (web + servidor + migraciones) | `/opt/tms/app` (la cambia `scripts/deploy.sh`), usuario de sistema `tms` |
-| Node | `/opt/tms/node` (copia del de la pizarra, ≥ 22.13) |
-| Ajustes y secretos | `/opt/tms/.env` (600). Se cambian con `sudo /opt/tms/cargar-variable.sh CLAVE` |
+| Node | `/opt/tms/node` (copia del de la pizarra, ≥ 22.13; de root) |
+| Dueños | `/opt/tms`, `/mnt/datos/tms`, Node, los scripts y el `.env` son de **root**: `tms` sólo escribe en la app (`/opt/tms/app`, la cambia el deploy) y en `/mnt/datos/tms/{data,archivos,respaldos,npm}`. Lo que corre como `tms` (el `npm ci` del deploy con los scripts de instalación de las dependencias, `usuarios.sh`) no puede reemplazar lo que root ejecuta con `sudo` ni hacerle escribir otro archivo |
+| Ajustes y secretos | `/opt/tms/.env` (`root:tms` 640: sólo root lo cambia). Se cambian con `sudo /opt/tms/cargar-variable.sh CLAVE` |
 | Servicio | `tms.service` en **127.0.0.1:8099** (sólo loopback; nginx es la única puerta), `MemoryMax=2G` |
 | Base | PostgreSQL 16 del servidor (el de Odoo; sus datos ya están en `/mnt/datos/postgresql`), base y rol `tms`, por socket con `peer` (sin contraseña) |
 | Datos y fotos de remitos | `/mnt/datos/tms/{data,archivos}` (disco de datos de 1 TB: el del sistema tiene 30 GB, al 74 %) |
@@ -40,7 +41,8 @@ servidor a mano, actualizarlo acá.
 Usuario `tms`, `/opt/tms` (Node, `.env` desde [`.env.ejemplo`](../.env.ejemplo), `cargar-variable.sh`, `usuarios.sh`,
 `respaldo.sh`, `restaurar.sh`), `/mnt/datos/tms` y las unidades de systemd (`tms.service` queda instalado pero no habilitado: lo
 habilita el primer deploy). No toca nginx, ni la base, ni la app. Repetirlo no rompe nada y **no pisa** un `.env`
-que ya exista.
+que ya exista. En un servidor preparado con una versión anterior (que dejaba `/opt/tms`, `/mnt/datos/tms`, Node y el
+`.env` del usuario `tms`), volver a correrlo corrige los dueños antes del próximo deploy.
 
 ### 2. Crear la base — `bash scripts/crear-base.sh`
 

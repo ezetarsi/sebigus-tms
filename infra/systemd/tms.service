@@ -13,7 +13,7 @@ Type=simple
 User=tms
 Group=tms
 WorkingDirectory=/opt/tms/app
-# Secretos y ajustes (DATABASE_URL, ODOO_*, TMS_API_KEY…) en /opt/tms/.env, permisos 600. Se cambian con
+# Secretos y ajustes (DATABASE_URL, ODOO_*, TMS_API_KEY…) en /opt/tms/.env (root:tms 640). Se cambian con
 # /opt/tms/cargar-variable.sh (nunca a mano con el valor en la línea de comandos).
 EnvironmentFile=-/opt/tms/.env
 Environment=NODE_ENV=production
