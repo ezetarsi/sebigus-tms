@@ -67,6 +67,11 @@ export type DatosCitacionOdoo = {
   observaciones: string | null
   /** La hora de llegada es la que Odoo pone por defecto (14:00) y no hay extra: no se cargó la real. */
   llegadaPorDefecto: boolean
+  /**
+   * El % del servicio que valía la hora extra cuando se importó la citación por primera vez (el del vehículo o el
+   * general de ese momento). Queda congelado: cambiar la tarifa en Flota no reescribe lo que ya pasó.
+   */
+  pctHoraExtra?: number
   avisos: AvisoDato[]
   /**
    * Jornadas del TMS: el fin real (ISO) que puso la importación con la hora de llegada de la citación.

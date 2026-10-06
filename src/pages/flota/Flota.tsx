@@ -447,6 +447,7 @@ function EditarVehiculo({ v, datos, alCerrar, alGuardar }: { v: Vehiculo; datos:
             <label>
               <Etiqueta ayuda="del servicio">% de la hora extra</Etiqueta>
               <Campo inputMode="decimal" placeholder={`general: ${datos.generales.pctHoraExtra} %`} value={f.pctHoraExtra} onChange={(e) => setF({ ...f, pctHoraExtra: e.target.value })} />
+              <span className="mt-1 block text-[11px] text-tenue">Rige para lo que viene: lo que ya pasó queda con la tarifa con que se pagó.</span>
             </label>
           </div>
           <div>

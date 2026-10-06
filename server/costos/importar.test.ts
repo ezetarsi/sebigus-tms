@@ -2,7 +2,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from
 import { eq } from 'drizzle-orm'
 import { loadConfig } from '../config'
 import type { Database, Db, Tx } from '../db/client'
-import { destinos, gastos, jornadas, odooHojasRuta, odooHojasRutaLineas, paradas, pedidos, planes } from '../db/schema'
+import { destinos, gastos, jornadas, odooHojasRuta, odooHojasRutaLineas, paradas, pedidos, planes, vehiculos } from '../db/schema'
 import { silentLogger } from '../log'
 import { OdooJsonRpc } from '../odoo/jsonrpc'
 import { iniciarOdooFalso } from '../odoo/odooFalso'
@@ -158,6 +158,30 @@ describe('importarHistoriaOdoo', () => {
     expect(f101).toMatchObject({ vueltas: 2, paradas: 3, remitos: 3, extraFuente: 'estimado', finMin: 16 * 60 + 30 })
     expect(f101.regreso).toBeNull()
     expect(f101.regresoSinDato).toBeTruthy()
+  })
+
+  it('cambiar el % de la extra de un vehículo rige para lo que viene: no reescribe los costos pasados ni los vuelve dudosos', async () => {
+    const totales = async () => totalizar(await filasDeCostos(base.db, { desde: '2026-09-01', hasta: '2026-09-30' }))
+    const antes = await totales()
+    await base.db.update(vehiculos).set({ pctHoraExtra: 9.5 })
+    try {
+      await importarHistoriaOdoo(base.db, lecturaChica(), P)
+      const despues = await totales()
+      expect(despues).toMatchObject({ extra: antes.extra, extraEstimada: antes.extraEstimada, total: antes.total, avisos: antes.avisos })
+      const [j102] = await base.db.select().from(jornadas).where(eq(jornadas.odooCitacionId, 102))
+      expect(j102.odoo?.pctHoraExtra).toBe(10)
+      expect(j102.odoo?.avisos.some((a) => a.codigo === 'extra_importe_distinto')).toBe(false)
+      // Una citación nueva (importada por primera vez después del cambio) va con la tarifa de hoy.
+      const l = lecturaChica()
+      l.citaciones.push({ ...l.citaciones.find((c) => c.id === 101)!, id: 105, name: 'CT/105', date: '2026-09-03' })
+      await importarHistoriaOdoo(base.db, l, P)
+      const [j105] = await base.db.select().from(jornadas).where(eq(jornadas.odooCitacionId, 105))
+      expect(j105.odoo?.pctHoraExtra).toBe(9.5)
+      expect(j105.costoHoraExtra).toBeCloseTo(57_000, 6)
+    } finally {
+      await base.db.update(vehiculos).set({ pctHoraExtra: null })
+      await base.db.delete(jornadas).where(eq(jornadas.odooCitacionId, 105))
+    }
   })
 })
 

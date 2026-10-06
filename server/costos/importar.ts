@@ -210,16 +210,25 @@ export async function importarHistoriaOdoo(db: Db, l: LecturaOdoo, p: Parametros
     const planDe = new Map(filasPlan.map((f) => [f.fecha, f.id]))
 
     const existentes = await tx
-      .select({ id: jornadas.id, origen: jornadas.origen, estado: jornadas.estado, odooCitacionId: jornadas.odooCitacionId })
+      .select({
+        id: jornadas.id,
+        origen: jornadas.origen,
+        estado: jornadas.estado,
+        odooCitacionId: jornadas.odooCitacionId,
+        odoo: jornadas.odoo,
+        costoServicio: jornadas.costoServicio,
+        costoHoraExtra: jornadas.costoHoraExtra,
+      })
       .from(jornadas)
       .where(inArray(jornadas.odooCitacionId, despachadas.map((c) => c.id)))
     // Las jornadas del TMS que salieron sin citación (con la escritura en Odoo apagada): la citación
     // que Odoo despache para ese camión ese día es la suya, no otra jornada.
     const sinCitacion = await tx
-      .select({ id: jornadas.id, planId: jornadas.planId, vehiculoId: jornadas.vehiculoId })
+      .select({ id: jornadas.id, planId: jornadas.planId, vehiculoId: jornadas.vehiculoId, origen: jornadas.origen, odoo: jornadas.odoo, costoServicio: jornadas.costoServicio, costoHoraExtra: jornadas.costoHoraExtra })
       .from(jornadas)
       .where(and(eq(jornadas.origen, 'tms'), isNull(jornadas.odooCitacionId), inArray(jornadas.estado, ESTADOS_TMS_QUE_CUENTAN), inArray(jornadas.planId, [...planDe.values()])))
     const libres = new Map(sinCitacion.map((j) => [`${j.planId}|${j.vehiculoId}`, j.id]))
+    const sinCitacionPorId = new Map(sinCitacion.map((j) => [j.id, j]))
 
     const hojasDe = new Map<number, HojaRutaOdoo[]>()
     for (const h of hojas) hojasDe.set(h.citation_id!, [...(hojasDe.get(h.citation_id!) ?? []), h])
@@ -238,7 +247,14 @@ export async function importarHistoriaOdoo(db: Db, l: LecturaOdoo, p: Parametros
       const hs = hojasDe.get(c.id) ?? []
       const ls = hs.flatMap((h) => lineasDe.get(h.id) ?? []).filter((x) => !x.is_canceled)
       const entregas = ls.filter((x) => x.type_roadmap !== 'pickup')
-      const pct = v.pctHoraExtra ?? p.pctHoraExtra
+      const planId = planDe.get(fecha)!
+      const propia = existentes.find((j) => j.origen === 'tms' && j.odooCitacionId === c.id && ESTADOS_TMS_QUE_CUENTAN.includes(j.estado))
+      const libre = propia ? undefined : libres.get(`${planId}|${v.id}`)
+      const deEsta = [...existentes.filter((j) => j.odooCitacionId === c.id), ...(libre != null ? [sinCitacionPorId.get(libre)!] : [])]
+      // La tarifa de la extra con que se importó por primera vez (o la de la jornada del TMS, que se fijó al sumar el
+      // camión): cambiar el % en Flota rige para lo que viene, no reescribe los costos pasados ni vuelve dudosas las
+      // citaciones que se pagaron con la de antes.
+      const pct = tarifaCongelada(deEsta) ?? v.pctHoraExtra ?? p.pctHoraExtra
       const datos = analizarCitacion(c, {
         pagasMin: p.pagasMin,
         redondeo: p.redondeoExtra,
@@ -249,16 +265,14 @@ export async function importarHistoriaOdoo(db: Db, l: LecturaOdoo, p: Parametros
         bultos: entregas.reduce((s, x) => s + (x.bulk_picking ?? 0), 0),
         lineas: ls.length,
       })
+      datos.pctHoraExtra = pct
       if (datos.avisos.some((a) => a.nivel === 'dudoso')) resumen.conDudas++
 
       // Cada citación despachada cuenta una sola vez: es de la jornada del TMS que salió con ella
       // (confirmada, en curso o terminada) o, si no hay, de una jornada 'odoo'. Una del TMS en borrador
       // o cancelada no sale a la calle: la citación pagada se ve igual, como jornada de Odoo.
-      const planId = planDe.get(fecha)!
       const finOdoo = extraDeCitacion(datos, p.pagasMin).finMin
       const llegada = finOdoo != null ? instanteBA(fecha, finOdoo) : null
-      const propia = existentes.find((j) => j.origen === 'tms' && j.odooCitacionId === c.id && ESTADOS_TMS_QUE_CUENTAN.includes(j.estado))
-      const libre = propia ? undefined : libres.get(`${planId}|${v.id}`)
       if (libre) libres.delete(`${planId}|${v.id}`)
       const delTms = propia?.id ?? libre
       // Un camión que el analista sacó del plan (jornada del TMS cancelada, que guarda su citación para
@@ -418,6 +432,18 @@ export async function importarHistoriaOdoo(db: Db, l: LecturaOdoo, p: Parametros
   })
   resumen.ms = Date.now() - t0
   return resumen
+}
+
+/**
+ * La tarifa de la extra (% del servicio) ya fijada para una citación: la que quedó al importarla la primera vez o, si se
+ * importó antes de que se guardara, la que dicen el servicio y la hora extra de su jornada (la del TMS se fijó al sumar
+ * el camión al plan). null = es nueva: se toma la de hoy (la del vehículo o la general) y queda ésa.
+ */
+export function tarifaCongelada(filas: { origen: string; odoo: DatosCitacionOdoo | null; costoServicio: number; costoHoraExtra: number }[]): number | null {
+  const guardada = filas.find((j) => j.odoo?.pctHoraExtra != null)?.odoo?.pctHoraExtra
+  if (guardada != null) return guardada
+  const conTarifa = [...filas].sort((a, b) => (a.origen === 'tms' ? -1 : 0) - (b.origen === 'tms' ? -1 : 0)).find((j) => j.costoServicio > 0 && j.costoHoraExtra > 0)
+  return conTarifa ? Math.round((conTarifa.costoHoraExtra / conTarifa.costoServicio) * 10_000) / 100 : null
 }
 
 /**
