@@ -10,7 +10,8 @@
  * Vocabulario interno: una "ruta" es la jornada de un vehículo dentro de una solución; un "slot" es
  * el lugar de una vuelta (hay `vueltasMax` slots; los vacíos no cuentan, igual que en evaluar).
  */
-import { factorTrafico, penalidadTarde, redondearExtra } from './evaluar'
+import { cumpleRequisitos } from '../requisitos'
+import { factorTrafico, penalidadSobrecarga, penalidadTarde, penalidadVueltas, redondearExtra } from './evaluar'
 import type { JornadaOpt, ProblemaRuteo, Ventana } from './tipos'
 
 export type JornadaC = {
@@ -165,7 +166,7 @@ export function compilar(problema: ProblemaRuteo): Modelo {
     ventanas.push(p.ventanas)
     maxHasta[x] = p.ventanas.reduce((a, v) => Math.max(a, v.hasta), -Infinity)
     jornadas.forEach((j, r) => {
-      puede[x * J + r] = p.requiere.every((h) => j.habilidades.includes(h)) ? 1 : 0
+      puede[x * J + r] = cumpleRequisitos(p.requiere, j.habilidades) ? 1 : 0
     })
     const r = p.fijaJornada != null ? idxJornada.get(p.fijaJornada) : undefined
     if (r != null) {
@@ -256,7 +257,7 @@ function inicioAt(llegada: number, vs: Ventana[]): number {
 }
 
 /** Costos, penalidades y forma de una jornada simulada (las mismas cuentas que evaluar/costoObjetivo). */
-function cerrar(m: Modelo, jc: JornadaC, usada: boolean, fin: number, metros: number, nV: number, tarde: number, sobre: boolean, sinHab: number, out: Sim): void {
+function cerrar(m: Modelo, jc: JornadaC, usada: boolean, fin: number, metros: number, nV: number, tarde: number, sobre: number, sinHab: number, out: Sim): void {
   const j = jc.j
   const pagoMin = fin - j.inicio
   const extraMin = Math.max(0, pagoMin - j.pagasMin)
@@ -269,8 +270,7 @@ function cerrar(m: Modelo, jc: JornadaC, usada: boolean, fin: number, metros: nu
   let penal = tarde + sinHab * m.P
   const exceso = extraMin - j.extraMaxMin
   if (exceso > 1e-6) penal += exceso * m.P * 0.01
-  if (sobre) penal += m.P
-  if (nV > j.vueltasMax) penal += m.P
+  penal += sobre + penalidadVueltas(m.P, nV, j.vueltasMax)
   out.usada = usada
   out.fin = fin
   out.pagoMin = pagoMin
@@ -304,7 +304,8 @@ export function simularCompleto(m: Modelo, jc: JornadaC, slots: number[][], out:
   let met = 0
   let tarde = 0
   let sinHab = 0
-  let sobre = false
+  /** Penalidad por sobrecarga: crece con cada vuelta que se pasa y con cuánto se pasa. */
+  let sobre = 0
   let fin = j.inicio
   let metFin = 0
   for (let s = 0; s < S; s++) {
@@ -328,7 +329,7 @@ export function simularCompleto(m: Modelo, jc: JornadaC, slots: number[][], out:
       b += m.bultos[seq[k]]
       kg += m.kg[seq[k]]
     }
-    if (b > jc.cap + 1e-9 || kg > jc.capKg + 1e-9) sobre = true
+    sobre += penalidadSobrecarga(m.P, b, kg, jc.cap, jc.capKg)
     t += j.cargaMin + j.cargaMinPorBulto * b
     let nodo = 0
     const ts = cache ? new Float64Array(seq.length) : null
@@ -460,7 +461,7 @@ export function evaluarCambio(m: Modelo, r: Ruta, s0: number, op: number, pos: n
     }
   }
   if (ultimo < 0) {
-    cerrar(m, jc, false, j.inicio, 0, 0, 0, false, 0, out)
+    cerrar(m, jc, false, j.inicio, 0, 0, 0, 0, 0, out)
     return true
   }
   // Desde dónde simular.
@@ -520,7 +521,7 @@ export function evaluarCambio(m: Modelo, r: Ruta, s0: number, op: number, pos: n
     metFin = met
     if (s === ultimo) break
   }
-  cerrar(m, jc, true, fin, metFin, nV, 0, false, 0, out)
+  cerrar(m, jc, true, fin, metFin, nV, 0, 0, 0, out)
   return true
 }
 
@@ -540,19 +541,33 @@ export function slotsConCambio(r: Ruta, s0: number, op: number, pos: number, ins
 }
 
 /**
+ * La penalidad `nueva` no es peor que `actual`, salvo ruido de redondeo. Las penalidades son del orden
+ * de la de dejar una parada afuera (1e8) y suman varias cuentas con decimales: el último decimal
+ * cambia según el orden en que se suman (por ejemplo, al permutar vueltas), y una tolerancia fija
+ * de 1e-9 rechazaba cambios que en la cuenta dejan todo igual. La tolerancia relativa (1e-12) es
+ * mucho menor que cualquier empeoramiento real: el más chico es un centésimo de kg de más (1e-4 de
+ * la penalidad) o un segundo más de extra (≈ 2e-4).
+ */
+export function noEmpeora(nueva: number, actual: number): boolean {
+  return nueva <= actual + 1e-9 + Math.abs(actual) * 1e-12
+}
+
+/**
  * Prueba un cambio: estricto si la ruta no tiene violaciones; si ya tiene (por algo fijado a la
- * fuerza), se acepta mientras no empeore las penalidades.
+ * fuerza), se acepta mientras no empeore las penalidades. Todas crecen con la violación (minutos
+ * tarde, minutos de extra de más, bultos y kg de más en cada vuelta, vueltas de más, paradas sin la
+ * habilidad): meter algo libre en una vuelta que ya se pasa, o abrirle otra vuelta de más, la sube.
  */
 export function probarCambio(m: Modelo, r: Ruta, s0: number, op: number, pos: number, ins: number, nuevo: number[] | null, out: Sim): boolean {
   if (r.sim.penal <= 0) return evaluarCambio(m, r, s0, op, pos, ins, nuevo, out)
   if (op === INSERTAR && !m.puede[ins * m.J + r.jc.idx] && m.fijaJ[ins] !== r.jc.idx) return false
   simularCompleto(m, r.jc, slotsConCambio(r, s0, op, pos, ins, nuevo), out, null)
-  return out.penal <= r.sim.penal + 1e-9
+  return noEmpeora(out.penal, r.sim.penal)
 }
 
 /** Prueba una ruta con slots arbitrarios contra la actual (misma regla que probarCambio). */
 export function probarSlots(m: Modelo, r: Ruta, slots: number[][], out: Sim): boolean {
   simularCompleto(m, r.jc, slots, out, null)
   if (r.sim.penal <= 0) return out.penal <= 0
-  return out.penal <= r.sim.penal + 1e-9
+  return noEmpeora(out.penal, r.sim.penal)
 }
