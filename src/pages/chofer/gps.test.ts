@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { avisoDelRastreo, hastaDeJornada } from './gps'
+import { avisoDelRastreo, BOTON_ARREGLO, hastaDeJornada } from './gps'
 
 describe('GPS de la app Android', () => {
   it('registra hasta el cierre del día de la jornada (más el margen), no días enteros', () => {
@@ -12,15 +12,25 @@ describe('GPS de la app Android', () => {
     expect(avisoDelRastreo({ permiso: 'concedido', fin: 'terminada' })).toBeNull()
     expect(avisoDelRastreo({ permiso: 'concedido', fin: 'fin_del_dia' })?.texto).toMatch(/cerró el día/)
     expect(avisoDelRastreo({ permiso: 'concedido', fin: 'codigo_vencido' })?.texto).toMatch(/código venció/)
-    expect(avisoDelRastreo({ permiso: 'preguntar', fin: null })).toMatchObject({ texto: expect.stringMatching(/Activá la ubicación/), ajustes: false })
+  })
+
+  it('si lo negó una vez, el cartel vuelve a pedir el permiso (y no pide "siempre", que el diálogo no tiene)', () => {
+    const aviso = avisoDelRastreo({ permiso: 'preguntar', fin: null })
+    expect(aviso).toMatchObject({ texto: expect.stringMatching(/permiso de ubicación/), arreglo: 'pedir' })
+    expect(aviso?.texto).not.toMatch(/siempre/)
+    expect(BOTON_ARREGLO.pedir).toBe('Permitir ubicación')
+    // Lo que no se arregla desde el cartel no es un botón.
+    expect(avisoDelRastreo({ permiso: 'concedido', fin: 'fin_del_dia' })?.arreglo).toBeNull()
+    expect(avisoDelRastreo({ permiso: 'concedido', fin: 'codigo_vencido' })?.arreglo).toBeNull()
   })
 
   it('con la ubicación aproximada o bloqueada no pide lo que el chofer ya hizo: lo manda a Ajustes', () => {
     // Eligió "mientras se usa" pero con "aproximada": pedirle "mientras se usa" otra vez no sirve.
     const aproximada = avisoDelRastreo({ permiso: 'aproximada', fin: null })
     expect(aproximada?.texto).toMatch(/Ubicación precisa/)
-    expect(aproximada?.ajustes).toBe(true)
+    expect(aproximada?.arreglo).toBe('ajustes')
     // Después de dos "No permitir" Android ya no muestra el diálogo.
-    expect(avisoDelRastreo({ permiso: 'denegado', fin: null })?.ajustes).toBe(true)
+    expect(avisoDelRastreo({ permiso: 'denegado', fin: null })?.arreglo).toBe('ajustes')
+    expect(BOTON_ARREGLO.ajustes).toBe('Abrir ajustes')
   })
 })
