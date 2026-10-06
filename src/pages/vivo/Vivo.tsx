@@ -14,6 +14,7 @@
 import { Filter, History, Maximize, Minimize, Radio, Truck } from 'lucide-react'
 import { AnimatePresence, motion } from 'motion/react'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { useSesion } from '@/lib/auth'
 import { cn } from '@/lib/cn'
 import { demora, duracion, fechaCorta, pct, pesosCorto, plural } from '@/lib/formato'
 import { encuadrar, Mapa, useMapa } from '@/mapa/Mapa'
@@ -31,6 +32,7 @@ import { BarraFiltros, BarraRepetir, BotonCapas, ListaAlertas, PanelCamion, Tarj
 
 export function Vivo() {
   const [control, setControl] = useState(() => new URLSearchParams(window.location.search).get('control') === '1')
+  const { puedeEditar } = useSesion()
   const hoy = useHoy()
   /** La fecha elegida a mano en el calendario (null = seguir el día de hoy). */
   const [elegida, setElegida] = useState<string | null>(null)
@@ -275,7 +277,7 @@ export function Vivo() {
         {sel && (
           <motion.div key={`sel-${sel.id}`} data-tapa-mapa initial={{ opacity: 0, y: 24 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: 24 }} className="absolute bottom-3 z-10 h-[320px]" style={{ left: margenIzq - 8, right: control ? margenDer : 56 }}>
             <Panel solido className="h-full overflow-hidden">
-              <PanelCamion j={sel} d={v.detalles.get(sel.id)} repetir={repetir?.t ?? null} seguir={seguir} alSeguir={() => setSeguir((s) => !s)} alCerrar={() => elegir(null)} />
+              <PanelCamion j={sel} d={v.detalles.get(sel.id)} repetir={repetir?.t ?? null} seguir={seguir} alSeguir={() => setSeguir((s) => !s)} alCerrar={() => elegir(null)} rastreadorEditable={puedeEditar && fecha === hoy} />
             </Panel>
           </motion.div>
         )}

@@ -13,6 +13,7 @@ import type { Executor } from '../db/client'
 import { depositos, destinos, jornadas, paradas, pedidos, planes, transportistas, usuarios, vehiculos } from '../db/schema'
 import { atencionEstimada, leerParametros, type Parametros } from '../parametros'
 import { habilidadesVehiculo } from '../../shared/requisitos'
+import { rastreadoresDeJornadas } from '../rastreo/asignaciones'
 import { fechaBA, instanteBA } from '../../shared/tiempo'
 
 export class ErrorPlan extends Error {
@@ -326,6 +327,8 @@ export async function cargarDia(db: Executor, fecha: string, usuarioId: number |
       : null,
   }))
 
+  // El rastreador GPS que lleva cada camión (el vigente).
+  const conRastreador = await rastreadoresDeJornadas(db, jornadaIds)
   const jornadasDto: JornadaDia[] = filasJ.map(({ j, v, t }) => ({
     id: j.id,
     color: j.color,
@@ -354,6 +357,10 @@ export async function cargarDia(db: Executor, fecha: string, usuarioId: number |
     costoKm: j.costoKm,
     opt: jornadaOpt(j, estaCitada(j)),
     plan: (j.plan as JornadaPlan | null) ?? null,
+    rastreador: (() => {
+      const r = conRastreador.get(j.id)
+      return r && !r.hasta ? { id: r.id, nombre: r.nombre, desde: r.desde } : null
+    })(),
   }))
 
   const enPlan = new Set(filasJ.map((f) => f.v.id))

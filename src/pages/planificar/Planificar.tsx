@@ -55,6 +55,7 @@ import { Segmentado, Tecla, useEvento, useRecordado } from './piezas'
 import { Ruta, type AccionesRuta } from './Ruta'
 import { TarjetaMapa } from './TarjetaMapa'
 import { pedir, usePlan, type EstadoMatriz } from './usePlan'
+import { ElegirRastreador, useHayRastreadores, type CambioRastreador } from '../flota/rastreo'
 
 /** Medición de rendimiento: en desarrollo, o en producción con localStorage tms:medir = 1. */
 function medir(): boolean {
@@ -130,6 +131,15 @@ function PantallaPlan({ fecha }: { fecha: string }) {
     return m
   }, [dia?.pedidos])
   const jornadaSel = dia?.jornadas.find((j) => j.id === sel) ?? null
+  // El rastreador GPS de cada camión se elige al cargar (el día de la jornada): por la cola del plan, y se relee el plan.
+  const hayRastreadores = useHayRastreadores()
+  const cambiarRastreador = useEvento((jornadaId: number, c: CambioRastreador) =>
+    plan.mutar(async () => {
+      await pedir(`/api/rastreo/jornadas/${jornadaId}`, 'PUT', c)
+      return pedir<PlanDia>(`/api/planes/${fecha}`)
+    }),
+  )
+  const conRastreador = (fecha === hoyBA() && !!hayRastreadores) || !!jornadaSel?.rastreador
   const vueltasSel = useMemo(() => plan.vista.find((a) => a.jornadaId === sel)?.vueltas ?? [], [plan.vista, sel])
   const vueltaDe = useCallback(
     (jornadaId: number) => {
@@ -695,6 +705,16 @@ function PantallaPlan({ fecha }: { fecha: string }) {
           hover={hover}
           optimizando={optimizandoOrden}
           acciones={accionesRuta}
+          rastreador={
+            conRastreador ? (
+              <ElegirRastreador
+                actual={jornadaSel.rastreador ?? null}
+                vehiculo={jornadaSel.vehiculo.nombre}
+                deshabilitado={!puedeEditar || fecha !== hoyBA()}
+                cambiar={(c) => cambiarRastreador(jornadaSel.id, c)}
+              />
+            ) : undefined
+          }
           style={{ top: 92, right: MARGEN, width: IZQ, bottom: altoTiempo + MARGEN * 2 }}
         />
       )}
@@ -743,6 +763,8 @@ function PantallaPlan({ fecha }: { fecha: string }) {
             await plan.cargar()
           }}
           mutar={plan.mutar}
+          rastreadores={fecha === hoyBA() && !!hayRastreadores}
+          cambiarRastreador={cambiarRastreador}
           alHojas={(ids, tipo) => setHojas({ ids, tipo })}
           alCerrar={() => setConfirmar(null)}
         />

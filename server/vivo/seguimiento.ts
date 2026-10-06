@@ -19,6 +19,8 @@ import { config as tablaConfig, depositos, destinos, hitos, jornadas, latidos, p
 import { atencionEstimada, leerParametros, type Parametros } from '../parametros'
 import { enSegundoPlano, seEstaCerrando } from '../trabajos'
 import { calcularAlertas, proyectar, type AlertaVivo, type NivelAlerta } from '../../shared/chofer'
+import { esRastreador, type RastreadorDeJornada } from '../../shared/rastreo'
+import { rastreadoresDeJornadas } from '../rastreo/asignaciones'
 import {
   AJUSTES_SEGUIMIENTO,
   HUECO_GPS_APAGADO_MS,
@@ -59,6 +61,7 @@ export const esquemaAjustes = z
     bateriaBajaPct: z.number().min(1).max(80),
     toleranciaCitacionMin: z.number().min(0).max(120),
     cargaLargaMasMin: z.number().min(0).max(240),
+    rastreadorQuietoSeg: z.number().min(60).max(3600),
   })
   .partial()
 
@@ -128,8 +131,10 @@ type Cache = {
   autos: Map<number, string> | null
   ruta: RutaViva | null
   resumen: ResumenSeguimiento | null
-  /** El celular cuya traza se sigue (null = uno solo, o no se sabe todavía). */
+  /** El celular (o el rastreador) cuya traza se sigue (null = uno solo, o no se sabe todavía). */
   principal: string | null
+  /** El rastreador de la jornada quedó olvidado en un lugar (manda el teléfono aunque el rastreador siga mandando). */
+  rastreadorSeQuedo: boolean
   ultimoAnalisis: number
   ultimaEscritura: number
   timer: ReturnType<typeof setTimeout> | null
@@ -151,6 +156,7 @@ const nuevaCache = (): Cache => ({
   ruta: null,
   resumen: null,
   principal: null,
+  rastreadorSeQuedo: false,
   ultimoAnalisis: 0,
   ultimaEscritura: 0,
   timer: null,
@@ -270,11 +276,14 @@ export class Seguimiento {
 
   /**
    * ¿Este celular es el que se sigue en la jornada? (Si todavía no se sabe, sí.) Lo de otro celular
-   * se guarda igual, pero no se muestra como la posición del camión.
+   * se guarda igual, pero no se muestra como la posición del camión. Con rastreador, el rastreador manda siempre (salvo
+   * que haya quedado olvidado en el depósito) y el teléfono sólo mientras cubre un hueco suyo.
    */
   esPrincipal(jornadaId: number, dispositivo: string | null | undefined): boolean {
-    const p = this.caches.get(jornadaId)?.principal
-    return !p || !dispositivo || p === dispositivo
+    const c = this.caches.get(jornadaId)
+    const p = c?.principal
+    if (!p || !dispositivo || p === dispositivo) return true
+    return esRastreador(dispositivo) && !c.rastreadorSeQuedo
   }
 
   resumen(jornadaId: number): ResumenSeguimiento | null {
@@ -424,6 +433,7 @@ export class Seguimiento {
     // El último latido del celular que se sigue (con dos, la batería no salta entre uno y otro).
     const ultimoLatido = r.ultimoLatido
     c.principal = r.dispositivo
+    c.rastreadorSeQuedo = r.rastreadorSeQuedo != null
     const ultimaSenal = Math.max(r.ultimaPosicion?.recibido ?? r.ultimaPosicion?.ts ?? 0, ultimoLatido?.ts ?? 0) || null
     const resumen: ResumenSeguimiento = {
       calculado: ahora,
@@ -431,8 +441,10 @@ export class Seguimiento {
       estadoDesde: r.estadoDesde,
       paradaActualId: r.paradaActualId,
       ultimaPosicion: r.ultimaPosicion,
+      fuente: r.fuente,
       ultimaSenal,
       ultimoLatido,
+      rastreadorSeQuedo: r.rastreadorSeQuedo,
       velocidadKmh: r.ultimaPosicion?.velocidad != null && ahora - r.ultimaPosicion.ts < 60_000 ? Math.round(r.ultimaPosicion.velocidad * 3.6) : r.estado === 'manejando' ? null : 0,
       metros: r.metros,
       velMaxKmh: r.velMaxKmh,
@@ -459,11 +471,13 @@ export class Seguimiento {
     this.ctx.bus.publicar({ canal: 'vivo', tipo: 'seguimiento', datos: { jornadaId: id, resumen: liviano } })
     for (const h of avisar) this.ctx.bus.publicar({ canal: 'vivo', tipo: 'hito', datos: { jornadaId: id, hito: h } })
     if (borrados.length) this.ctx.bus.publicar({ canal: 'vivo', tipo: 'hitos-borrados', datos: { jornadaId: id, claves: borrados } })
-    this.publicarAlertas(id, this.alertasDe(j, resumen, ahora))
+    // El rastreador de la jornada, con lo último que se sabe de él (su señal, su batería): para sus alertas.
+    const rastreador = (await rastreadoresDeJornadas(db, [id])).get(id) ?? null
+    this.publicarAlertas(id, this.alertasDe(j, resumen, ahora, rastreador))
   }
 
   /** Alertas de una jornada con lo que dice el seguimiento (las mismas que calcula estadoVivo). */
-  alertasDe(j: JornadaCtx, s: ResumenSeguimiento, ahora: number): AlertaVivo[] {
+  alertasDe(j: JornadaCtx, s: ResumenSeguimiento, ahora: number, rastreador: RastreadorDeJornada | null = null): AlertaVivo[] {
     const datos = {
       fecha: j.fecha,
       estado: j.estado as never,
@@ -488,6 +502,7 @@ export class Seguimiento {
         ajustes: this.ajustes,
         cargaMin: j.cargaMin,
         cargasPlan: cargasPorVuelta(j.cargaMin, j.cargaMinPorBulto, j.paradas),
+        rastreador,
       },
       new Date(ahora),
     )

@@ -14,6 +14,7 @@ import { Boton } from '@/ui/Boton'
 import { Campo } from '@/ui/Campo'
 import { Dialogo } from '@/ui/Dialogo'
 import { linkChofer } from './Hojas'
+import { ElegirRastreador, type CambioRastreador } from '../flota/rastreo'
 import { Qr } from './Qr'
 import type { Mutar } from './sincro'
 import { pedir } from './usePlan'
@@ -28,6 +29,8 @@ export function Confirmar({
   confirmarPlan,
   alConfirmado,
   mutar,
+  rastreadores = false,
+  cambiarRastreador,
   alHojas,
   alCerrar,
 }: {
@@ -41,6 +44,9 @@ export function Confirmar({
   confirmarPlan: () => Promise<ResultadoConfirmar>
   alConfirmado: (r: ResultadoConfirmar) => Promise<void>
   mutar: Mutar
+  /** Se eligen acá los rastreadores GPS (el día de la jornada, al cargar: es cuando se entregan con el código). */
+  rastreadores?: boolean
+  cambiarRastreador?: (jornadaId: number, c: CambioRastreador) => Promise<unknown>
   alHojas: (jornadaIds: number[], tipo: 'ruta' | 'carga') => void
   alCerrar: () => void
 }) {
@@ -100,8 +106,8 @@ export function Confirmar({
         }
         descripcion={
           dia.plan.confirmadoPor
-            ? `Por ${dia.plan.confirmadoPor}${dia.plan.confirmado ? ` a las ${new Date(dia.plan.confirmado).toLocaleTimeString('es-AR', { hour: '2-digit', minute: '2-digit', hour12: false })}` : ''}. Pasale a cada chofer su código o que escanee el QR.`
-            : 'Pasale a cada chofer su código o que escanee el QR.'
+            ? `Por ${dia.plan.confirmadoPor}${dia.plan.confirmado ? ` a las ${new Date(dia.plan.confirmado).toLocaleTimeString('es-AR', { hour: '2-digit', minute: '2-digit', hour12: false })}` : ''}. Pasale a cada chofer su código o que escanee el QR${rastreadores ? ', y elegí el rastreador GPS que lleva cada camión' : ''}.`
+            : `Pasale a cada chofer su código o que escanee el QR${rastreadores ? ', y elegí el rastreador GPS que lleva cada camión' : ''}.`
         }
         pie={
           <>
@@ -140,6 +146,11 @@ export function Confirmar({
                   <div className="mt-1 text-[11px] text-suave numeros">
                     {p ? `${p.paradas} paradas · ${entero(p.bultos)} bultos · ${hhmm(j.inicioMin)}–${hhmm(p.fin)}` : ''}
                   </div>
+                  {cambiarRastreador && (rastreadores || j.rastreador) && (
+                    <div className="mt-1.5">
+                      <ElegirRastreador actual={j.rastreador ?? null} vehiculo={j.vehiculo.nombre} deshabilitado={!puedeEditar || !rastreadores} cambiar={(c) => cambiarRastreador(j.id, c)} />
+                    </div>
+                  )}
                   <div className="mt-auto flex flex-wrap gap-1 pt-2">
                     {codigo && (
                       <Boton

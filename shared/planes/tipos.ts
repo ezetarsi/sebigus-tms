@@ -147,6 +147,8 @@ export type JornadaDia = {
   opt: JornadaOpt
   /** Cómo quedó según lo último guardado (los id de las paradas son los de la tabla paradas). */
   plan: JornadaPlan | null
+  /** El rastreador GPS que lleva (se elige al cargar en el depósito: Flota › Rastreadores). */
+  rastreador?: { id: number; nombre: string; desde: string } | null
 }
 
 /**
@@ -324,7 +326,11 @@ export type HojaJornada = {
     inicioMin: number
     finMin: number | null
     finModo: FinModo
+    /** El rastreador GPS que lleva (null = ninguno todavía). */
+    rastreador?: string | null
   }
+  /** Hay rastreadores GPS dados de alta: la hoja deja dónde anotar cuál lleva si todavía no se eligió. */
+  conRastreadores?: boolean
   deposito: { nombre: string; direccion: string }
   /** Con tipo 'carga' las paradas van al revés: lo último que se entrega entra primero. */
   vueltas: { numero: number; salida: number | null; regreso: number | null; bultos: number; paradas: ParadaHoja[] }[]

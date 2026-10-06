@@ -22,6 +22,7 @@ import {
   Presentation,
   RotateCcw,
   Route,
+  Satellite,
   Sparkles,
   Timer,
   TriangleAlert,
@@ -140,6 +141,7 @@ const ICONO_INCIDENTE: Record<string, LucideIcon> = {
   no_pude: TriangleAlert,
   demora: Timer,
   tarde: Timer,
+  rastreador: Satellite,
 }
 
 function enCuanto(ms: number): string {

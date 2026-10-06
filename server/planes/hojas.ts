@@ -2,11 +2,12 @@
  * Hoja de ruta (paradas en orden, para el chofer) y hoja de carga (orden inverso por vuelta: lo
  * último que se entrega entra primero al camión; también la usa el WMS) de una jornada.
  */
-import { and, asc, eq, inArray, ne } from 'drizzle-orm'
+import { and, asc, count, eq, inArray, ne } from 'drizzle-orm'
 import type { JornadaPlan } from '../../shared/optimizador/tipos'
 import type { HojaJornada, ParadaHoja } from '../../shared/planes/tipos'
 import type { Executor } from '../db/client'
-import { depositos, destinos, jornadas, paradas, pedidos, planes, transportistas, vehiculos } from '../db/schema'
+import { depositos, destinos, jornadas, paradas, pedidos, planes, rastreadores, transportistas, vehiculos } from '../db/schema'
+import { rastreadoresDeJornadas } from '../rastreo/asignaciones'
 import { ErrorPlan } from './dia'
 
 export async function hojaJornada(db: Executor, fecha: string, jornadaId: number, tipo: 'ruta' | 'carga'): Promise<HojaJornada> {
@@ -45,6 +46,9 @@ export async function hojaJornada(db: Executor, fecha: string, jornadaId: number
     : []
 
   const plan = j.plan as JornadaPlan | null
+  // El rastreador GPS que lleva (o el último que llevó): va arriba, para entregarlo y que vuelva.
+  const rastreador = (await rastreadoresDeJornadas(db, [j.id])).get(j.id)?.nombre ?? null
+  const [{ activos }] = await db.select({ activos: count() }).from(rastreadores).where(eq(rastreadores.activo, true))
   // Una parada sin nada vigente (todo lo anuló Odoo) no se imprime: el chofer no tiene que ir.
   const conRemitos = ps.filter((x) => remitos.some((r) => r.paradaId === x.parada.id))
   const numeros = [...new Set(conRemitos.map((x) => x.parada.vuelta))].sort((a, b) => a - b)
@@ -105,7 +109,9 @@ export async function hojaJornada(db: Executor, fecha: string, jornadaId: number
       inicioMin: j.inicioMin,
       finMin: plan?.paradas ? plan.fin : null,
       finModo: j.finModo,
+      rastreador,
     },
+    conRastreadores: activos > 0,
     deposito: { nombre: dep?.nombre ?? 'Depósito', direccion: dep?.direccion ?? '' },
     vueltas,
   }

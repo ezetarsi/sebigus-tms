@@ -21,7 +21,9 @@ import {
   type UltimaPosicion,
 } from '../../shared/chofer'
 import { cargasPorVuelta, trazaUnica, type ResumenSeguimiento } from '../../shared/seguimiento'
+import { fuenteDe } from '../../shared/rastreo'
 import { recorridoReal, ultimoContacto } from '../chofer/servicio'
+import { rastreadoresDeJornadas } from '../rastreo/asignaciones'
 import type { Seguimiento } from './seguimiento'
 
 const VIVAS = ['confirmada', 'en_curso', 'terminada'] as const
@@ -90,6 +92,8 @@ export async function estadoVivo(db: Executor, fecha: string, ahora = new Date()
     .where(and(inArray(posiciones.jornadaId, ids), gte(posiciones.ts, new Date(ahora.getTime() - 60 * 60_000))))
     .orderBy(asc(posiciones.ts))
   const contactos = await ultimoContacto(db, ids)
+  // El rastreador GPS de cada jornada, con lo último que mandó (fresco de la base: el aviso de "no manda nada" depende de la hora).
+  const deRastreo = await rastreadoresDeJornadas(db, ids)
 
   const salida: JornadaVivo[] = js.map(({ j, vehiculo, patente, transportista }) => {
     const mias = ps.filter((x) => x.p.jornadaId === j.id)
@@ -126,10 +130,11 @@ export async function estadoVivo(db: Executor, fecha: string, ahora = new Date()
     const sp = s?.ultimaPosicion
     const ultimaPosicion: UltimaPosicion | null =
       sp && (!u || (u.dispositivo || '') !== (sp.dispositivo || ''))
-        ? { lat: sp.lat, lng: sp.lng, ts: new Date(sp.ts).toISOString(), velocidad: sp.velocidad ?? null, rumbo: sp.rumbo ?? null, precision: sp.precision ?? null, bateria: sp.bateria ?? null }
+        ? { lat: sp.lat, lng: sp.lng, ts: new Date(sp.ts).toISOString(), velocidad: sp.velocidad ?? null, rumbo: sp.rumbo ?? null, precision: sp.precision ?? null, bateria: sp.bateria ?? null, fuente: fuenteDe(sp.dispositivo) }
         : u
-          ? { lat: u.lat, lng: u.lng, ts: u.ts.toISOString(), velocidad: u.velocidad, rumbo: u.rumbo, precision: u.precision, bateria: u.bateria }
+          ? { lat: u.lat, lng: u.lng, ts: u.ts.toISOString(), velocidad: u.velocidad, rumbo: u.rumbo, precision: u.precision, bateria: u.bateria, fuente: fuenteDe(u.dispositivo) }
           : null
+    const rastreador = deRastreo.get(j.id) ?? null
     const calculadas = calcularAlertas(
       {
         ...datos,
@@ -138,10 +143,12 @@ export async function estadoVivo(db: Executor, fecha: string, ahora = new Date()
         posiciones: recientes.filter((x) => x.jornadaId === j.id).map((x) => ({ ts: x.ts.getTime(), lat: x.lat, lng: x.lng })),
         ultimoContacto: contactos.get(j.id) ?? null,
         deposito,
-        seguimiento: j.estado === 'en_curso' ? s : null,
+        // Confirmada (nadie tocó "Iniciar"): sólo para lo del rastreador (si salió, si quedó en el depósito).
+        seguimiento: j.estado === 'en_curso' || j.estado === 'confirmada' ? s : null,
         ajustes: seg?.ajustesActuales(),
         cargaMin: j.cargaMin,
         cargasPlan: cargasPorVuelta(j.cargaMin, j.cargaMinPorBulto, mias.map((x) => ({ vuelta: x.p.vuelta, bultos: Number(x.bultos) }))),
+        rastreador,
       },
       ahora,
     )
@@ -200,6 +207,7 @@ export async function estadoVivo(db: Executor, fecha: string, ahora = new Date()
       zona: masComun(mias.map((x) => x.zona)) ?? masComun(mias.map((x) => x.localidad)),
       actual: enLugar ? { id: enLugar.p.id, nombre: enLugar.nombre } : null,
       proximaVivo,
+      rastreador,
     }
   })
   return { fecha, ahora: ahora.toISOString(), deposito, jornadas: salida }

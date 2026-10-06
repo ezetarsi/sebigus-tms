@@ -8,6 +8,7 @@
 import { redondearExtra } from './optimizador/evaluar'
 import type { FinModo, RedondeoExtra, Ventana } from './optimizador/tipos'
 import { instanteBA } from './tiempo'
+import { esRastreador, rastreadorCallado, type FuenteGps, type RastreadorDeJornada } from './rastreo'
 import { AJUSTES_SEGUIMIENTO, kmLimpios, TEXTO_ESTADO, type AjustesSeguimiento, type HitoSeguimiento, type ResumenSeguimiento, type SegmentoEstado } from './seguimiento'
 
 // ───────────────────────────── Catálogos ─────────────────────────────
@@ -357,6 +358,11 @@ export type TipoAlerta =
   | 'gps_apagado'
   | 'app_cerrada'
   | 'fuera_de_secuencia'
+  /** El rastreador GPS asignado no manda nada (apagado, sin batería, sin cobertura). */
+  | 'rastreador_sin_datos'
+  /** El rastreador quedó en el depósito (u otro lugar) y el camión siguió sin él. */
+  | 'rastreador_olvidado'
+  | 'rastreador_bateria'
 
 export type AlertaVivo = {
   /** Única por jornada y tipo (para no repetirla). */
@@ -369,7 +375,17 @@ export type AlertaVivo = {
   desde: string | null
 }
 
-export type UltimaPosicion = { lat: number; lng: number; ts: string; velocidad: number | null; rumbo: number | null; precision: number | null; bateria: number | null }
+export type UltimaPosicion = {
+  lat: number
+  lng: number
+  ts: string
+  velocidad: number | null
+  rumbo: number | null
+  precision: number | null
+  bateria: number | null
+  /** De dónde viene: el rastreador GPS o el teléfono (si no dice, el teléfono). */
+  fuente?: FuenteGps
+}
 
 export type JornadaVivo = {
   id: number
@@ -412,6 +428,8 @@ export type JornadaVivo = {
   actual: { id: number; nombre: string } | null
   /** La próxima parada con su ETA en vivo (para el temporizador del mapa). */
   proximaVivo: ProximaVivo | null
+  /** El rastreador GPS que lleva (o el último que llevó), con lo último que se sabe de él. */
+  rastreador?: RastreadorDeJornada | null
 }
 
 export type ResumenLiviano = Omit<ResumenSeguimiento, 'segmentos'>
@@ -610,6 +628,8 @@ export type DatosAlertas = DatosProyeccion & {
   cargaMin?: number
   /** Carga planificada de cada vuelta en minutos (con la parte por bulto): ver cargasPorVuelta. */
   cargasPlan?: Record<number, number>
+  /** El rastreador GPS de la jornada (si tiene), con lo último que se sabe de él. */
+  rastreador?: RastreadorDeJornada | null
 }
 
 const fmtMin = (m: number) => {
@@ -633,10 +653,23 @@ export function calcularAlertas(d: DatosAlertas, ahora: Date): AlertaVivo[] {
   if (d.estado === 'terminada' || d.estado === 'cancelada' || d.estado === 'borrador') return out
 
   if (d.estado === 'confirmada' && !d.inicioReal) {
-    if (ahoraMin - d.inicioMin > UMBRALES.sinIniciarMin) add('sin_iniciar', 'atencion', `Citado a las ${hhmmCorto(d.inicioMin)} y todavía no inició la jornada`)
+    if (ahoraMin - d.inicioMin > UMBRALES.sinIniciarMin) {
+      // Con rastreador se sabe si el camión ya salió aunque nadie haya tocado "Iniciar" en la app.
+      const salio = d.rastreador ? d.seguimiento?.vueltas.find((v) => v.salida != null)?.salida : null
+      add(
+        'sin_iniciar',
+        'atencion',
+        salio != null
+          ? `Salió del depósito a las ${hhmmCorto(minutoDelPlan(d.fecha, salio))} (lo dice el rastreador) y nadie inició la jornada en la app`
+          : `Citado a las ${hhmmCorto(d.inicioMin)} y todavía no inició la jornada`,
+      )
+    }
+    // El rastreador se pone al cargar, antes de que el chofer toque "Iniciar" (y si no va nadie con la app, nunca).
+    alertasRastreador(d, d.seguimiento, ahora, add)
     return out
   }
 
+  alertasRastreador(d, d.seguimiento, ahora, add)
   if (d.seguimiento) {
     alertasConSeguimiento(d, d.seguimiento, ahora, add)
     return out
@@ -732,12 +765,39 @@ function alertasConSeguimiento(d: DatosAlertas, s: ResumenLiviano, ahora: Date, 
   if (s.desvio) add('desvio', 'atencion', `Se desvió de la ruta planificada (a ${Math.round(s.desvio.metros)} m) ${haceMin(s.desvio.minutos)}`, desde(s.desvio.desde))
   if (s.exceso) add('exceso_velocidad', s.exceso.maxKmh > aj.velocidadMaximaKmh + 20 ? 'grave' : 'atencion', `Exceso de velocidad: ${s.exceso.maxKmh} km/h`, desde(s.exceso.desde))
 
-  const bateria = s.ultimoLatido?.bateria ?? s.ultimaPosicion?.bateria ?? null
+  // La del celular: la del rastreador va aparte (alertasRastreador).
+  const bateria = s.ultimoLatido?.bateria ?? (esRastreador(s.ultimaPosicion?.dispositivo) ? null : (s.ultimaPosicion?.bateria ?? null))
   if (bateria != null && bateria <= aj.bateriaBajaPct && !s.ultimoLatido?.cargando) add('bateria_baja', bateria <= 10 ? 'grave' : 'atencion', `Batería del celular al ${Math.round(bateria)} %`)
   if (s.fueraDeSecuencia.length) add('fuera_de_secuencia', 'info', `Entregó ${s.fueraDeSecuencia.length === 1 ? 'una parada' : `${s.fueraDeSecuencia.length} paradas`} fuera del orden planificado`)
   if (s.eta) {
     if (s.eta.extraPagaMin > 0) add('extra', 'atencion', `Se proyecta ${fmtMin(s.eta.extraPagaMin)} de extra (fin ${hhmmCorto(s.eta.finMin)})`)
   } else if (p.extraPagaProyectadaMin > 0) add('extra', 'atencion', `Se proyecta ${fmtMin(p.extraPagaProyectadaMin)} de extra (fin ${hhmmCorto(p.finProyectado ?? 0)})`)
+}
+
+/**
+ * Las del rastreador GPS de la jornada: que no manda nada (apagado, sin batería, sin cobertura), que quedó en el depósito
+ * y el camión salió sin él (lo dice la app del chofer: el teléfono se fue y el rastreador siguió mandando desde ahí), y
+ * su batería.
+ */
+function alertasRastreador(d: DatosAlertas, s: ResumenLiviano | null | undefined, ahora: Date, add: Agregar) {
+  const r = d.rastreador
+  if (!r || r.hasta) return
+  const aj = d.ajustes ?? AJUSTES_SEGUIMIENTO
+  const t = ahora.getTime()
+  const seQuedo = s?.rastreadorSeQuedo
+  if (seQuedo && s!.vueltas.some((v) => v.salida != null)) {
+    const donde = seQuedo.enDeposito ? 'en el depósito' : 'quieto en un lugar'
+    add('rastreador_olvidado', 'grave', `El rastreador ${r.nombre} quedó ${donde} y el camión siguió sin él (la posición sale de la app del chofer)`, new Date(seQuedo.desde))
+  } else {
+    const callado = rastreadorCallado(r, t, aj)
+    if (callado) {
+      const texto = callado.nunca
+        ? `El rastreador ${r.nombre} no mandó nada desde que se lo asignaron (${haceMin(callado.minutos)}): ¿está prendido?`
+        : `El rastreador ${r.nombre} no manda nada ${haceMin(callado.minutos)}: ¿se apagó o se quedó sin batería?`
+      add('rastreador_sin_datos', callado.minutos > 30 ? 'grave' : 'atencion', texto, new Date(callado.desde))
+    }
+  }
+  if (r.bateria != null && r.bateria <= aj.bateriaBajaPct && !r.cargando) add('rastreador_bateria', r.bateria <= 10 ? 'grave' : 'atencion', `Batería del rastreador ${r.nombre} al ${Math.round(r.bateria)} %`)
 }
 
 export const textoEstado = (e: keyof typeof TEXTO_ESTADO) => TEXTO_ESTADO[e]

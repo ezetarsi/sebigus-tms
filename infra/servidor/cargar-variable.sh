@@ -14,7 +14,8 @@ CLAVE="${1:-}"
 case "$CLAVE" in
   ODOO_MODO | ODOO_URL | ODOO_DB | ODOO_USUARIO | ODOO_CLAVE | ODOO_ESCRITURA | ODOO_HOJA_POR | ODOO_CADA_MIN | ODOO_SNAPSHOT) ;;
   TMS_API_KEY | OSRM_URL | NOMINATIM_EMAIL | GEOCODER) ;;
-  *) echo "✖ Clave no permitida: '$CLAVE'. Permitidas: ODOO_*, TMS_API_KEY, OSRM_URL, NOMINATIM_EMAIL, GEOCODER." >&2; exit 2 ;;
+  RASTREO_CLAVE | RASTREO_CLAVE_OSMAND) ;;
+  *) echo "✖ Clave no permitida: '$CLAVE'. Permitidas: ODOO_*, TMS_API_KEY, OSRM_URL, NOMINATIM_EMAIL, GEOCODER, RASTREO_CLAVE, RASTREO_CLAVE_OSMAND." >&2; exit 2 ;;
 esac
 [ -t 0 ] && echo "Pegá el valor de $CLAVE y apretá Enter y después Ctrl+D:" >&2
 VALOR=$(head -c 4096 | tr -d '\r\n' | sed -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//')

@@ -15,6 +15,7 @@
  */
 import { manejo, factorTrafico, inicioAtencion, redondearExtra } from './optimizador/evaluar'
 import type { FinModo, FranjaTrafico, RedondeoExtra, Ventana } from './optimizador/tipos'
+import { esRastreador, fuenteDe, type FuenteGps } from './rastreo'
 import { instanteBA } from './tiempo'
 
 // ───────────────────────────── Ajustes ─────────────────────────────
@@ -55,6 +56,11 @@ export type AjustesSeguimiento = {
   toleranciaCitacionMin: number
   /** Minutos de más (sobre la carga del plan) para avisar carga larga. */
   cargaLargaMasMin: number
+  /**
+   * Un rastreador GPS quieto (en un cliente, en el depósito) manda cada varios minutos para ahorrar batería: hasta esto
+   * sin datos, con el camión quieto en el mismo lugar, no es un hueco (andando manda cada ~30 s y vale huecoSeg).
+   */
+  rastreadorQuietoSeg: number
 }
 
 export const AJUSTES_SEGUIMIENTO: AjustesSeguimiento = {
@@ -73,6 +79,7 @@ export const AJUSTES_SEGUIMIENTO: AjustesSeguimiento = {
   bateriaBajaPct: 20,
   toleranciaCitacionMin: 10,
   cargaLargaMasMin: 20,
+  rastreadorQuietoSeg: 900,
 }
 
 // ───────────────────────────── Entrada ─────────────────────────────
@@ -89,7 +96,7 @@ export type PuntoGps = {
   bateria?: number | null
   /** ms en que llegó al servidor. */
   recibido?: number | null
-  /** De qué celular vino ('' o null = no se sabe). */
+  /** De qué celular vino ('' o null = no se sabe) o de qué rastreador GPS ('gps:<id>', shared/rastreo.ts). */
   dispositivo?: string | null
 }
 
@@ -187,6 +194,9 @@ export type HitoSeguimiento = {
 
 export type SegmentoEstado = { estado: EstadoSeguimiento; desde: number; hasta: number; paradaId?: number | null }
 
+/** El rastreador se quedó en un lugar (el depósito, casi siempre) mientras el camión siguió con el teléfono. */
+export type RastreadorSeQuedo = { desde: number; lat: number; lng: number; enDeposito: boolean }
+
 /** Llegada a la citación. `sinDato`: el GPS arrancó tarde y no se puede medir la puntualidad. */
 export type Citacion = { llegada: number | null; puntualidadMin: number | null; sinDato?: boolean }
 
@@ -220,9 +230,16 @@ export type ResultadoAnalisis = {
   paradaActualId: number | null
   paradaActualDesde: number | null
   ultimaPosicion: PuntoGps | null
-  /** El celular cuya traza se siguió (si mandan varios) y su último latido. */
+  /** De dónde viene la última posición: el rastreador GPS o el teléfono. */
+  fuente: FuenteGps | null
+  /** El celular (o el rastreador) cuya traza se siguió al final (si mandan varios) y el último latido del celular. */
   dispositivo: string | null
   ultimoLatido: LatidoGps | null
+  /**
+   * Con rastreador: se quedó quieto en un lugar (casi siempre el depósito) y el camión siguió con el teléfono. Mientras
+   * tanto la traza es la del teléfono.
+   */
+  rastreadorSeQuedo: RastreadorSeQuedo | null
   metros: number
   velMaxKmh: number
   velPromKmh: number
@@ -429,6 +446,232 @@ function primeroDesde(ps: PuntoGps[], ts: number): PuntoGps | null {
   return ps[lo] ?? null
 }
 
+export type OpcionesTraza = {
+  huecoSeg?: number
+  deposito?: { lat: number; lng: number } | null
+  radioDepositoM?: number
+  /**
+   * Desde cuándo (ms; la citación) un rastreador que nunca se movió y un teléfono que anda lejos quieren decir que el
+   * rastreador quedó olvidado. Sin esto sólo cuenta si estuvieron juntos y se separaron.
+   */
+  desde?: number | null
+  /** Lo que se espera de un rastreador quieto entre punto y punto (AjustesSeguimiento.rastreadorQuietoSeg). */
+  rastreadorQuietoSeg?: number
+}
+
+export type Traza = {
+  puntos: PuntoGps[]
+  /** Los latidos que valen para la traza (los del celular que se seguía en cada momento). */
+  latidos: LatidoGps[]
+  /** De quién es el último punto de la traza. */
+  dispositivo: string | null
+  /** Los latidos del teléfono que se siguió (su batería, su GPS), aunque la traza sea del rastreador. */
+  latidosTelefono: LatidoGps[]
+  /** Con rastreador: su último punto y si se quedó en un lugar mientras el camión siguió con el teléfono. */
+  rastreador: { dispositivo: string; ultimo: PuntoGps; seQuedo: RastreadorSeQuedo | null } | null
+}
+
+/**
+ * Una sola traza aunque la jornada reciba puntos de varios celulares y de un rastreador GPS.
+ *
+ * Con rastreador (puntos con `dispositivo` 'gps:<id>'), el rastreador es la fuente principal: va en el camión, manda
+ * siempre (cada ~30 s andando, cada varios minutos quieto) y no depende de que el operario tenga la app abierta. El
+ * teléfono (la traza de los celulares, ver trazaDeTelefonos) cubre los huecos del rastreador de más de 90 s si anda
+ * con el camión (estaba cerca del rastreador al empezar el hueco). Si el rastreador se quedó en un lugar (olvidado en
+ * el depósito) y el teléfono se fue con el camión, desde que se separaron la traza es la del teléfono (ver
+ * conRastreador). Sin rastreador, como siempre: los celulares.
+ */
+export function trazaUnica(puntos: PuntoGps[], latidos: LatidoGps[], o: OpcionesTraza = {}): Traza {
+  const delRastreador = puntos.filter((p) => esRastreador(p.dispositivo))
+  if (!delRastreador.length) {
+    const t = trazaDeTelefonos(puntos, latidos, o)
+    return { ...t, latidosTelefono: t.latidos, rastreador: null }
+  }
+  const telefono = trazaDeTelefonos(
+    puntos.filter((p) => !esRastreador(p.dispositivo)),
+    latidos.filter((l) => !esRastreador(l.dispositivo)),
+    o,
+  )
+  return conRastreador(
+    delRastreador.sort((a, b) => a.ts - b.ts),
+    telefono,
+    o,
+  )
+}
+
+/** Sin un punto del rastreador por más que esto, el teléfono cubre el hueco (si anda con el camión). */
+export const HUECO_RASTREADOR_MS = 90_000
+/** Cuánto vale la última posición del rastreador para compararla con el teléfono: andando, poco; quieto, más (manda espaciado). */
+const VIGENCIA_ANDANDO_MS = 90_000
+const VIGENCIA_QUIETO_MS = 15 * 60_000
+/** Lo que pudo haber andado el camión (m/s) desde el último punto del rastreador: dos que van juntos no se dan por separados. */
+const HOLGURA_MS = 15
+/** Por debajo de esto (m/s) el rastreador está quieto. */
+export const QUIETO_RASTREADOR_MS = 1
+/** Con el rastreador quieto, el teléfono a más de esto quiere decir que el camión se fue (y el rastreador no lo avisó). */
+const SE_FUE_M = 250
+
+/** ¿Estaba quieto en ese punto? (Sin velocidad, no se sabe: se lo toma por quieto, que es lo que lo hace mandar espaciado.) */
+const quietoEn = (p: PuntoGps) => p.velocidad == null || p.velocidad < QUIETO_RASTREADOR_MS
+
+/** Metros que el camión pudo haberse movido entre el punto del rastreador `r` y el del teléfono `p`. */
+const holgura = (r: PuntoGps, p: PuntoGps) => Math.min(3000, (Math.abs(p.ts - r.ts) / 1000) * HOLGURA_MS)
+
+/**
+ * Rastreador + teléfono (ver trazaUnica). Se recorre el día en orden:
+ *  - mientras el rastreador anda con el camión, sus puntos son la traza; un hueco suyo de más de HUECO_RASTREADOR_MS
+ *    lo cubre el teléfono si al empezar el hueco estaba cerca del rastreador (no uno olvidado en el depósito);
+ *  - si estaban juntos y el teléfono se fue a más de 1 km mientras el rastreador se quedó quieto en el lugar
+ *    (sostenido: 3 puntos y un minuto), el rastreador quedó olvidado: desde la última vez que estaban juntos, la traza
+ *    es la del teléfono. Lo mismo si el rastreador nunca se movió y, pasada la citación (`o.desde`), el teléfono anda
+ *    lejos. Si después vuelven a estar juntos (el camión pasó a buscarlo), vuelve a mandar el rastreador.
+ * Los latidos que valen son los del teléfono mientras la traza es suya (el rastreador no late: su "sin posición" es
+ * un hueco).
+ */
+function conRastreador(R: PuntoGps[], tel: { puntos: PuntoGps[]; latidos: LatidoGps[]; dispositivo: string | null }, o: OpcionesTraza): Traza {
+  const P = tel.puntos
+  const quietoMs = Math.max(HUECO_RASTREADOR_MS, (o.rastreadorQuietoSeg ?? AJUSTES_SEGUIMIENTO.rastreadorQuietoSeg) * 1000)
+  const radioDeposito = (o.radioDepositoM ?? AJUSTES_SEGUIMIENTO.radioDepositoM) * FACTOR_SALIDA
+  const enElDeposito = (x: { lat: number; lng: number }) => o.deposito != null && metrosEntre(x, o.deposito) <= radioDeposito
+  const validosR = new Set(kmLimpios(R).validos)
+  const validosP = new Set(kmLimpios(P).validos)
+
+  // 1. Quién manda en cada momento: el rastreador (R) o, si quedó olvidado, el teléfono (P).
+  const tramos: { quien: 'R' | 'P'; desde: number }[] = [{ quien: 'R', desde: -Infinity }]
+  let seQuedo: RastreadorSeQuedo | null = null
+  if (P.length) {
+    let i = 0
+    let k = 0
+    let ultR: PuntoGps | null = null
+    let primeroR: PuntoGps | null = null
+    let maxR = 0
+    let primeroP: PuntoGps | null = null
+    let maxP = 0
+    let juntos: { ts: number; donde: PuntoGps } | null = null
+    let racha: { desde: number; n: number; frontera: number; donde: PuntoGps } | null = null
+    let vuelta: { desde: number; n: number } | null = null
+    let principal: 'R' | 'P' = 'R'
+    const cambiar = (quien: 'R' | 'P', desde: number) => {
+      principal = quien
+      const u = tramos[tramos.length - 1]
+      if (desde <= u.desde) u.quien = quien
+      else tramos.push({ quien, desde })
+    }
+    while (i < R.length || k < P.length) {
+      if (k >= P.length || (i < R.length && R[i].ts <= P[k].ts)) {
+        const r = R[i++]
+        if (!validosR.has(r)) continue
+        ultR = r
+        primeroR ??= r
+        maxR = Math.max(maxR, metrosEntre(primeroR, r))
+        continue
+      }
+      const p = P[k++]
+      if (!validosP.has(p)) continue
+      primeroP ??= p
+      maxP = Math.max(maxP, metrosEntre(primeroP, p))
+      if (!ultR) continue
+      const quietoR = quietoEn(ultR)
+      // La última posición del rastreador ya no dice dónde está (dejó de mandar): no se puede comparar.
+      if (p.ts - ultR.ts > (quietoR ? VIGENCIA_QUIETO_MS : VIGENCIA_ANDANDO_MS)) {
+        racha = null
+        vuelta = null
+        continue
+      }
+      const d = metrosEntre(p, ultR)
+      const cerca = d <= JUNTOS_M + (quietoR ? 0 : holgura(ultR, p))
+      if (principal === 'R') {
+        if (cerca) {
+          juntos = { ts: p.ts, donde: ultR }
+          racha = null
+          continue
+        }
+        const seSeparo = juntos != null && quietoR && d > SEPARADOS_M && metrosEntre(ultR, juntos.donde) <= QUEDO_M
+        const nuncaSeMovio = !juntos && quietoR && maxR <= QUEDO_M && maxP > SEPARADOS_M && d > SEPARADOS_M && o.desde != null && p.ts >= o.desde
+        if (!seSeparo && !nuncaSeMovio) {
+          racha = null
+          continue
+        }
+        racha ??= { desde: p.ts, n: 0, frontera: seSeparo ? juntos!.ts : Math.max(primeroP.ts, o.desde ?? -Infinity), donde: ultR }
+        racha.n++
+        if (racha.n >= SOSTENIDO_PUNTOS && p.ts - racha.desde >= SOSTENIDO_MS) {
+          cambiar('P', racha.frontera)
+          seQuedo = { desde: racha.frontera, lat: racha.donde.lat, lng: racha.donde.lng, enDeposito: enElDeposito(racha.donde) }
+          juntos = null
+          racha = null
+          vuelta = null
+        }
+      } else {
+        // Olvidado: vuelve a mandar cuando están juntos otra vez (dos puntos seguidos), porque el camión pasó a buscarlo.
+        if (!cerca) {
+          vuelta = null
+          continue
+        }
+        vuelta ??= { desde: p.ts, n: 0 }
+        vuelta.n++
+        if (vuelta.n >= 2) {
+          cambiar('R', vuelta.desde)
+          seQuedo = null
+          juntos = { ts: p.ts, donde: ultR }
+          vuelta = null
+        }
+      }
+    }
+  }
+
+  // 2. La traza: del teléfono donde quedó olvidado; del rastreador y, en sus huecos, del teléfono si anda con el camión.
+  const traza: PuntoGps[] = []
+  const conTelefono: [number, number][] = []
+  const entre = (xs: PuntoGps[], desde: number, hasta: number) => xs.filter((x) => x.ts >= desde && x.ts < hasta)
+  tramos.forEach((t, n) => {
+    const hasta = tramos[n + 1]?.desde ?? Infinity
+    const ps = entre(P, t.desde, hasta)
+    if (t.quien === 'P') {
+      traza.push(...ps)
+      conTelefono.push([t.desde, hasta])
+      return
+    }
+    const rs = entre(R, t.desde, hasta)
+    traza.push(...rs)
+    // Los huecos: antes del primer punto del rastreador, entre dos puntos suyos y después del último. Andando manda cada
+    // ~30 s: sin nada en HUECO_RASTREADOR_MS es un hueco. Quieto manda espaciado (ahorra batería): es un hueco recién
+    // pasado lo que se espera de un rastreador quieto, o si el teléfono muestra que el camión se fue de ahí (el
+    // rastreador no avisó que arrancó: se apagó, quedó olvidado).
+    for (let g = 0; g <= rs.length; g++) {
+      const a = g > 0 ? rs[g - 1] : null
+      const b = g < rs.length ? rs[g] : null
+      const quietoA = a != null && quietoEn(a) && (!b || metrosEntre(a, b) <= 150)
+      if (a && b && b.ts - a.ts <= (quietoA ? quietoMs : HUECO_RASTREADOR_MS)) continue
+      const tope = b ? b.ts : hasta
+      const enHueco = ps.filter((p) => p.ts > (a ? a.ts : t.desde) && p.ts < tope)
+      if (!enHueco.length) continue
+      // ¿Anda con el camión? Al empezar el hueco, cerca de donde estaba el rastreador (o, antes del primer punto del
+      // rastreador, al terminar). Sin con qué comparar, se le cree.
+      const conQue = a ? { r: a, p: enHueco[0] } : b ? { r: b, p: enHueco[enHueco.length - 1] } : null
+      if (conQue && metrosEntre(conQue.p, conQue.r) > JUNTOS_M + holgura(conQue.r, conQue.p)) continue
+      const desde = !a ? -Infinity : quietoA ? a.ts + quietoMs : a.ts + HUECO_RASTREADOR_MS
+      const seFue = quietoA ? enHueco.findIndex((p) => validosP.has(p) && metrosEntre(p, a!) > SE_FUE_M) : -1
+      const usados = enHueco.filter((p, n) => p.ts > desde || (seFue >= 0 && n >= seFue))
+      if (!usados.length) continue
+      traza.push(...usados)
+      conTelefono.push([usados[0].ts, b ? b.ts : Infinity])
+    }
+  })
+  traza.sort((a, b) => a.ts - b.ts)
+  const conElTelefono = (ts: number) => conTelefono.some(([d, h]) => ts >= d && ts < h)
+  const ultimoR = R[R.length - 1]
+  // Se quedó (olvidado) si siguió mandando desde ahí después de separarse; si dejó de mandar, no se quedó: se apagó o se
+  // quedó sin batería (eso lo avisa "no manda nada").
+  const siguioMandando = seQuedo != null && R.some((r) => r.ts > seQuedo!.desde + SOSTENIDO_MS && metrosEntre(r, seQuedo!) <= QUEDO_M)
+  return {
+    puntos: traza,
+    latidos: tel.latidos.filter((l) => conElTelefono(l.ts)),
+    dispositivo: traza.at(-1)?.dispositivo || null,
+    latidosTelefono: tel.latidos,
+    rastreador: { dispositivo: ultimoR.dispositivo!, ultimo: ultimoR, seQuedo: siguioMandando ? seQuedo : null },
+  }
+}
+
 /**
  * Una sola traza aunque la jornada reciba puntos de varios celulares (uno olvidado en el depósito con
  * la app andando, el viejo y el nuevo si cambió de celular, el del chofer y el del acompañante).
@@ -447,11 +690,7 @@ function primeroDesde(ps: PuntoGps[], ts: number): PuntoGps | null {
  * latidos que valen son los del celular que se seguía en cada momento (y los de antes de guardar el
  * celular).
  */
-export function trazaUnica(
-  puntos: PuntoGps[],
-  latidos: LatidoGps[],
-  o: { huecoSeg?: number; deposito?: { lat: number; lng: number } | null; radioDepositoM?: number } = {},
-): { puntos: PuntoGps[]; latidos: LatidoGps[]; dispositivo: string | null } {
+function trazaDeTelefonos(puntos: PuntoGps[], latidos: LatidoGps[], o: OpcionesTraza = {}): { puntos: PuntoGps[]; latidos: LatidoGps[]; dispositivo: string | null } {
   const huecoSeg = o.huecoSeg ?? AJUSTES_SEGUIMIENTO.huecoSeg
   const radioDeposito = (o.radioDepositoM ?? AJUSTES_SEGUIMIENTO.radioDepositoM) * FACTOR_SALIDA
   const enElDeposito = (x: PuntoGps) => o.deposito != null && metrosEntre(x, o.deposito) <= radioDeposito
@@ -554,8 +793,15 @@ export function trazaUnica(
 export function analizarRecorrido(e: EntradaAnalisis): ResultadoAnalisis {
   const aj = e.ajustes
   const citacion = instanteBA(e.fecha, e.inicioMin).getTime()
-  const traza = trazaUnica(e.puntos, e.latidos, { huecoSeg: aj.huecoSeg, deposito: e.deposito, radioDepositoM: aj.radioDepositoM })
+  const traza = trazaUnica(e.puntos, e.latidos, { huecoSeg: aj.huecoSeg, deposito: e.deposito, radioDepositoM: aj.radioDepositoM, desde: citacion, rastreadorQuietoSeg: aj.rastreadorQuietoSeg })
   const crudos = traza.puntos
+  /**
+   * Cuánto puede pasar sin datos después del punto `a` (y antes de `b`, si se sabe) sin que sea un hueco. Un rastreador
+   * quieto manda cada varios minutos para ahorrar batería: si sigue en el mismo lugar, eso no es "sin señal".
+   */
+  const toleranciaTras = (a: PuntoGps, b: PuntoGps | null) =>
+    (esRastreador(a.dispositivo) && (b ? metrosEntre(a, b) <= 150 : quietoEn(a)) ? Math.max(aj.huecoSeg, aj.rastreadorQuietoSeg) : aj.huecoSeg) * 1000
+  const ultimoCrudo = crudos.at(-1) ?? null
   const { metros, validos: ps } = kmLimpios(crudos)
   const vel = velocidades(ps)
   const hitos: HitoSeguimiento[] = []
@@ -812,7 +1058,8 @@ export function analizarRecorrido(e: EntradaAnalisis): ResultadoAnalisis {
   // señal no se sabe si se quedó (los puntos que llegan después dicen qué pasó).
   type Quieto = { i0: number; i1: number; lat: number; lng: number }
   const quietos: Quieto[] = []
-  const hastaDondeSeSabe = Math.min(e.ahora, (crudos.at(-1)?.ts ?? e.ahora) + TOLERANCIA_SENAL_MS)
+  // (Un rastreador quieto manda espaciado: lo que dijo vale hasta que se espera el próximo.)
+  const hastaDondeSeSabe = Math.min(e.ahora, (ultimoCrudo?.ts ?? e.ahora) + (ultimoCrudo && esRastreador(ultimoCrudo.dispositivo) && quietoEn(ultimoCrudo) ? aj.rastreadorQuietoSeg * 1000 : TOLERANCIA_SENAL_MS))
   {
     let i0 = 0
     for (let i = 1; i <= ps.length; i++) {
@@ -896,7 +1143,8 @@ export function analizarRecorrido(e: EntradaAnalisis): ResultadoAnalisis {
       if (ini != null) {
         const fin = i - 1
         if (ps[fin].ts - ps[ini].ts >= aj.excesoMinSeg * 1000) {
-          const sigue = i === ps.length && !e.finReal && e.ahora - ps[fin].ts < 30_000
+          // Un rastreador manda cada ~30 s: mientras no pase un poco más que eso, sigue.
+          const sigue = i === ps.length && !e.finReal && e.ahora - ps[fin].ts < (esRastreador(ps[fin].dispositivo) ? 75_000 : 30_000)
           hitos.push({ clave: `exceso:${ps[ini].ts}`, tipo: 'exceso_velocidad', ts: ps[ini].ts, hasta: sigue ? null : ps[fin].ts, paradaId: null, vuelta: null, lat: ps[ini].lat, lng: ps[ini].lng, datos: { maxKmh: Math.round(max * 3.6), segundos: Math.round((ps[fin].ts - ps[ini].ts) / 1000) } })
           if (sigue) excesoActual = { desde: ps[ini].ts, maxKmh: Math.round(max * 3.6) }
         }
@@ -942,13 +1190,15 @@ export function analizarRecorrido(e: EntradaAnalisis): ResultadoAnalisis {
   }
   const senal = crudos.map((p) => p.ts)
   // Si el latido dice que el GPS está apagado, es un hueco sin esperar los huecoSeg (alcanza con que
-  // falten unos puntos), y queda aunque el GPS vuelva enseguida.
+  // falten unos puntos), y queda aunque el GPS vuelva enseguida. Un hueco del rastreador sin latidos del teléfono es
+  // "sin señal" (el rastreador no tiene una app que se cierre).
   const huecos: { desde: number; hasta: number; estado: EstadoSeguimiento; enCurso: boolean }[] = []
   for (let i = 1; i < senal.length; i++) {
     const [desde, hasta] = [senal[i - 1], senal[i]]
     const enElMedio = latidos.filter((l) => l.ts > desde && l.ts <= hasta)
     const apagado = hasta - desde > HUECO_GPS_APAGADO_MS && enElMedio.some((l) => l.gps === false)
-    if (hasta - desde > aj.huecoSeg * 1000 || apagado) huecos.push({ desde, hasta, estado: clasificar(enElMedio, hasta >= e.ahora - 1000 ? 'sin_senal' : 'app_cerrada'), enCurso: false })
+    const vacio: EstadoSeguimiento = hasta >= e.ahora - 1000 || esRastreador(crudos[i - 1].dispositivo) ? 'sin_senal' : 'app_cerrada'
+    if (hasta - desde > toleranciaTras(crudos[i - 1], crudos[i]) || apagado) huecos.push({ desde, hasta, estado: clasificar(enElMedio, vacio), enCurso: false })
   }
   const ultimo = ps.at(-1) ?? null
   const ultimaSenal = senal.at(-1) ?? null
@@ -961,7 +1211,7 @@ export function analizarRecorrido(e: EntradaAnalisis): ResultadoAnalisis {
     const reciente = enElHueco.filter((l) => e.ahora - l.ts <= aj.huecoSeg * 1000).at(-1)
     const recienPrendido = reciente != null && reciente.gps !== false && e.ahora - reciente.ts < PRIMER_PUNTO_GPS_MS && enElHueco.some((l) => l.gps === false)
     const apagado = (reciente?.gps === false || recienPrendido) && e.ahora - desde > HUECO_GPS_APAGADO_MS
-    if ((e.ahora - desde > aj.huecoSeg * 1000 || apagado) && (ultimaSenal != null || latidos.length)) {
+    if ((e.ahora - desde > (ultimoCrudo ? toleranciaTras(ultimoCrudo, null) : aj.huecoSeg * 1000) || apagado) && (ultimaSenal != null || latidos.length)) {
       huecos.push({ desde, hasta: e.ahora, estado: recienPrendido ? 'gps_apagado' : clasificar(reciente ? [reciente] : [], 'sin_senal'), enCurso: true })
     }
   }
@@ -988,7 +1238,7 @@ export function analizarRecorrido(e: EntradaAnalisis): ResultadoAnalisis {
   for (let i = 0; i < ps.length; i++) {
     // Cada punto preciso vale hasta el siguiente (los imprecisos del medio no lo mueven); el último,
     // mientras el teléfono siga mandando algo.
-    const finTramo = i + 1 < ps.length ? ps[i + 1].ts : (e.finReal ?? Math.min(e.ahora, Math.max(ps[i].ts, ultimaSenal ?? ps[i].ts) + aj.huecoSeg * 1000))
+    const finTramo = i + 1 < ps.length ? ps[i + 1].ts : (e.finReal ?? Math.min(e.ahora, Math.max(ps[i].ts, ultimaSenal ?? ps[i].ts) + (ultimoCrudo ? toleranciaTras(ultimoCrudo, null) : aj.huecoSeg * 1000)))
     let desde = ps[i].ts
     for (const h of huecos) {
       if (h.desde < desde || h.desde >= finTramo) continue
@@ -1119,8 +1369,11 @@ export function analizarRecorrido(e: EntradaAnalisis): ResultadoAnalisis {
     paradaActualId,
     paradaActualDesde,
     ultimaPosicion: ultimo,
+    fuente: ultimo ? fuenteDe(ultimo.dispositivo) : null,
     dispositivo: traza.dispositivo,
-    ultimoLatido: latidos.at(-1) ?? null,
+    // El del teléfono (su batería, su GPS), aunque la traza sea la del rastreador.
+    ultimoLatido: [...traza.latidosTelefono].sort((a, b) => a.ts - b.ts).at(-1) ?? null,
+    rastreadorSeQuedo: traza.rastreador?.seQuedo ?? null,
     metros: Math.round(metros),
     velMaxKmh: Math.round(velMax * 3.6),
     velPromKmh: tMov > 30_000 ? Math.round((vMov / tMov) * 3.6 * 10) / 10 : 0,
@@ -1350,9 +1603,14 @@ export type ResumenSeguimiento = {
   estadoDesde: number | null
   paradaActualId: number | null
   ultimaPosicion: PuntoGps | null
-  /** La última vez que se supo algo del teléfono (posición o latido). */
+  /** De dónde viene `ultimaPosicion`: el rastreador GPS o el teléfono (los resúmenes viejos no lo tienen: teléfono). */
+  fuente?: FuenteGps | null
+  /** La última vez que se supo algo del camión (posición o latido del teléfono). */
   ultimaSenal: number | null
+  /** El último latido del teléfono (su batería y su GPS), aunque la posición venga del rastreador. */
   ultimoLatido: LatidoGps | null
+  /** Con rastreador: se quedó en un lugar (el depósito) y el camión siguió con el teléfono. */
+  rastreadorSeQuedo?: RastreadorSeQuedo | null
   velocidadKmh: number | null
   metros: number
   velMaxKmh: number

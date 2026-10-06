@@ -7,6 +7,7 @@
  * Al abrirla por primera vez se siembra: el depósito y los parámetros de lo real (se copian), y la flota de la demo
  * (en el Odoo de mentira, y de ahí al TMS con la sincronización de siempre).
  */
+import { randomBytes } from 'node:crypto'
 import path from 'node:path'
 import { eq, inArray } from 'drizzle-orm'
 import type { Hono } from 'hono'
@@ -25,6 +26,7 @@ import { FLOTA } from './catalogo'
 import { GeocodificadorDemo } from './geocodificador'
 import { sembrarFlota } from './mundo'
 import { OdooDemo } from './odooDemo'
+import { asegurarRastreadoresDemo } from './rastreadores'
 import { RelojDemo, type RelojGuardado } from './reloj'
 import { Simulador } from './simulador'
 
@@ -101,6 +103,9 @@ export async function abrirBaseDemo(o: OpcionesBase): Promise<BaseDemo> {
         archivosDir: o.dir ? path.join(o.dir, 'archivos') : path.join(rc.archivosDir, 'demo'),
         odoo: { ...rc.odoo, modo: 'apagado', url: undefined, db: undefined, usuario: undefined, clave: undefined, escritura: true, cadaMin: 0 },
         apiKey: undefined,
+        // Los rastreadores de la demo los manda el simulador por el mismo camino que Traccar y OsmAnd, con una clave al azar
+        // de esta base (la de verdad no sirve acá; y a la demo no llega nadie de afuera sin una sesión que la tenga prendida).
+        rastreo: { clave: randomBytes(24).toString('base64url'), claveOsmand: undefined },
       },
       log,
       bus: new Bus(),
@@ -193,5 +198,7 @@ async function sembrar(ctx: Contexto, real: Contexto, odoo: OdooDemo): Promise<v
   await sincronizarOdoo(db, odoo, ctx.log, 'demo')
   // Lo que el Odoo no dice de los camiones (habilidades) va como lo cargaría alguien en Flota.
   for (const e of FLOTA) for (const v of e.vehiculos) if (v.habilidades.length) await db.update(vehiculos).set({ habilidades: v.habilidades }).where(eq(vehiculos.nombre, v.nombre))
-  ctx.log.info('Demo nueva: depósito y parámetros copiados de lo real, flota de la demo cargada.')
+  // Los rastreadores GPS de Sebigus (en el depósito, cargando): "Camiones en viaje" les da camión.
+  await asegurarRastreadoresDemo(ctx)
+  ctx.log.info('Demo nueva: depósito y parámetros copiados de lo real, flota y rastreadores de la demo cargados.')
 }

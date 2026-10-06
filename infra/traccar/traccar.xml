@@ -1,0 +1,58 @@
+<?xml version='1.0' encoding='UTF-8'?>
+
+<!DOCTYPE properties SYSTEM 'http://java.sun.com/dtd/properties.dtd'>
+
+<!--
+  /opt/traccar/conf/traccar.xml — Traccar para los rastreadores GPS del TMS Sebigus (docs/rastreadores.md).
+  NO ESTÁ INSTALADO: se instala con la aprobación de Ezequiel, cuando estén los equipos.
+
+  Lo que no está acá sale de /opt/traccar/conf/default.xml (no tocarlo: lo pisa cada actualización).
+  Las claves son las de Traccar 6.x: revisarlas contra https://www.traccar.org/configuration-file/ para la versión que
+  se instale (las del reenvío cambiaron de nombre entre versiones: van las dos formas; Traccar ignora las que no conoce).
+
+  CLAVE_DEL_TMS se reemplaza al instalar con la RASTREO_CLAVE de /opt/tms/.env (ver el runbook): este archivo queda
+  root:traccar 640.
+-->
+
+<properties>
+
+    <!-- La web de Traccar sólo en la máquina: se entra por túnel (ssh -L 8082:127.0.0.1:8082 admin@…). -->
+    <entry key='web.address'>127.0.0.1</entry>
+    <entry key='web.port'>8082</entry>
+
+    <!--
+      Sólo los protocolos de los equipos que se usan (sin esto Traccar abre ~200 puertos y gasta memoria de más):
+        teltonika → TCP 5027 (Teltonika TMT250 y familia)
+        gl200     → TCP 5004 (Queclink GL320MG y familia)
+      Los puertos de cada protocolo son los de default.xml; si se cambia alguno, cambiar también el NSG de Azure.
+    -->
+    <entry key='protocols.enable'>teltonika,gl200</entry>
+    <entry key='teltonika.port'>5027</entry>
+    <entry key='gl200.port'>5004</entry>
+
+    <!-- Base embebida (H2) en /opt/traccar/data: el TMS guarda lo que importa; ésta se puede borrar cuando crezca. -->
+    <entry key='database.driver'>org.h2.Driver</entry>
+    <entry key='database.url'>jdbc:h2:./data/database</entry>
+    <entry key='database.user'>sa</entry>
+    <entry key='database.password'></entry>
+
+    <!-- Acepta cualquier equipo: el TMS sólo usa los que están dados de alta en Flota › Rastreadores GPS. -->
+    <entry key='database.registerUnknown'>true</entry>
+
+    <!-- Cada posición, al TMS (en la misma máquina, sin pasar por nginx), en JSON con { position, device }. -->
+    <entry key='forward.enable'>true</entry>
+    <entry key='forward.type'>json</entry>
+    <entry key='forward.json'>true</entry>
+    <entry key='forward.url'>http://127.0.0.1:8099/api/rastreo/traccar</entry>
+    <entry key='forward.header'>Authorization: Bearer CLAVE_DEL_TMS</entry>
+    <!-- Si el TMS se está reiniciando (un deploy), reintenta: el TMS es idempotente (una posición repetida entra una vez). -->
+    <entry key='forward.retry.enable'>true</entry>
+    <entry key='forward.retry.delay'>2000</entry>
+    <entry key='forward.retry.count'>12</entry>
+    <entry key='forward.retry.limit'>5000</entry>
+
+    <!-- Logs en /opt/traccar/logs, uno por día. -->
+    <entry key='logger.file'>./logs/tracker-server.log</entry>
+    <entry key='logger.rotate'>true</entry>
+
+</properties>
