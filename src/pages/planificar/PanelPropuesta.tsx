@@ -42,7 +42,8 @@ const FILAS: Record<ClaveComparada, { etiqueta: string; formato: (n: number) => 
 /** Por qué no hay nada para cambiar, según lo que se pidió. */
 function porQueNada(p: Propuesta): string {
   if (p.modo === 'menos') return 'No encontré cómo dejar un camión sin usar: todos hacen falta.'
-  if (p.modo === 'completar') return p.sinAsignar.length ? 'Ningún pendiente entra sin pasarse de horas, capacidad u horario.' : 'No quedan pendientes para sumar.'
+  // Los motivos son de cada destino (horas, capacidad, lo que pide…): van abajo, no se resumen en uno solo.
+  if (p.modo === 'completar') return p.sinAsignar.length ? 'Ningún pendiente entra en los camiones del día; abajo, por qué.' : 'No quedan pendientes para sumar.'
   return 'Lo que armaste ya es lo mejor que encontré.'
 }
 
