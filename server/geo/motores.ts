@@ -18,6 +18,21 @@ export function metrosEntre(a: LatLng, b: LatLng): number {
   return 2 * R * Math.asin(Math.sqrt(s))
 }
 
+/**
+ * Lo que devolvió un motor de respaldo porque OSRM no respondió: es una estimación de un rato, no se
+ * guarda en ninguna caché (la matriz y el dibujo lo vuelven a pedir cuando OSRM vuelve).
+ */
+const estimados = new WeakSet<object>()
+
+export function esEstimado(resultado: object): boolean {
+  return estimados.has(resultado)
+}
+
+function estimado<T extends object>(resultado: T): T {
+  estimados.add(resultado)
+  return resultado
+}
+
 export class MotorDistancia implements MotorRuteo {
   readonly nombre = 'distancia'
   constructor(
@@ -131,7 +146,7 @@ export class MotorOsrm implements MotorRuteo {
       return { duracion, distancia }
     } catch (err) {
       this.avisar(err)
-      return this.respaldo.matriz(puntos)
+      return estimado(await this.respaldo.matriz(puntos))
     }
   }
 
@@ -163,7 +178,7 @@ export class MotorOsrm implements MotorRuteo {
       return { duracion, distancia }
     } catch (err) {
       this.avisar(err)
-      return this.respaldo.tabla(origenes, destinos)
+      return estimado(await this.respaldo.tabla(origenes, destinos))
     }
   }
 
@@ -184,7 +199,7 @@ export class MotorOsrm implements MotorRuteo {
       return salida
     } catch (err) {
       this.avisar(err)
-      return this.respaldo.geometria(puntos)
+      return estimado(await this.respaldo.geometria(puntos))
     }
   }
 }
