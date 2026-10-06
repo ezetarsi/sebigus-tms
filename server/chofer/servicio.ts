@@ -13,6 +13,7 @@ import type { Db, Executor, Tx } from '../db/client'
 import { depositos, destinos, dispositivos, eventos, gastos, jornadas, latidos, operacionesChofer, paradas, pedidos, planes, posiciones, transportistas, vehiculos } from '../db/schema'
 import { seguimiento } from '../vivo/seguimiento'
 import { cerrarJornadaEnOdoo, registrarParadaEnOdoo } from '../odoo/escribir'
+import { enSegundoPlano } from '../trabajos'
 import {
   aprenderAtencion,
   calcularReal,
@@ -377,8 +378,8 @@ function publicarEfectos(ctx: Contexto, jornadaId: number, ef: Efectos) {
       ctx.bus.publicar({ canal: 'vivo', tipo: 'alerta', datos: { jornadaId, nivel: 'info', texto: `No pudo entregar en ${p.nombre}: ${textoMotivo(p.motivo)}`, ts: p.ts.toISOString() } })
     }
   }
-  for (const id of ef.odooParadas) void registrarParadaEnOdoo(ctx, id).catch((err) => ctx.log.error(`Odoo: no pude registrar la parada ${id}`, err))
-  if (ef.cerrarOdoo) void cerrarJornadaEnOdoo(ctx, jornadaId).catch((err) => ctx.log.error(`Odoo: no pude cerrar la jornada ${jornadaId}`, err))
+  for (const id of ef.odooParadas) enSegundoPlano(ctx, `Odoo: no pude registrar la parada ${id}`, registrarParadaEnOdoo(ctx, id))
+  if (ef.cerrarOdoo) enSegundoPlano(ctx, `Odoo: no pude cerrar la jornada ${jornadaId}`, cerrarJornadaEnOdoo(ctx, jornadaId))
 }
 
 // ───────────────────────────── Posiciones ─────────────────────────────

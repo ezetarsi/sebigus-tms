@@ -7,7 +7,7 @@ import type { ReactNode } from 'react'
 import { Link, useLocation } from 'wouter'
 import { useSesion } from '@/lib/auth'
 import { cn } from '@/lib/cn'
-import { aplicarTema, temaEfectivo, temaGuardado } from '@/lib/tema'
+import { aplicarTema, useTema } from '@/lib/tema'
 import { api } from '@/lib/api'
 import { Pista } from '@/ui/Pista'
 
@@ -23,7 +23,8 @@ export const SECCIONES = [
 export function Layout({ children }: { children: ReactNode }) {
   const [ruta] = useLocation()
   const { usuario, salir } = useSesion()
-  const oscuro = temaEfectivo(temaGuardado()) === 'dark'
+  // Estado de React (no una lectura de localStorage al dibujar): el ícono y la pista cambian con cada clic.
+  const oscuro = useTema() === 'dark'
 
   const cambiarTema = () => {
     const nuevo = oscuro ? 'light' : 'dark'

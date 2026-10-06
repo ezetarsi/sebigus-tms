@@ -4,7 +4,7 @@
 #   bash scripts/preparar-servidor.sh
 #
 # Sube infra/ y .env.ejemplo y corre infra/servidor/preparar.sh con sudo: usuario tms, /opt/tms (Node, .env,
-# cargar-variable.sh, respaldo.sh), /mnt/datos/tms y las unidades de systemd. No toca nginx, ni la base, ni la app.
+# cargar-variable.sh, respaldo.sh, restaurar.sh), /mnt/datos/tms y las unidades de systemd. No toca nginx, ni la base, ni la app.
 #
 # Variables: TMS_HOST (admin@191.239.245.105), TMS_KEY (~/.ssh/id_ed25519).
 set -euo pipefail

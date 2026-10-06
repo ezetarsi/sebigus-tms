@@ -1,8 +1,9 @@
 /**
  * Sesión del usuario (admin/analista/monitor). El chofer usa otra cosa: lib/chofer.
  */
-import { createContext, useCallback, useContext, useEffect, useState, type ReactNode } from 'react'
-import { api, ErrorApi } from './api'
+import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from 'react'
+import { toast } from 'sonner'
+import { api, ErrorApi, EVENTO_SIN_SESION } from './api'
 import { aplicarTema, type Tema } from './tema'
 
 export type Rol = 'admin' | 'analista' | 'monitor'
@@ -22,6 +23,20 @@ const Ctx = createContext<Estado | null>(null)
 export function ProveedorSesion({ children }: { children: ReactNode }) {
   const [usuario, setUsuario] = useState<Usuario | null>(null)
   const [cargando, setCargando] = useState(true)
+  const hayUsuario = useRef(false)
+  hayUsuario.current = !!usuario
+
+  // La API dijo 401 en algo que no es ingresar: la sesión se cerró desde otro lado. A la pantalla de ingreso.
+  useEffect(() => {
+    const alPerderla = () => {
+      if (!hayUsuario.current) return
+      hayUsuario.current = false
+      setUsuario(null)
+      toast.info('Tu sesión se cerró (saliste en otra pestaña o la cerró un administrador). Volvé a ingresar.')
+    }
+    window.addEventListener(EVENTO_SIN_SESION, alPerderla)
+    return () => window.removeEventListener(EVENTO_SIN_SESION, alPerderla)
+  }, [])
 
   useEffect(() => {
     api<{ usuario: Usuario }>('/api/auth/yo')

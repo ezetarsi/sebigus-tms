@@ -12,8 +12,9 @@ Odoo, el ERP de Walden y las otras apps. Todo se maneja desde la PC con Git Bash
 | Qué | Dónde |
 |---|---|
 | App (web + servidor + migraciones) | `/opt/tms/app` (la cambia `scripts/deploy.sh`), usuario de sistema `tms` |
-| Node | `/opt/tms/node` (copia del de la pizarra, ≥ 22.13) |
-| Ajustes y secretos | `/opt/tms/.env` (600). Se cambian con `sudo /opt/tms/cargar-variable.sh CLAVE` |
+| Node | `/opt/tms/node` (copia del de la pizarra, ≥ 22.13; de root) |
+| Dueños | `/opt/tms`, `/mnt/datos/tms`, Node, los scripts y el `.env` son de **root**: `tms` sólo escribe en la app (`/opt/tms/app`, la cambia el deploy) y en `/mnt/datos/tms/{data,archivos,respaldos,npm}`. Lo que corre como `tms` (el `npm ci` del deploy con los scripts de instalación de las dependencias, `usuarios.sh`) no puede reemplazar lo que root ejecuta con `sudo` ni hacerle escribir otro archivo |
+| Ajustes y secretos | `/opt/tms/.env` (`root:tms` 640: sólo root lo cambia). Se cambian con `sudo /opt/tms/cargar-variable.sh CLAVE` |
 | Servicio | `tms.service` en **127.0.0.1:8099** (sólo loopback; nginx es la única puerta), `MemoryMax=2G` |
 | Base | PostgreSQL 16 del servidor (el de Odoo; sus datos ya están en `/mnt/datos/postgresql`), base y rol `tms`, por socket con `peer` (sin contraseña) |
 | Datos y fotos de remitos | `/mnt/datos/tms/{data,archivos}` (disco de datos de 1 TB: el del sistema tiene 30 GB, al 74 %) |
@@ -38,9 +39,10 @@ servidor a mano, actualizarlo acá.
 ### 1. Preparar el servidor — `bash scripts/preparar-servidor.sh`
 
 Usuario `tms`, `/opt/tms` (Node, `.env` desde [`.env.ejemplo`](../.env.ejemplo), `cargar-variable.sh`, `usuarios.sh`,
-`respaldo.sh`), `/mnt/datos/tms` y las unidades de systemd (`tms.service` queda instalado pero no habilitado: lo
+`respaldo.sh`, `restaurar.sh`), `/mnt/datos/tms` y las unidades de systemd (`tms.service` queda instalado pero no habilitado: lo
 habilita el primer deploy). No toca nginx, ni la base, ni la app. Repetirlo no rompe nada y **no pisa** un `.env`
-que ya exista.
+que ya exista. En un servidor preparado con una versión anterior (que dejaba `/opt/tms`, `/mnt/datos/tms`, Node y el
+`.env` del usuario `tms`), volver a correrlo corrige los dueños antes del próximo deploy.
 
 ### 2. Crear la base — `bash scripts/crear-base.sh`
 
@@ -107,6 +109,12 @@ uno más nuevo (unos segundos sin OSRM al cambiar). A mano: `sudo systemctl star
 aunque no haya cambios: `sudo FORZAR=1 /opt/osrm/actualizar.sh`. Ajustes en `/opt/osrm/actualizar.env`
 (`OSRM_BBOX`, `OSRM_PBF_URL`, `HILOS`).
 
+**Otra versión de OSRM** (`OSRM_VERSION=… bash scripts/osrm/instalar.sh`, con sus SHA-256): los programas de una
+versión no leen los mapas armados por otra, así que la nueva queda en `programa/<versión>` como **pendiente**
+(`programa/pendiente`) y la que está en uso sigue andando con su mapa. `actualizar.sh` arma el mapa con la pendiente,
+lo prueba en el puerto 5099 y recién ahí cambia programa y mapa juntos; si algo falla, queda todo como estaba (y lo
+reintenta el domingo). Los programas de cada versión quedan en `programa/` para volver a mano.
+
 > El perfil de auto no sabe de las restricciones para camiones (horarios de carga y descarga en CABA, calles
 > prohibidas): los tiempos son de un vehículo liviano y el factor de tráfico por franja lo pone el TMS.
 
@@ -172,10 +180,12 @@ bash scripts/deploy.sh
 ```
 
 Antes de cambiar de versión hace un `pg_dump` (`/mnt/datos/tms/respaldos/deploy-<fecha>.dump`). Las pestañas abiertas
-siguen andando (se conservan los archivos de la versión anterior de la última semana). Si la versión nueva no
+siguen andando: `scripts/conservar-assets.sh` copia a la versión nueva **todos** los archivos de la que estaba en uso
+(sin importar cuándo se compiló) y los heredados de versiones anteriores durante una semana; si igual falta uno (una
+pestaña abierta hace semanas), la web se recarga sola una vez y queda en la versión nueva. Si la versión nueva no
 arranca en 60 s, **vuelve sola a la anterior** y muestra las últimas líneas del log. La base no se restaura sola
 (las migraciones suman tablas y columnas; la versión anterior anda igual): el comando para volverla atrás queda
-impreso.
+impreso (`sudo /opt/tms/restaurar.sh <respaldo>`, ver abajo).
 
 ## Comprobar que anda
 
@@ -194,12 +204,17 @@ el arranque dice `Mapa vial: osrm`), y En vivo tiene que actualizarse solo, al i
 
 - **Una versión de la app**: `scripts/deploy.sh` vuelve sola si la nueva no arranca. Para volver a mano a una versión
   anterior: `git checkout <commit>` en la PC y `bash scripts/deploy.sh` de nuevo.
-- **La base**: con el servicio parado,
+- **La base**:
   ```bash
-  sudo systemctl stop tms
-  sudo -u tms pg_restore --clean --if-exists --no-owner -d "postgresql://tms@/tms?host=/var/run/postgresql" /mnt/datos/tms/respaldos/<archivo>.dump
-  sudo systemctl start tms
+  sudo /opt/tms/restaurar.sh /mnt/datos/tms/respaldos/<archivo>.dump
   ```
+  Arma una base **nueva** con el respaldo (en una sola transacción: si falla, no cambia nada), frena el TMS, guarda la
+  base en uso como `tms_antes_<fecha>`, pone la restaurada en su lugar y vuelve a arrancar. Mientras cambia de base
+  apaga el respaldo de cada hora (su `pg_dump` frenaría el cambio de nombre) y, si algo falla en el medio, deja todo
+  como estaba: la base en uso con su nombre, el TMS andando y el respaldo prendido. Cuando todo anda:
+  `sudo -u postgres dropdb tms_antes_<fecha>`. **No** usar `pg_restore --clean` sobre la base en uso: sólo borra lo
+  que está en el respaldo, así que las tablas y claves foráneas que sumó una migración más nueva quedan, los DROP
+  fallan y sale una mezcla de datos nuevos y viejos (y pg_restore termina con error).
   Los respaldos: `deploy-*.dump` (antes de cada deploy) y `cada-hora/tms-*.dump`.
 - **El mapa vial**: `/mnt/datos/tms/osrm/versiones/` guarda la versión en uso y la anterior;
   `sudo ln -sfn versiones/<fecha> /mnt/datos/tms/osrm/actual && sudo systemctl restart osrm`.
@@ -238,6 +253,7 @@ actualización y su `.env`, unos KB): OSRM no instala paquetes. `tms.service` y 
 | `infra/servidor/cargar-variable.sh` | `/opt/tms/cargar-variable.sh` |
 | `infra/servidor/usuarios.sh` | `/opt/tms/usuarios.sh` |
 | `infra/servidor/respaldo.sh` | `/opt/tms/respaldo.sh` |
+| `infra/servidor/restaurar.sh` | `/opt/tms/restaurar.sh` |
 | `infra/systemd/tms.service`, `tms-respaldo.{service,timer}` | `/etc/systemd/system/` |
 | `infra/nginx/tms.conf` | `/etc/nginx/sites-available/tms` (+ enlace en `sites-enabled`) |
 | `infra/nginx/pronto.html` | `/var/www/tms/pronto.html` |

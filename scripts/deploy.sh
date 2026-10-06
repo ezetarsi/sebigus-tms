@@ -9,7 +9,8 @@
 # Compila y prueba acá, sube el paquete (web + servidor + migraciones), hace un pg_dump de la base, instala las
 # dependencias en una carpeta nueva, cambia de versión y reinicia. Las migraciones las aplica el TMS al arrancar.
 # Si la versión nueva no arranca, vuelve sola a la anterior (la base NO se restaura sola: las migraciones suman
-# columnas y tablas y la versión anterior anda igual; el comando para volverla atrás queda impreso).
+# columnas y tablas y la versión anterior anda igual; si hiciera falta, queda impreso el comando para volverla al
+# respaldo: sudo /opt/tms/restaurar.sh <respaldo>).
 #
 # Variables: TMS_HOST (admin@191.239.245.105), TMS_KEY (~/.ssh/id_ed25519), SIN_TESTS=1 (saltea los tests),
 # TMS_PERMITIR_PGLITE=1 (deja arrancar sin DATABASE_URL, con la base embebida en /mnt/datos/tms/data: sólo pruebas).
@@ -37,7 +38,7 @@ fi
 T="$(mktemp -d)"
 printf '%s\n' "$VERSION" >"$T/VERSION"
 PKG="$T/tms-app.tgz"
-tar -czf "$PKG" dist dist-server server/db/migrations package.json package-lock.json -C "$T" VERSION
+tar -czf "$PKG" dist dist-server server/db/migrations package.json package-lock.json scripts/conservar-assets.sh -C "$T" VERSION
 echo "› Subiendo ($(du -h "$PKG" | cut -f1))…"
 scp -q -i "$KEY" -o BatchMode=yes "$PKG" "$HOST:/tmp/tms-app.tgz"
 rm -rf "$T"
@@ -73,17 +74,19 @@ if [ -n "$URL" ] && sudo -n -u tms psql -X -q -t -A -d "$URL" -c "select 1 from 
 fi
 
 sudo -n rm -rf $R/app.new $R/app.old
-sudo -n install -d -o tms -g tms $R/app.new
+# Se extrae en una carpeta nueva de root y recién después pasa a tms (lo que sigue corre como tms, no como root: la
+# app en uso es de tms y root no tiene por qué leer ni copiar nada de ahí).
+sudo -n install -d -m 755 -o root -g root $R/app.new
 sudo -n tar -xzf /tmp/tms-app.tgz -C $R/app.new
 rm -f /tmp/tms-app.tgz
-# Las pestañas abiertas desde antes del deploy siguen pidiendo los archivos de la versión anterior (/assets con hash):
-# se conservan los de la última semana para que no den 404.
-if [ -d $R/app/dist/assets ]; then
-  sudo -n find $R/app/dist/assets -maxdepth 1 -type f -mtime -7 -exec cp -np {} $R/app.new/dist/assets/ \;
-fi
 sudo -n chown -R tms:tms $R/app.new
+# Las pestañas abiertas desde antes del deploy siguen pidiendo los archivos de la versión en uso (/assets con hash):
+# se conservan todos (y los heredados de antes, una semana) para que no den 404 al cambiar de sección.
+sudo -n -u tms bash $R/app.new/scripts/conservar-assets.sh $R/app $R/app.new 7
 cd $R/app.new
-sudo -n -u tms env HOME=$R PATH=$R/node/bin:/usr/bin:/bin npm ci --omit=dev --no-audit --no-fund --loglevel=error
+# npm corre como tms con su casa y su caché en el disco de datos: /opt/tms es de root (tms no escribe ahí).
+sudo -n install -d -m 700 -o tms -g tms $D/npm
+sudo -n -u tms env HOME=$D/npm npm_config_cache=$D/npm/cache PATH=$R/node/bin:/usr/bin:/bin npm ci --omit=dev --no-audit --no-fund --loglevel=error
 ANTES=$(cat $R/app/VERSION 2>/dev/null || echo "ninguna")
 PRIMERA=0
 [ -d $R/app/dist-server ] || PRIMERA=1
@@ -109,8 +112,9 @@ else
   if [ -d $R/app.old ]; then
     sudo -n mv $R/app.old $R/app
     if [ -n "$PGBK" ]; then
-      echo "  La base quedó como la dejó la versión nueva. Si hiciera falta volverla atrás:" >&2
-      echo "    sudo systemctl stop tms && sudo -u tms pg_restore --clean --if-exists --no-owner -d \"$URL\" $PGBK && sudo systemctl start tms" >&2
+      echo "  La base quedó como la dejó la versión nueva (la anterior anda igual). Si hiciera falta volverla al respaldo" >&2
+      echo "  de antes del deploy (arma una base nueva con el respaldo, la cambia por la actual y reinicia el TMS):" >&2
+      echo "    sudo /opt/tms/restaurar.sh $PGBK" >&2
     fi
     sudo -n systemctl start tms.service
     if esperar; then echo "  La versión anterior ($ANTES) quedó andando." >&2

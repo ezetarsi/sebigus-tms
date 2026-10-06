@@ -18,6 +18,7 @@ import { dentroDeAmba, normalizarClave } from '../geo/geocodificador'
 import { MotorDistancia, usoRespaldo } from '../geo/motores'
 import type { LatLng, MotorRuteo } from '../geo/tipos'
 import { leerParametros } from '../parametros'
+import { seEstaCerrando } from '../trabajos'
 import { factorTrafico } from '../../shared/optimizador/evaluar'
 import { deHoraOdoo } from '../../shared/tiempo'
 import type { PuntoParada, RegresoEstimado } from '../../shared/costos'
@@ -103,6 +104,8 @@ async function estimar(ctx: Contexto, geocodificar: boolean): Promise<number> {
   const claveDe = (l: { direccion: string | null; partnerOdooId: number | null }) => claveDireccion(l.direccion) || `p${l.partnerOdooId}`
 
   for (const j of js) {
+    // Al apagarse el servidor: lo que falta se calcula en el próximo arranque (sólo recalcula lo que no está al día).
+    if (seEstaCerrando(ctx)) break
     if (!j.odoo) continue
     const ls = deJornada.get(j.id) ?? []
     // Una parada por dirección y vuelta.

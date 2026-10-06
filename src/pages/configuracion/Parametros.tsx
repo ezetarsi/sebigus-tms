@@ -13,9 +13,9 @@ import { duracion, hhmm, pesos } from '@/lib/formato'
 import { useDatos } from '@/lib/useDatos'
 import { Boton } from '@/ui/Boton'
 import { Cargando, MensajeError } from '@/ui/Estados'
-import { deHhmm } from '@shared/tiempo'
 import type { FranjaTrafico, RedondeoExtra } from '@shared/optimizador/tipos'
 import { redondearExtra } from '@shared/optimizador/evaluar'
+import { aTexto, cambiarTipoRedondeo, deTexto, type Tipo } from './campos'
 import { Bloque } from './Configuracion'
 
 export type ParametrosNegocio = {
@@ -38,7 +38,6 @@ export type ParametrosNegocio = {
   optimizarMs: number
 }
 
-type Tipo = 'hora' | 'horas' | 'min' | 'pesos' | 'pct' | 'num' | 'seg'
 type Def = { clave: Exclude<keyof ParametrosNegocio, 'redondeoExtra' | 'trafico'>; etiqueta: string; ayuda: string; tipo: Tipo; unidad?: string }
 
 const GRUPOS: { titulo: string; bajada: string; campos: Def[] }[] = [
@@ -80,23 +79,6 @@ const GRUPOS: { titulo: string; bajada: string; campos: Def[] }[] = [
     campos: [{ clave: 'optimizarMs', etiqueta: 'Tiempo para sugerir', tipo: 'seg', unidad: 'segundos', ayuda: 'Más tiempo = rutas un poco mejores, pero esperás más. Entre 2 y 5 segundos anda bien.' }],
   },
 ]
-
-/** Del valor guardado al texto del campo, y de vuelta. */
-function aTexto(v: number, t: Tipo): string {
-  if (t === 'hora') return hhmm(v)
-  if (t === 'horas') return String(v / 60).replace('.', ',')
-  if (t === 'seg') return String(v / 1000).replace('.', ',')
-  return String(v).replace('.', ',')
-}
-function deTexto(s: string, t: Tipo): number | null {
-  if (t === 'hora') return deHhmm(s)
-  const n = Number(s.trim().replace(/\./g, t === 'pesos' ? '' : '.').replace(',', '.'))
-  if (!Number.isFinite(n) || s.trim() === '') return null
-  if (t === 'horas') return Math.round(n * 60)
-  if (t === 'seg') return Math.round(n * 1000)
-  if (t === 'min') return Math.round(n)
-  return n
-}
 
 export function Parametros() {
   const { puedeEditar } = useSesion()
@@ -235,7 +217,6 @@ function Resumen({ etiqueta, valor, detalle, tono }: { etiqueta: string; valor: 
 const EJEMPLOS = [8, 12, 25, 50, 70, 100, 130]
 
 function EditorRedondeo({ valor, alCambiar, horaExtra, editable }: { valor: RedondeoExtra; alCambiar: (r: RedondeoExtra) => void; horaExtra: number; editable: boolean }) {
-  const tol = valor.tipo === 'exacto' ? 0 : valor.toleranciaMin
   return (
     <div className="mt-6 rounded-xl border border-borde bg-superficie-2/40 p-4">
       <div className="mb-3 text-sm font-medium">Cómo se paga la extra</div>
@@ -245,10 +226,7 @@ function EditorRedondeo({ valor, alCambiar, horaExtra, editable }: { valor: Redo
           <select
             disabled={!editable}
             value={valor.tipo}
-            onChange={(e) => {
-              const tipo = e.target.value as RedondeoExtra['tipo']
-              alCambiar(tipo === 'exacto' ? { tipo } : { tipo, toleranciaMin: tol || 10 })
-            }}
+            onChange={(e) => alCambiar(cambiarTipoRedondeo(valor, e.target.value as RedondeoExtra['tipo']))}
             className="h-10 rounded-xl border border-borde bg-superficie-2/70 px-3 text-sm outline-none focus:border-celeste/60"
           >
             <option value="hora_cercana">A la hora más cercana (mínimo 1 h)</option>

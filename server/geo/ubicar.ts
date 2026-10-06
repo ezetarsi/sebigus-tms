@@ -18,6 +18,7 @@ import { fueraDeZona, type ZonaReparto } from '../../shared/alcance'
 import { normalizarRequisitos } from '../../shared/requisitos'
 import { leerZona } from '../zona'
 import { VERSION_GEO } from './geocodificador'
+import { seEstaCerrando } from '../trabajos'
 import type { ResultadoGeo } from './tipos'
 
 let corriendo: Promise<number> | null = null
@@ -62,6 +63,9 @@ export function ubicarPendientes(ctx: Contexto): Promise<number> {
       const lista = await destinosSinUbicar(ctx.database.db)
       if (lista.length) ctx.log.info(`Ubicando ${lista.length} destinos en el mapa…`)
       for (const d of lista) {
+        // Al apagarse el servidor: los que faltan se ubican en el próximo arranque.
+        if (seEstaCerrando(ctx)) break
+        // El punto marcado a mano manda: nada automático lo pisa.
         if (d.geoFuente === 'manual') continue
         const r = await ctx.geocodificador.geocodificar({ texto: d.direccion, localidad: d.localidad, cp: d.cp, provincia: d.provincia })
         const cambios = cambiosDeGeo(d, r, await leerZona(ctx.database.db))

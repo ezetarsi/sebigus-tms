@@ -12,6 +12,7 @@ import { sincronizarOdoo } from '../odoo/sincronizar'
 import { ubicarPendientes } from '../geo/ubicar'
 import { marcarZona } from '../zona'
 import { importarHistoria } from '../costos'
+import { enSegundoPlano } from '../trabajos'
 import { APP_VERSION } from '../version'
 
 const franja = z.object({ desde: z.number().min(0).max(1440), hasta: z.number().min(0).max(1440), factor: z.number().min(0.5).max(4) })
@@ -48,11 +49,14 @@ export function sincronizarYUbicar(ctx: Contexto, origen: string) {
   sincronizando ??= sincronizarOdoo(ctx.database.db, ctx.odoo, ctx.log, origen)
     .then((r) => {
       ctx.bus.publicar({ canal: 'pedidos', tipo: 'sincronizado', datos: r })
-      void ubicarPendientes(ctx)
+      // Anotados (enSegundoPlano): al apagarse, el servidor los espera antes de cerrar la base.
+      enSegundoPlano(
+        ctx,
+        'Ubicando destinos',
         // Los destinos nuevos que vinieron con punto de Odoo y los recién ubicados ya se marcan solos; esto es por las dudas.
-        .then(() => marcarZona(ctx.database.db))
-        .catch((err) => ctx.log.error('Ubicando destinos', err))
-      void importarHistoria(ctx).catch((err) => ctx.log.error('Costos: importando la historia de Odoo', err))
+        ubicarPendientes(ctx).then(() => marcarZona(ctx.database.db)),
+      )
+      enSegundoPlano(ctx, 'Costos: importando la historia de Odoo', importarHistoria(ctx))
       return r
     })
     .finally(() => {

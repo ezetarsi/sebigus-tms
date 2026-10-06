@@ -39,10 +39,11 @@ ssh -i "$KEY" -o BatchMode=yes "$HOST" 'set -e
     printf "%s" "$URL" | sudo -n sh -c "
       set -e
       E=/opt/tms/.env
+      [ -L \$E ] && { echo \"✖ \$E es un enlace: no lo toco.\" >&2; exit 1; }
       cp -p \$E /opt/tms/env.antes-\$(date +%Y%m%d-%H%M%S)
       V=\$(cat)
       if grep -q \"^DATABASE_URL=\" \$E; then sed -i \"s|^DATABASE_URL=.*|DATABASE_URL=\$V|\" \$E; else printf \"\nDATABASE_URL=%s\n\" \"\$V\" >> \$E; fi
-      chown tms:tms \$E; chmod 600 \$E"
+      chown -h root:tms \$E; chmod 640 \$E"
     echo "  DATABASE_URL anotada en /opt/tms/.env"
   fi
   # Prueba: el usuario tms entra y ve su base.

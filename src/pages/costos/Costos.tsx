@@ -187,9 +187,9 @@ export function Costos() {
           </label>
         </div>
 
-        {error && <MensajeError>{error}</MensajeError>}
+        {error && <MensajeError alReintentar={() => void recargar()}>{error}</MensajeError>}
         {!datos ? (
-          <Cargando className="h-64" />
+          !error && <Cargando className="h-64" />
         ) : (
           <div className={cn('space-y-5 transition-opacity', cargando && 'opacity-60')}>
             {datos.totales.jornadas === 0 ? (

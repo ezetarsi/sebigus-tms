@@ -1,4 +1,4 @@
-import { Loader2 } from 'lucide-react'
+import { Loader2, RefreshCw } from 'lucide-react'
 import type { ReactNode } from 'react'
 import { cn } from '@/lib/cn'
 
@@ -21,6 +21,16 @@ export function Vacio({ icono, titulo, children, className }: { icono?: ReactNod
   )
 }
 
-export function MensajeError({ children }: { children: ReactNode }) {
-  return <div className="rounded-xl border border-rojo/30 bg-rojo/10 px-3 py-2 text-sm text-rojo">{children}</div>
+/** Un error. Con `alReintentar`, un botón para volver a pedir (si no, una carga que falló no tiene salida). */
+export function MensajeError({ children, alReintentar }: { children: ReactNode; alReintentar?: () => void }) {
+  return (
+    <div className="flex items-center justify-between gap-3 rounded-xl border border-rojo/30 bg-rojo/10 px-3 py-2 text-sm text-rojo">
+      <span>{children}</span>
+      {alReintentar && (
+        <button type="button" onClick={alReintentar} className="inline-flex shrink-0 items-center gap-1.5 rounded-lg px-2 py-1 text-xs font-medium hover:bg-rojo/15">
+          <RefreshCw className="size-3.5" /> Reintentar
+        </button>
+      )}
+    </div>
+  )
 }

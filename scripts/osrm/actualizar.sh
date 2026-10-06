@@ -12,6 +12,9 @@
 #   5. recién ahí cambia el enlace /mnt/datos/tms/osrm/actual y reinicia osrm.service (unos segundos sin OSRM: el TMS
 #      estima por distancia mientras tanto). Si la versión nueva no responde, vuelve a la anterior.
 #
+# Si scripts/osrm/servidor.sh dejó otra versión de OSRM "pendiente" (programa/pendiente), arma y prueba el mapa con
+# ésa y en el paso 5 cambia programa y mapa juntos: los programas de una versión no leen los mapas de otra.
+#
 # Variables (en /opt/osrm/actualizar.env): OSRM_PBF_URL, OSRM_BBOX (oeste,sur,este,norte; vacío = toda la Argentina,
 # que pide bastante más memoria y tiempo), HILOS (4), FORZAR=1 (rearma aunque el archivo de Geofabrik no cambió).
 set -euo pipefail
@@ -25,7 +28,9 @@ URL="${OSRM_PBF_URL:-https://download.geofabrik.de/south-america/argentina-lates
 # Cubre la zona de reparto de fábrica (shared/zona/amba.ts) con varios km de sobra para los rodeos.
 BBOX="${OSRM_BBOX--59.80,-35.60,-57.60,-33.90}"
 HILOS="${HILOS:-4}"
-PROGRAMA="$B/programa/actual"
+# La versión de OSRM con la que se arma: la pendiente (instalada y todavía sin mapa) o la que está en uso.
+PENDIENTE="$B/programa/pendiente"
+if [ -x "$PENDIENTE/osrm-routed" ]; then PROGRAMA="$PENDIENTE"; else PROGRAMA="$B/programa/actual"; fi
 PUERTO_PRUEBA=5099
 # setpriv y no runuser/sudo: sin PAM (el servicio corre con ProtectSystem=strict) y sin un proceso intermedio.
 como() { setpriv --reuid=osrm --regid=osrm --init-groups -- "$@"; }
@@ -69,7 +74,7 @@ fi
 # ¿Ya está armado con este mismo archivo, el mismo recorte, los mismos perfiles y la misma versión de OSRM?
 PERFIL="$PROGRAMA/perfiles/$([ -n "$BBOX" ] && echo tms.lua || echo car.lua)"
 HUELLA="$(md5sum "$PBF" | cut -d' ' -f1) bbox=$BBOX perfil=$(cat "$PERFIL" "$PROGRAMA/perfiles/car.lua" | md5sum | cut -d' ' -f1) osrm=$VERSION_OSRM mld"
-if [ "$FORZAR" != 1 ] && [ -f "$B/actual/HUELLA" ] && [ "$(cat "$B/actual/HUELLA")" = "$HUELLA" ]; then
+if [ "$FORZAR" != 1 ] && [ "$PROGRAMA" != "$PENDIENTE" ] && [ -f "$B/actual/HUELLA" ] && [ "$(cat "$B/actual/HUELLA")" = "$HUELLA" ]; then
   log "El mapa en uso ya es de este archivo: nada que hacer (FORZAR=1 para rearmarlo igual)."
   exit 0
 fi
@@ -137,8 +142,11 @@ printf '%s\n' "$HUELLA" | como tee "$V/HUELLA" >/dev/null
 # 5. Ponerla en uso.
 cd "$B"
 ANTERIOR=$(readlink "$B/actual" 2>/dev/null || true)
+PROGRAMA_ANTERIOR=$(readlink "$B/programa/actual" 2>/dev/null || true)
 ln -sfn "versiones/$SELLO" "$B/actual.nuevo"
 mv -T "$B/actual.nuevo" "$B/actual"
+# Con otra versión de OSRM, el programa cambia junto con el mapa.
+[ "$PROGRAMA" = "$PENDIENTE" ] && mv -T "$PENDIENTE" "$B/programa/actual"
 systemctl restart osrm.service
 for _ in $(seq 1 120); do ruta_ok 5000 && break; sleep 1; done
 if ruta_ok 5000; then
@@ -149,6 +157,13 @@ else
   if [ -n "$ANTERIOR" ]; then
     ln -sfn "$ANTERIOR" "$B/actual.nuevo"
     mv -T "$B/actual.nuevo" "$B/actual"
+    if [ "$PROGRAMA" = "$PENDIENTE" ] && [ -n "$PROGRAMA_ANTERIOR" ]; then
+      # La versión nueva de OSRM queda pendiente otra vez y vuelve la anterior con su mapa.
+      ln -sfn "$(readlink "$B/programa/actual")" "$B/programa/pendiente.nuevo"
+      mv -T "$B/programa/pendiente.nuevo" "$PENDIENTE"
+      ln -sfn "$PROGRAMA_ANTERIOR" "$B/programa/actual.nuevo"
+      mv -T "$B/programa/actual.nuevo" "$B/programa/actual"
+    fi
     systemctl restart osrm.service
   fi
   exit 1

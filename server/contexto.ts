@@ -9,6 +9,7 @@ import type { Bus } from './bus'
 import type { OdooTms } from './odoo/tipos'
 import type { Geocodificador, MotorRuteo } from './geo/tipos'
 import type { Rol } from './db/schema'
+import type { Trabajos } from './trabajos'
 
 export type UsuarioSesion = { id: number; usuario: string; nombre: string; rol: Rol; tema: string }
 
@@ -30,4 +31,8 @@ export type Contexto = {
   odoo: OdooTms
   geocodificador: Geocodificador
   motor: MotorRuteo
+  /** Reloj (los tests fijan el día del plan); si no está, la hora de verdad. */
+  ahora?: () => Date
+  /** Pedidos y trabajos en segundo plano en curso: el servidor los espera al apagarse (ver trabajos.ts). */
+  trabajos?: Trabajos
 }

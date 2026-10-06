@@ -75,9 +75,21 @@ else
   log "OSRM $V en $P."
 fi
 install -m 644 -o root -g root "$ORIGEN/tms.lua" "$P/perfiles/tms.lua"
-ln -sfn "$OSRM_VERSION" "$B/programa/actual.nuevo"
-mv -T "$B/programa/actual.nuevo" "$B/programa/actual"
-como env LD_LIBRARY_PATH="$B/programa/actual" "$B/programa/actual/osrm-routed" --version >/dev/null
+como env LD_LIBRARY_PATH="$P" "$P/osrm-routed" --version >/dev/null
+# Con un mapa ya armado por OTRA versión, los programas nuevos no lo pueden leer (OSRM controla la versión de los
+# datos): "actual" no se toca todavía. Queda como "pendiente" y actualizar.sh arma el mapa con la versión nueva, lo
+# prueba en otro puerto y recién ahí cambia programa y mapa juntos (si falla, sigue andando el de antes). Los
+# programas de cada versión quedan en programa/<versión> para poder volver.
+EN_USO=$(readlink "$B/programa/actual" 2>/dev/null || true)
+if [ -e "$B/actual/mapa.osrm.mldgr" ] && [ -n "$EN_USO" ] && [ "$EN_USO" != "$OSRM_VERSION" ]; then
+  ln -sfn "$OSRM_VERSION" "$B/programa/pendiente.nuevo"
+  mv -T "$B/programa/pendiente.nuevo" "$B/programa/pendiente"
+  log "OSRM $EN_USO sigue en uso hasta que el mapa esté armado y probado con $OSRM_VERSION."
+else
+  ln -sfn "$OSRM_VERSION" "$B/programa/actual.nuevo"
+  mv -T "$B/programa/actual.nuevo" "$B/programa/actual"
+  rm -f "$B/programa/pendiente"
+fi
 
 log "Script de actualización y systemd"
 install -d -m 755 -o root -g root /opt/osrm
@@ -95,7 +107,11 @@ if [ -e "$B/actual/mapa.osrm.mldgr" ] && [ "$(cat "$B/actual/VERSION_OSRM" 2>/de
   log "Ya había un mapa armado con esta versión: OSRM reiniciado."
 else
   log "Armando el mapa (baja Argentina de Geofabrik, recorta el AMBA y lo procesa con MLD; prioridad baja)…"
-  systemctl start osrm-actualizar.service || { journalctl -u osrm-actualizar -n 40 --no-pager -o cat >&2; exit 1; }
+  if ! systemctl start osrm-actualizar.service; then
+    journalctl -u osrm-actualizar -n 40 --no-pager -o cat >&2
+    [ -L "$B/programa/pendiente" ] && echo "  OSRM $EN_USO sigue andando con su mapa; $OSRM_VERSION quedó pendiente (se reintenta con osrm-actualizar)." >&2
+    exit 1
+  fi
 fi
 
 for _ in $(seq 1 60); do curl -fs "http://127.0.0.1:5000/route/v1/driving/-58.3816,-34.6037;-58.4183,-34.6466?overview=false" >/dev/null && break; sleep 1; done

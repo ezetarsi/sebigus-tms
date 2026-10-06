@@ -10,7 +10,7 @@ import { toast } from 'sonner'
 import { patch } from '@/lib/api'
 import { useSesion } from '@/lib/auth'
 import { cn } from '@/lib/cn'
-import { duracion, fechaCorta, hhmm, numero, pesos, pesosCorto, pct } from '@/lib/formato'
+import { duracion, fechaCorta, hhmm, leerNumero, numero, pesos, pesosCorto, pct, textoNumero } from '@/lib/formato'
 import { useDatos } from '@/lib/useDatos'
 import { Boton } from '@/ui/Boton'
 import { Campo, Etiqueta } from '@/ui/Campo'
@@ -126,9 +126,9 @@ export function Flota() {
           </div>
         </header>
 
-        {error && <MensajeError>{error}</MensajeError>}
+        {error && <MensajeError alReintentar={() => void recargar()}>{error}</MensajeError>}
         {!datos ? (
-          <Cargando className="h-64" />
+          !error && <Cargando className="h-64" />
         ) : !grupos.length ? (
           <div className="vidrio rounded-xl2">
             <Vacio icono={<Truck className="size-8" />} titulo="No hay vehículos para mostrar">
@@ -286,7 +286,8 @@ function EditarVehiculo({ v, datos, alCerrar, alGuardar }: { v: Vehiculo; datos:
     capacidadBultos: v.capacidadBultos?.toString() ?? '',
     capacidadKg: v.capacidadKg?.toString() ?? '',
     costoServicio: v.costoServicio?.toString() ?? '',
-    pctHoraExtra: v.pctHoraExtra?.toString() ?? '',
+    // Con coma decimal (9,5): así se vuelve a leer igual al guardar.
+    pctHoraExtra: textoNumero(v.pctHoraExtra),
     color: v.color ?? v.colorSugerido,
     habilidades: v.habilidades,
     activo: v.activo,
@@ -302,9 +303,11 @@ function EditarVehiculo({ v, datos, alCerrar, alGuardar }: { v: Vehiculo; datos:
     const capB = num(f.capacidadBultos)
     const capK = num(f.capacidadKg)
     const costo = num(f.costoServicio)
-    const pctE = num(f.pctHoraExtra)
+    // El % es un decimal: "9.5" (teclado del celular) o "9,5" son 9,5 %, no 95 %.
+    const pctE = f.pctHoraExtra.trim() === '' ? null : (leerNumero(f.pctHoraExtra) ?? Number.NaN)
     for (const [n, x] of [['capacidad', capB], ['kg', capK], ['costo', costo], ['% extra', pctE]] as const)
       if (x != null && !(x >= 0)) return toast.error(`Revisá ${n}: tiene que ser un número.`)
+    if (pctE != null && pctE > 100) return toast.error('Revisá % extra: es un porcentaje del servicio, de 0 a 100.')
     setGuardando(true)
     try {
       await patch(`/api/flota/vehiculos/${v.id}`, {

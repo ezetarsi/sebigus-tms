@@ -20,6 +20,7 @@ import type { AppEnv, Contexto } from '../contexto'
 import { hitos } from '../db/schema'
 import { leerFoto } from '../chofer/fotos'
 import { leerParametros } from '../parametros'
+import { enSegundoPlano, seEstaCerrando } from '../trabajos'
 import { fechaBA } from '../../shared/tiempo'
 import { factoresSugeridos } from '../../shared/seguimiento'
 import { detalleJornada, estadoVivo } from './estado'
@@ -94,7 +95,10 @@ export function iniciarVigilante(ctx: Contexto, cadaMs = 30_000): () => void {
       corriendo = false
     }
   }
-  const timer = setInterval(() => void revisar(), cadaMs)
+  // Anotado como trabajo: al apagarse, el servidor espera la revisión en curso y no empieza otra.
+  const timer = setInterval(() => {
+    if (!seEstaCerrando(ctx)) enSegundoPlano(ctx, 'Vigilante de En vivo', revisar())
+  }, cadaMs)
   timer.unref()
   return () => clearInterval(timer)
 }

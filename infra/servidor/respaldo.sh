@@ -3,8 +3,8 @@
 # Lo corre tms-respaldo.timer cada hora como el usuario tms (lo instala infra/servidor/preparar.sh; el deploy no lo toca).
 # Guarda las últimas 48 horas completas y, de antes, el primero de cada día durante 30 días.
 #
-# Restaurar (con el servicio parado):  sudo systemctl stop tms
-#   sudo -u tms pg_restore --clean --if-exists --no-owner -d "postgresql://tms@/tms?host=/var/run/postgresql" <archivo>.dump
+# Restaurar uno:  sudo /opt/tms/restaurar.sh <archivo>.dump  (arma una base nueva con el respaldo y la cambia por la
+# actual; NO usar pg_restore --clean sobre la base en uso: deja una mezcla si una migración sumó tablas).
 set -euo pipefail
 R=/mnt/datos/tms/respaldos
 D="$R/cada-hora"

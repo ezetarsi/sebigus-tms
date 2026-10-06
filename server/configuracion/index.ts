@@ -15,6 +15,7 @@ import { depositos, eventos, sesiones, usuarios } from '../db/schema'
 import { dentroDeAmba } from '../geo/geocodificador'
 import { hashPassword } from '../passwords'
 import { estimarRegresos } from '../costos/regreso'
+import { enSegundoPlano } from '../trabajos'
 
 const ROLES = ['admin', 'analista', 'monitor'] as const
 
@@ -48,7 +49,7 @@ export function registrarConfiguracion(app: Hono<AppEnv>, ctx: Contexto): void {
     if (!d) return c.json({ error: 'No existe ese depósito' }, 404)
     await db.insert(eventos).values({ usuarioId: c.get('usuario')!.id, tipo: 'deposito.editado', entidad: 'deposito', entidadId: String(id), datos: body.data })
     // Con el depósito en otro lado cambian los regresos estimados.
-    if (body.data.lat != null) void estimarRegresos(ctx).catch((err) => ctx.log.error('Costos: regresos después de mover el depósito', err))
+    if (body.data.lat != null) enSegundoPlano(ctx, 'Costos: regresos después de mover el depósito', estimarRegresos(ctx))
     return c.json(d)
   })
 

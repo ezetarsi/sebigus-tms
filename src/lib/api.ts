@@ -13,6 +13,18 @@ export class ErrorApi extends Error {
 
 type Opciones = Omit<RequestInit, 'body'> & { body?: unknown; chofer?: string | null }
 
+/**
+ * La sesión se cerró desde otro lado (Salir en otra pestaña, el admin la desactivó o le cambió la
+ * contraseña, vencieron los 30 días): la API contesta 401. Se avisa con este evento y
+ * ProveedorSesion vuelve a la pantalla de ingreso, en vez de dejar cada acción con un error.
+ */
+export const EVENTO_SIN_SESION = 'tms:sin-sesion'
+
+/** ¿Este 401 quiere decir que la sesión ya no vale? (No: el chofer, que usa su token, ni una contraseña mal puesta al ingresar.) */
+function esSesionCaida(ruta: string, chofer: string | null | undefined): boolean {
+  return !chofer && !ruta.startsWith('/api/auth/ingresar') && !ruta.startsWith('/api/chofer/')
+}
+
 export async function api<T = unknown>(ruta: string, opciones: Opciones = {}): Promise<T> {
   const { body, chofer, headers, ...resto } = opciones
   const h = new Headers(headers)
@@ -37,6 +49,7 @@ export async function api<T = unknown>(ruta: string, opciones: Opciones = {}): P
     datos = texto
   }
   if (!r.ok) {
+    if (r.status === 401 && esSesionCaida(ruta, chofer) && typeof window !== 'undefined') window.dispatchEvent(new Event(EVENTO_SIN_SESION))
     const msg = (datos as { error?: string } | null)?.error ?? `Error ${r.status}`
     throw new ErrorApi(msg, r.status, (datos as { detalle?: unknown } | null)?.detalle)
   }
