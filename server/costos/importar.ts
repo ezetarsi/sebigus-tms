@@ -276,14 +276,25 @@ export async function importarHistoriaOdoo(db: Db, l: LecturaOdoo, p: Parametros
         // (queda anotado en odoo.finImportado; si el chofer o el analista lo cambian, deja de serlo).
         const finSigueOdoo = sql`(not ${jornadas.manuales} ? 'fin' and (${jornadas.finReal} is null or ${jornadas.finReal} = (${jornadas.odoo} ->> 'finImportado')::timestamptz))`
         const finDeOdoo = sql`${llegada?.toISOString() ?? null}::timestamptz`
+        // Los peajes de la citación que escribió el mismo TMS al cerrarla (la suma de los gastos de peaje) no son un
+        // dato de Odoo: si vuelven a jornadas.peajes, el analista borra el gasto en Costos y el peaje sigue contando.
+        // Sólo se toman si en Odoo dicen otra cosa (alguien los corrigió allá).
+        const peajesDelTms =
+          c.tolls_amount != null &&
+          (
+            await tx
+              .select({ importe: sql<number | null>`(${eventos.datos} -> 'peajes' ->> 'importe')::float8` })
+              .from(eventos)
+              .where(and(eq(eventos.jornadaId, delTms), eq(eventos.tipo, 'odoo.citacion_cerrada')))
+          ).some((x) => x.importe != null && Math.abs(Number(x.importe) - c.tolls_amount!) < 0.01)
         await tx
           .update(jornadas)
           .set({
             odooCitacionId: c.id,
             costoRealServicio: segunOdoo(jornadas.costoRealServicio, 'costoRealServicio', sql`${c.amount_service}::float8`),
             costoRealExtra: segunOdoo(jornadas.costoRealExtra, 'costoRealExtra', sql`${c.amount_extra_hours}::float8`),
-            // Los peajes que cargó el chofer quedan si Odoo no tiene los suyos.
-            peajes: segunOdoo(jornadas.peajes, 'peajes', sql`coalesce(${c.tolls_amount}::float8, ${jornadas.peajes})`),
+            // Los peajes de la citación, salvo los que puso el TMS (ver peajesDelTms) o el analista a mano.
+            peajes: peajesDelTms ? jornadas.peajes : segunOdoo(jornadas.peajes, 'peajes', sql`coalesce(${c.tolls_amount}::float8, ${jornadas.peajes})`),
             finReal: sql`case when ${finSigueOdoo} then ${finDeOdoo} else ${jornadas.finReal} end`,
             odoo: sql`${JSON.stringify(datos)}::jsonb || jsonb_build_object('finImportado', case when ${finSigueOdoo} then ${finDeOdoo} end)`,
           })
