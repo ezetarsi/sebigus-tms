@@ -57,6 +57,8 @@ export type Modelo = {
   P: number
   pesoKm: number
   pesoBalance: number
+  /** Pesos por minuto pago de una jornada usada (ver ProblemaRuteo.objetivo.pesoMinuto). */
+  pesoMinuto: number
   /** Las k paradas más cercanas (ida + vuelta) de cada parada. */
   vecinos: Int32Array[]
   /** Tiempo de ida y vuelta entre paradas (para relacionarlas). */
@@ -230,6 +232,7 @@ export function compilar(problema: ProblemaRuteo): Modelo {
     P: problema.objetivo.penalidadSinAsignar,
     pesoKm: problema.objetivo.pesoKm,
     pesoBalance: problema.objetivo.pesoBalance,
+    pesoMinuto: problema.objetivo.pesoMinuto ?? 0,
     vecinos,
     durMax,
   }
@@ -278,7 +281,7 @@ function cerrar(m: Modelo, jc: JornadaC, usada: boolean, fin: number, metros: nu
   out.metros = metros
   out.costo = costo
   out.penal = penal
-  out.obj = costo + (metros / 1000) * m.pesoKm + penal
+  out.obj = costo + (metros / 1000) * m.pesoKm + (usada ? pagoMin * m.pesoMinuto : 0) + penal
   // Desempate: dentro de un mismo escalón de extra conviene la que termina antes y anda menos.
   out.forma = usada ? jc.pesoMin * (0.02 * extraMin + 0.002 * pagoMin) + (metros / 1000) * 0.2 : 0
 }
