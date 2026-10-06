@@ -49,6 +49,30 @@ class PoliticaTest {
     }
 
     @Test
+    fun elPermisoDadoDespuesDesdeAjustesPrendeElGpsAlVolverALaApp() {
+        // Jornada en curso, el servicio no arrancó por falta de permiso; el chofer lo da en Ajustes y vuelve.
+        assertTrue(Politica.hayQueArrancar(activo = true, corriendo = false, puedeMedir = true, vencio = false))
+        // Todavía sin permiso, ya corriendo, sin jornada o con el día cerrado: nada.
+        assertFalse(Politica.hayQueArrancar(activo = true, corriendo = false, puedeMedir = false, vencio = false))
+        assertFalse(Politica.hayQueArrancar(activo = true, corriendo = true, puedeMedir = true, vencio = false))
+        assertFalse(Politica.hayQueArrancar(activo = false, corriendo = false, puedeMedir = true, vencio = false))
+        assertFalse(Politica.hayQueArrancar(activo = true, corriendo = false, puedeMedir = true, vencio = true))
+    }
+
+    @Test
+    fun conLaUbicacionAproximadaArrancaYPideLaPrecisa() {
+        // Android 12+: "mientras se usa" con "aproximada" = COARSE sí, FINE no.
+        assertTrue(Politica.puedeMedir(fino = false, grueso = true))
+        assertEquals("aproximada", Politica.permiso(fino = false, grueso = true, bloqueado = false))
+        assertEquals("aproximada", Politica.permiso(fino = false, grueso = true, bloqueado = true))
+        assertEquals("concedido", Politica.permiso(fino = true, grueso = true, bloqueado = false))
+        // Dos "No permitir": Android ya no pregunta, hay que mandarlo a Ajustes.
+        assertEquals("denegado", Politica.permiso(fino = false, grueso = false, bloqueado = true))
+        assertEquals("preguntar", Politica.permiso(fino = false, grueso = false, bloqueado = false))
+        assertFalse(Politica.puedeMedir(fino = false, grueso = false))
+    }
+
+    @Test
     fun sinFechaDeLaJornadaHayUnTopeIgual() {
         val hasta = Politica.hasta(null, ahora)
         assertEquals(ahora + Politica.TOPE_SIN_HASTA_MS, hasta)

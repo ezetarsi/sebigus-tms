@@ -278,7 +278,11 @@ function PantallaJornada({ sesion, oscuro, alternarTema, alVencer, alSalir }: { 
             {pr.cerradas}/{pr.total}
           </div>
         </div>
-        {gps.error && j.estado === 'en_curso' && <div className="mt-2 rounded-lg bg-naranja/15 px-3 py-1.5 text-sm font-semibold text-naranja">{gps.error}</div>}
+        {gps.error && j.estado === 'en_curso' && (gps.arreglar ? (
+          <button type="button" onClick={gps.arreglar} className="mt-2 block w-full rounded-lg bg-naranja/15 px-3 py-1.5 text-left text-sm font-semibold text-naranja">
+            {gps.error} <span className="underline">Abrir ajustes</span>
+          </button>
+        ) : <div className="mt-2 rounded-lg bg-naranja/15 px-3 py-1.5 text-sm font-semibold text-naranja">{gps.error}</div>)}
       </header>
 
       {/* Mapa */}

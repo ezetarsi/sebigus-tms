@@ -5,7 +5,10 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.pm.PackageManager
+import android.net.Uri
 import android.os.Build
+import android.provider.Settings
 import androidx.core.content.ContextCompat
 import com.getcapacitor.JSObject
 import com.getcapacitor.PermissionState
@@ -25,7 +28,9 @@ import com.getcapacitor.annotation.PermissionCallback
  *   estado()                                activo, puntos pendientes, último envío, última posición y
  *                                           por qué dejó de registrar (fin: terminada, codigo_vencido, fin_del_dia, cerrada)
  *   enviarAhora()                           manda ya lo pendiente (también lo de jornadas anteriores)
+ *   abrirAjustes()                          los ajustes de la app (permiso bloqueado o ubicación aproximada)
  *   evento 'posicion'                       cada punto nuevo, para dibujarlo en el mapa
+ *   evento 'estado'                         al volver a la app (p. ej. de Ajustes): permiso y si registra
  */
 @CapacitorPlugin(
     name = "Rastreo",
@@ -56,10 +61,24 @@ class RastreoPlugin : Plugin() {
         receptor = r
     }
 
-    // La app adelante o atrás va en el latido (así En vivo sabe si el chofer la tiene abierta).
+    /**
+     * La app vuelve adelante. Si el chofer dio el permiso de ubicación mientras tanto (desde Ajustes, o
+     * pasó de aproximada a precisa), el GPS arranca ya, sin tener que cerrar la app; y la web se entera
+     * (evento 'estado') para sacar el cartel de error.
+     */
     override fun handleOnResume() {
         super.handleOnResume()
-        avisarPlano(true)
+        RastreoServicio.primerPlano = true
+        val c = ConfigRastreo.leer(context)
+        val vencio = c != null && Politica.vencioElDia(c.hasta, System.currentTimeMillis())
+        if (Politica.hayQueArrancar(c?.activo == true, RastreoServicio.corriendo, puedeMedir(), vencio)) {
+            // Con la app adelante Android deja prender el servicio en primer plano.
+            runCatching { ContextCompat.startForegroundService(context, Intent(context, RastreoServicio::class.java)) }
+        } else if (RastreoServicio.corriendo) {
+            // La app adelante va en el latido; y si cambió el permiso, vuelve a pedir el GPS.
+            runCatching { context.startService(Intent(context, RastreoServicio::class.java).setAction(RastreoServicio.ACCION_REVISAR)) }
+        }
+        notifyListeners("estado", estado())
     }
 
     override fun handleOnPause() {
@@ -78,11 +97,17 @@ class RastreoPlugin : Plugin() {
         super.handleOnDestroy()
     }
 
-    private fun permisoUbicacion(): String = when (getPermissionState("ubicacion")) {
-        PermissionState.GRANTED -> "concedido"
-        PermissionState.DENIED -> "denegado"
-        else -> "preguntar"
-    }
+    private fun concedido(permiso: String) = ContextCompat.checkSelfPermission(context, permiso) == PackageManager.PERMISSION_GRANTED
+
+    /** Con la ubicación aproximada (Android 12+) también arranca: los latidos llegan y la web pide la precisa. */
+    private fun puedeMedir(): Boolean = Politica.puedeMedir(concedido(Manifest.permission.ACCESS_FINE_LOCATION), concedido(Manifest.permission.ACCESS_COARSE_LOCATION))
+
+    private fun permisoUbicacion(): String = Politica.permiso(
+        fino = concedido(Manifest.permission.ACCESS_FINE_LOCATION),
+        grueso = concedido(Manifest.permission.ACCESS_COARSE_LOCATION),
+        // Capacitor recuerda el "no volver a preguntar": Android ya no muestra el diálogo, hay que ir a Ajustes.
+        bloqueado = getPermissionState("ubicacion") == PermissionState.DENIED,
+    )
 
     private fun faltanNotificaciones(): Boolean =
         Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && getPermissionState("notificaciones") != PermissionState.GRANTED
@@ -126,7 +151,7 @@ class RastreoPlugin : Plugin() {
             call.resolve(estado())
             return
         }
-        if (getPermissionState("ubicacion") == PermissionState.GRANTED) {
+        if (puedeMedir()) {
             try {
                 ContextCompat.startForegroundService(context, Intent(context, RastreoServicio::class.java))
             } catch (e: Exception) {
@@ -170,6 +195,15 @@ class RastreoPlugin : Plugin() {
         }
         if (hayPendientes()) VaciadoJob.programar(context, deNuevo = true)
         call.resolve(estado())
+    }
+
+    @PluginMethod
+    fun abrirAjustes(call: PluginCall) {
+        val ajustes = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", context.packageName, null))
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        runCatching { context.startActivity(ajustes) }
+            .onSuccess { call.resolve() }
+            .onFailure { call.reject("No pude abrir los ajustes: " + it.message) }
     }
 
     private fun hayPendientes(): Boolean = runCatching { PosicionesDb(context).use { it.contarTodo() } > 0 }.getOrDefault(false)

@@ -30,13 +30,19 @@ export type EstadoRastreo = {
   pendientes: number
   ultimoEnvio: number | null
   ultimaPosicion: PosicionChofer | null
-  permiso: 'concedido' | 'denegado' | 'preguntar'
+  permiso: PermisoUbicacion
   fin: FinRastreo | null
 }
 
+/**
+ * concedido: ubicación precisa. aproximada: el chofer eligió "aproximada" (Android 12+) y los puntos no
+ * sirven. denegado: Android ya no muestra el diálogo (hay que ir a Ajustes). preguntar: todavía no.
+ */
+export type PermisoUbicacion = 'concedido' | 'aproximada' | 'denegado' | 'preguntar'
+
 export interface RastreoPlugin {
   /** Pide permiso de ubicación (y de notificaciones, para el aviso fijo del servicio). */
-  pedirPermisos(): Promise<{ ubicacion: 'concedido' | 'denegado' | 'preguntar' }>
+  pedirPermisos(): Promise<{ ubicacion: PermisoUbicacion }>
   /** `hasta`: ms en que deja de registrar solo (el cierre del día de la jornada). */
   iniciar(opciones: { api: string; token: string; jornadaId: number; intervaloSeg?: number; hasta?: number }): Promise<EstadoRastreo>
   /** Deja de medir; lo que quedó en el teléfono se manda igual (ya, o cuando vuelva la señal). */
@@ -44,7 +50,11 @@ export interface RastreoPlugin {
   estado(): Promise<EstadoRastreo>
   /** Manda ya lo pendiente (al recuperar señal). */
   enviarAhora(): Promise<EstadoRastreo>
+  /** Los ajustes de la app, para dar el permiso que Android ya no pregunta (o la ubicación precisa). */
+  abrirAjustes(): Promise<void>
   addListener(evento: 'posicion', fn: (p: PosicionChofer) => void): Promise<PluginListenerHandle>
+  /** Al volver a la app (p. ej. de Ajustes): si dio el permiso, el GPS ya arrancó. */
+  addListener(evento: 'estado', fn: (e: EstadoRastreo) => void): Promise<PluginListenerHandle>
 }
 
 export const Rastreo = registerPlugin<RastreoPlugin>('Rastreo')

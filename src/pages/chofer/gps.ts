@@ -15,7 +15,8 @@ import { cola } from './cola'
 import { baseApi, pedir } from './conexion'
 import { esNativo, Rastreo, type EstadoRastreo } from './nativo'
 
-export type EstadoGps = { posicion: PosicionChofer | null; error: string | null; nativo: boolean }
+/** `arreglar`: abre los ajustes de la app cuando el error se arregla ahí (permiso bloqueado, ubicación aproximada). */
+export type EstadoGps = { posicion: PosicionChofer | null; error: string | null; nativo: boolean; arreglar: (() => void) | null }
 
 /** En movimiento: un punto cada 4 s o cada 25 m. Quieto: cada 30 s. */
 const MOVIMIENTO_MS = 4_000
@@ -39,16 +40,26 @@ export function hastaDeJornada(fecha: string): number {
   return instanteBA(fecha, 24 * 60 + MARGEN_FIN_DEL_DIA_MIN).getTime()
 }
 
-/** Lo que hay que decirle al chofer según el estado del GPS nativo (null = nada). */
-export function avisoDelRastreo(est: Pick<EstadoRastreo, 'permiso' | 'fin'>): string | null {
-  if (est.fin === 'fin_del_dia') return 'Ya cerró el día de esta jornada y el GPS dejó de registrar. Si terminaste, tocá Terminé.'
-  if (est.fin === 'codigo_vencido') return 'Tu código venció: volvé a ingresarlo para que logística vea por dónde vas.'
-  if (est.permiso !== 'concedido') return 'Activá la ubicación de la app (permitir "siempre" o "mientras se usa").'
-  return null
+/** Lo que hay que decirle al chofer según el estado del GPS nativo (null = nada) y si se arregla en Ajustes. */
+export function avisoDelRastreo(est: Pick<EstadoRastreo, 'permiso' | 'fin'>): { texto: string; ajustes: boolean } | null {
+  if (est.fin === 'fin_del_dia') return { texto: 'Ya cerró el día de esta jornada y el GPS dejó de registrar. Si terminaste, tocá Terminé.', ajustes: false }
+  if (est.fin === 'codigo_vencido') return { texto: 'Tu código venció: volvé a ingresarlo para que logística vea por dónde vas.', ajustes: false }
+  switch (est.permiso) {
+    case 'concedido':
+      return null
+    case 'aproximada':
+      return { texto: 'Activá "Ubicación precisa" para la app: con la aproximada logística no ve por dónde vas.', ajustes: true }
+    case 'denegado':
+      return { texto: 'La ubicación de la app está bloqueada: permitila en los ajustes ("mientras se usa la app").', ajustes: true }
+    default:
+      return { texto: 'Activá la ubicación de la app (permitir "siempre" o "mientras se usa").', ajustes: false }
+  }
 }
 
+const abrirAjustes = () => void Rastreo.abrirAjustes().catch(() => {})
+
 export function useGps(activo: boolean, sesion: { token: string; jornadaId: number } | null, fecha?: string | null): EstadoGps {
-  const [estado, setEstado] = useState<EstadoGps>({ posicion: null, error: null, nativo: esNativo() })
+  const [estado, setEstado] = useState<EstadoGps>({ posicion: null, error: null, nativo: esNativo(), arreglar: null })
   const buffer = useRef<PosicionChofer[]>([])
   const ultimo = useRef<PosicionChofer | null>(null)
   const ultimoFix = useRef(0)
@@ -64,18 +75,25 @@ export function useGps(activo: boolean, sesion: { token: string; jornadaId: numb
   // ── App Android: el servicio nativo
   useEffect(() => {
     if (!esNativo() || !token || jornadaId == null) return
-    let quitar: (() => void) | null = null
+    const quitar: (() => void)[] = []
     let vivo = true
+    const mostrar = (est: EstadoRastreo) => {
+      if (!vivo) return
+      const aviso = avisoDelRastreo(est)
+      setEstado((e) => ({ ...e, error: aviso?.texto ?? null, arreglar: aviso?.ajustes ? abrirAjustes : null }))
+    }
     void (async () => {
       try {
         if (activo) {
           await Rastreo.pedirPermisos()
           const est = await Rastreo.iniciar({ api: baseApi(), token, jornadaId, intervaloSeg: 4, hasta })
-          const aviso = avisoDelRastreo(est)
-          if (aviso && vivo) setEstado((e) => ({ ...e, error: aviso }))
+          mostrar(est)
           if (est.ultimaPosicion && vivo) setEstado((e) => ({ ...e, posicion: est.ultimaPosicion }))
-          const h = await Rastreo.addListener('posicion', (p) => vivo && setEstado((e) => ({ ...e, posicion: p, error: null })))
-          quitar = () => void h.remove()
+          const h = await Rastreo.addListener('posicion', (p) => vivo && setEstado((e) => ({ ...e, posicion: p, error: null, arreglar: null })))
+          // Al volver de Ajustes con el permiso dado, el plugin ya prendió el GPS: se saca (o cambia) el cartel.
+          const h2 = await Rastreo.addListener('estado', mostrar)
+          quitar.push(() => void h.remove(), () => void h2.remove())
+          if (!vivo) quitar.splice(0).forEach((q) => q())
         } else {
           // Deja de medir; lo que quedó en el teléfono se manda igual (ya, o cuando vuelva la señal).
           await Rastreo.detener()
@@ -86,7 +104,7 @@ export function useGps(activo: boolean, sesion: { token: string; jornadaId: numb
     })()
     return () => {
       vivo = false
-      quitar?.()
+      quitar.splice(0).forEach((q) => q())
     }
   }, [activo, token, jornadaId, hasta])
 

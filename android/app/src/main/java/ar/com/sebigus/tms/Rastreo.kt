@@ -55,10 +55,6 @@ object ConfigRastreo {
             .commit()
     }
 
-    fun desactivar(ctx: Context) {
-        ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean("activo", false).commit()
-    }
-
     /**
      * Deja de registrar y anota por qué (ver Fin). Con `token`, sólo si la jornada cargada sigue siendo la
      * de ese token: si mientras tanto el chofer ingresó otro código, ésa sigue.

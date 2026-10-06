@@ -50,6 +50,21 @@ object Politica {
         else -> Reaccion.SEGUIR
     }
 
+    /** Con la ubicación precisa o la aproximada el servicio puede andar (con la aproximada, sólo latidos). */
+    fun puedeMedir(fino: Boolean, grueso: Boolean): Boolean = fino || grueso
+
+    /** El permiso como lo ve la web: concedido, aproximada (falta la precisa), denegado (hay que ir a Ajustes) o preguntar. */
+    fun permiso(fino: Boolean, grueso: Boolean, bloqueado: Boolean): String = when {
+        fino -> "concedido"
+        grueso -> "aproximada"
+        bloqueado -> "denegado"
+        else -> "preguntar"
+    }
+
+    /** Al volver a la app: había una jornada registrándose, el servicio no está corriendo y ahora hay permiso. */
+    fun hayQueArrancar(activo: Boolean, corriendo: Boolean, puedeMedir: Boolean, vencio: Boolean): Boolean =
+        activo && !corriendo && puedeMedir && !vencio
+
     /** La respuesta del latido ({ ok, servidor, estado }) dice que la jornada ya no está en curso. */
     fun jornadaCerrada(respuestaLatido: String?): Boolean {
         val estado = respuestaLatido?.let { ESTADO.find(it)?.groupValues?.get(1) } ?: return false

@@ -1,5 +1,6 @@
 package ar.com.sebigus.tms
 
+import android.Manifest
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -7,6 +8,7 @@ import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.location.Location
 import android.location.LocationManager
@@ -18,6 +20,7 @@ import android.os.IBinder
 import android.os.Looper
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
+import androidx.core.content.ContextCompat
 import androidx.core.location.LocationManagerCompat
 import com.google.android.gms.location.FusedLocationProviderClient
 import com.google.android.gms.location.LocationCallback
@@ -62,6 +65,9 @@ class RastreoServicio : Service() {
 
         /** Terminé / otro código: deja de medir, manda lo que quedó y se apaga. */
         const val ACCION_TERMINAR = "ar.com.sebigus.tms.TERMINAR"
+
+        /** La app volvió adelante: latido y, si cambió el permiso (aproximada → precisa), se vuelve a pedir el GPS. */
+        const val ACCION_REVISAR = "ar.com.sebigus.tms.REVISAR"
         private const val QUIETO_SEG = 30L
         private const val QUIETO_DESPUES_MS = 60_000L
         private const val BARRIDO_SEG = 5L
@@ -144,6 +150,11 @@ class RastreoServicio : Service() {
                 ejecutor.execute { latir() }
                 return START_STICKY
             }
+            ACCION_REVISAR -> {
+                if (config != null && precisa() != precisaAlPedir) pedirUbicaciones()
+                ejecutor.execute { latir() }
+                return START_STICKY
+            }
         }
         registrar(c)
         return START_STICKY
@@ -164,8 +175,15 @@ class RastreoServicio : Service() {
         }
     }
 
+    /** ¿Ubicación precisa? Con la aproximada los puntos vienen con error de km y se descartan. */
+    private fun precisa(): Boolean = ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED
+
+    /** Con qué permiso se pidió el GPS por última vez. */
+    private var precisaAlPedir: Boolean? = null
+
     private fun pedirUbicaciones() {
         val c = config ?: return
+        precisaAlPedir = precisa()
         val intervalo = if (lento) QUIETO_SEG * 1000L else c.intervaloSeg * 1000L
         val req = LocationRequest.Builder(Priority.PRIORITY_HIGH_ACCURACY, intervalo)
             .setMinUpdateIntervalMillis(if (lento) 10_000L else 2_000L)
@@ -176,8 +194,8 @@ class RastreoServicio : Service() {
             fused.removeLocationUpdates(callback)
             fused.requestLocationUpdates(req, callback, Looper.getMainLooper())
         } catch (e: SecurityException) {
-            // Sin permiso de ubicación no hay nada que hacer: el aviso lo muestra la web.
-            ConfigRastreo.desactivar(this)
+            // Sin permiso de ubicación no hay nada que hacer: el aviso lo muestra la web. La jornada sigue
+            // activa: cuando el chofer dé el permiso y vuelva a la app, el plugin lo prende de nuevo.
             stopSelf()
         }
     }
@@ -312,7 +330,8 @@ class RastreoServicio : Service() {
         val c = config ?: return
         try {
             val (nivel, cargando) = bateria()
-            val r = ApiRastreo.latir(c.api, c.token, Latido(System.currentTimeMillis(), nivel, cargando, red(), gpsPrendido(), primerPlano, version()))
+            // Con la ubicación aproximada no hay GPS que sirva: En vivo lo ve como GPS apagado.
+            val r = ApiRastreo.latir(c.api, c.token, Latido(System.currentTimeMillis(), nivel, cargando, red(), gpsPrendido() && precisa(), primerPlano, version()))
             when (Politica.trasLatir(r)) {
                 Reaccion.CODIGO_VENCIDO -> codigoVencido()
                 Reaccion.JORNADA_CERRADA -> terminar(Fin.CERRADA)
