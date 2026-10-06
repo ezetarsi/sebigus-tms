@@ -5,7 +5,7 @@
  * Todo es idempotente: cada acción trae un id generado en el teléfono y la hora del teléfono (la app
  * funciona sin señal y manda la cola después). La primera vez se aplica y se guarda el resultado en
  * `operaciones_chofer`; si vuelve a llegar, se responde lo mismo sin tocar nada. Las posiciones no
- * pasan por esa tabla: el índice único (jornada, hora) ya las deduplica.
+ * pasan por esa tabla: el índice único (jornada, celular, hora) ya las deduplica.
  */
 import { and, asc, eq, gt, gte, inArray, isNotNull, lt, lte, max, min, ne, notInArray, sql } from 'drizzle-orm'
 import { revocarDispositivos } from '../auth'
@@ -13,6 +13,7 @@ import type { ChoferSesion, Contexto } from '../contexto'
 import type { Db, Executor, Tx } from '../db/client'
 import { depositos, destinos, dispositivos, eventos, gastos, jornadas, latidos, operacionesChofer, paradas, pedidos, planes, posiciones, transportistas, vehiculos } from '../db/schema'
 import { seguimiento } from '../vivo/seguimiento'
+import { trazaUnica } from '../../shared/seguimiento'
 import { enSegundoPlano } from '../trabajos'
 import {
   aprenderAtencion,
@@ -264,6 +265,10 @@ async function hayMarcaMasNueva(tx: Tx, jornadaId: number, paradaId: number, opI
  * entregó en A a las 10 y llegó a B a las 12 y se quedó sin batería, estuvo hasta las 12); si no marcó ninguna, la
  * última posición del GPS (o el inicio). Con fin en el depósito, si el GPS lo muestra volviendo al depósito después
  * de la última parada, la primera posición ahí.
+ *
+ * El GPS es el del camión aunque hayan mandado dos celulares (trazaUnica, como lo real y el seguimiento): el que quedó
+ * olvidado en el depósito no hace que el camión "vuelva" apenas terminó la última parada, ni estira el fin hasta que se
+ * le acabó la batería.
  */
 export async function ultimaMarcaReal(db: Executor, j: Pick<JornadaConFecha, 'id' | 'inicioReal' | 'finModo' | 'depositoId'>, hasta: Date): Promise<Date | null> {
   const [{ salida }] = await db
@@ -275,22 +280,31 @@ export async function ultimaMarcaReal(db: Executor, j: Pick<JornadaConFecha, 'id
     .from(paradas)
     .where(and(eq(paradas.jornadaId, j.id), lte(paradas.llegadaReal, hasta)))
   const ultimaParada = salida && llegada ? (salida > llegada ? salida : llegada) : (salida ?? llegada ?? null)
-  const filtro = [eq(posiciones.jornadaId, j.id), lte(posiciones.ts, hasta)]
+  if (ultimaParada && j.finModo !== 'deposito') return ultimaParada
+  const dep = await depositoDelPlan(db, j.depositoId)
+  if (ultimaParada && !dep) return ultimaParada
+  const traza = await trazaDelCamion(db, j.id, hasta, dep)
   if (ultimaParada) {
-    if (j.finModo !== 'deposito') return ultimaParada
-    const dep = await depositoDelPlan(db, j.depositoId)
-    if (!dep) return ultimaParada
-    const despues = await db
-      .select({ ts: posiciones.ts, lat: posiciones.lat, lng: posiciones.lng })
-      .from(posiciones)
-      .where(and(...filtro, gt(posiciones.ts, ultimaParada)))
-      .orderBy(asc(posiciones.ts))
-    const enElDeposito = despues.find((p) => metrosEntre(p, dep) <= 300)
-    return enElDeposito?.ts ?? ultimaParada
+    const enElDeposito = dep ? traza.find((p) => p.ts > ultimaParada.getTime() && metrosEntre(p, dep) <= 300) : undefined
+    return enElDeposito ? new Date(enElDeposito.ts) : ultimaParada
   }
-  const [{ ultima }] = await db.select({ ultima: max(posiciones.ts) }).from(posiciones).where(and(...filtro))
-  if (ultima) return ultima
+  const ultima = traza.at(-1)
+  if (ultima) return new Date(ultima.ts)
   return j.inicioReal && j.inicioReal <= hasta ? j.inicioReal : null
+}
+
+/** Las posiciones de la jornada hasta `hasta`, ordenadas, con una sola traza aunque hayan mandado varios celulares. */
+async function trazaDelCamion(db: Executor, jornadaId: number, hasta: Date, deposito: { lat: number; lng: number } | null) {
+  const filas = await db
+    .select({ ts: posiciones.ts, lat: posiciones.lat, lng: posiciones.lng, precision: posiciones.precision, velocidad: posiciones.velocidad, dispositivo: posiciones.dispositivo })
+    .from(posiciones)
+    .where(and(eq(posiciones.jornadaId, jornadaId), lte(posiciones.ts, hasta)))
+    .orderBy(asc(posiciones.ts))
+  return trazaUnica(
+    filas.map((p) => ({ ...p, ts: p.ts.getTime() })),
+    [],
+    { deposito },
+  ).puntos
 }
 
 /**
@@ -676,6 +690,20 @@ const MARGEN_FIN_GPS_MS = 5 * 60_000
 const TOLERANCIA_FUTURO_MS = 5 * 60_000
 
 /**
+ * Con qué se identifica un celular en posiciones y latidos: el comienzo del hash de su token. Es el mismo id que la
+ * lista de teléfonos de la jornada (telefonos.ts), así logística puede saber de qué teléfono es cada traza.
+ */
+export const idDispositivo = (tokenHash: string) => tokenHash.slice(0, 16)
+
+/**
+ * El teléfono que manda un lote de posiciones o un latido (su sesión): de qué celular es (`tokenHash`) y si su jornada
+ * ya terminó (`revocado`). Sin token, el celular es '' (como lo de antes de guardarlo).
+ */
+export type SesionTelefono = Partial<Pick<ChoferSesion, 'tokenHash' | 'revocado'>>
+
+const dispositivoDeSesion = (sesion: SesionTelefono) => (sesion.tokenHash ? idDispositivo(sesion.tokenHash) : '')
+
+/**
  * Corrige las horas de un lote de posiciones con el reloj adelantado, sin que un punto suelto lo arrastre todo:
  *  - la referencia es la mediana (baja) de los 5 puntos más nuevos: un punto con una hora rota (un año adelante) no la
  *    mueve; un reloj adelantado sí (todos los puntos nuevos vienen corridos lo mismo);
@@ -712,8 +740,11 @@ async function corteDelGps(db: Executor, jornadaId: number): Promise<number> {
 }
 
 /**
- * Guarda un lote de posiciones (las repetidas se ignoran) y avisa la más nueva al mapa en vivo.
+ * Guarda un lote de posiciones de un teléfono (las repetidas se ignoran) y avisa la más nueva al mapa en vivo, si es del
+ * celular que sigue el seguimiento (con dos, el marcador no salta entre uno y otro).
  *
+ * - Cada punto queda con su celular (`idDispositivo` del token de la sesión): el mismo segundo de dos celulares son dos
+ *   puntos, y el seguimiento y lo real usan una sola traza (trazaUnica).
  * - Reloj adelantado: ver corregirHorasDelLote.
  * - Jornada terminada (`sesion.revocado`): sólo entra lo de antes del fin (la cola sin señal); lo de después no se
  *   guarda (el teléfono del acompañante que sigue prendido no rastrea a nadie fuera de su jornada) y `despues` dice
@@ -723,10 +754,11 @@ export async function guardarPosiciones(
   ctx: Contexto,
   jornadaId: number,
   lote: PosicionChofer[],
-  sesion: Pick<ChoferSesion, 'revocado'> = {},
+  sesion: SesionTelefono = {},
 ): Promise<{ recibidas: number; nuevas: number; despues: number; atipicas: number }> {
   const db = ctx.database.db
   const ahora = Date.now()
+  const dispositivo = dispositivoDeSesion(sesion)
   const corregido = corregirHorasDelLote(
     lote.filter((p) => Number.isFinite(p.lat) && Number.isFinite(p.lng) && Math.abs(p.lat) <= 90 && Math.abs(p.lng) <= 180 && !(p.lat === 0 && p.lng === 0)),
     ahora,
@@ -742,7 +774,11 @@ export async function guardarPosiciones(
     validas = antes
     if (!validas.length) return { recibidas: lote.length, nuevas: 0, despues, atipicas }
   }
-  const [{ ultima }] = await db.select({ ultima: max(posiciones.ts) }).from(posiciones).where(eq(posiciones.jornadaId, jornadaId))
+  // La última de ESTE celular: el punto del otro no frena (ni adelanta) el aviso al mapa.
+  const [{ ultima }] = await db
+    .select({ ultima: max(posiciones.ts) })
+    .from(posiciones)
+    .where(and(eq(posiciones.jornadaId, jornadaId), eq(posiciones.dispositivo, dispositivo)))
   const filas = await db
     .insert(posiciones)
     .values(
@@ -755,12 +791,13 @@ export async function guardarPosiciones(
         velocidad: p.velocidad ?? null,
         rumbo: p.rumbo ?? null,
         bateria: p.bateria ?? null,
+        dispositivo,
       })),
     )
     .onConflictDoNothing()
-    .returning({ ts: posiciones.ts, lat: posiciones.lat, lng: posiciones.lng, precision: posiciones.precision, velocidad: posiciones.velocidad, rumbo: posiciones.rumbo, bateria: posiciones.bateria, recibido: posiciones.recibido })
+    .returning({ ts: posiciones.ts, lat: posiciones.lat, lng: posiciones.lng, precision: posiciones.precision, velocidad: posiciones.velocidad, rumbo: posiciones.rumbo, bateria: posiciones.bateria, recibido: posiciones.recibido, dispositivo: posiciones.dispositivo })
   const masNueva = validas.reduce((a, b) => (b.ts > a.ts ? b : a))
-  if (!ultima || masNueva.ts > ultima.getTime()) {
+  if ((!ultima || masNueva.ts > ultima.getTime()) && seguimiento(ctx).esPrincipal(jornadaId, dispositivo)) {
     ctx.bus.publicar({
       canal: 'vivo',
       tipo: 'posicion',
@@ -794,30 +831,32 @@ async function medirDesfase(db: Executor, tokenHash: string, tsTelefono: number,
 
 /**
  * El latido del teléfono (cada ~60 s, aunque esté quieto): batería, red, GPS y si la app está adelante. También mide
- * el desfase de su reloj (con eso se corrigen las horas de sus marcas: un reloj atrasado no achica la extra). Con la
- * jornada terminada no se guarda (410).
+ * el desfase de su reloj (con eso se corrigen las horas de sus marcas: un reloj atrasado no achica la extra) y queda
+ * con su celular, como las posiciones. Con la jornada terminada no se guarda (410).
  */
 export async function guardarLatido(
   ctx: Contexto,
   jornadaId: number,
   l: { ts: number; bateria?: number | null; cargando?: boolean | null; red?: string | null; gps?: boolean | null; primerPlano?: boolean | null; app?: string | null; version?: string | null },
-  sesion: Partial<Pick<ChoferSesion, 'revocado' | 'tokenHash'>> = {},
+  sesion: SesionTelefono = {},
 ) {
   if (sesion.revocado) throw new ErrorChofer(410, 'Tu jornada terminó: el teléfono ya no la sigue.')
   const ahora = Date.now()
+  const dispositivo = dispositivoDeSesion(sesion)
   const desfase = sesion.tokenHash ? await medirDesfase(ctx.database.db, sesion.tokenHash, l.ts, ahora) : null
   const ts = horaDispositivo(l.ts, ahora, desfase)
-  await ctx.database.db.insert(latidos).values({ jornadaId, ts, bateria: l.bateria ?? null, cargando: l.cargando ?? null, red: l.red ?? null, gps: l.gps ?? null, primerPlano: l.primerPlano ?? null, app: l.app ?? null, version: l.version ?? null })
+  await ctx.database.db.insert(latidos).values({ jornadaId, ts, bateria: l.bateria ?? null, cargando: l.cargando ?? null, red: l.red ?? null, gps: l.gps ?? null, primerPlano: l.primerPlano ?? null, app: l.app ?? null, version: l.version ?? null, dispositivo })
   const datos = { jornadaId, ts: ts.toISOString(), bateria: l.bateria ?? null, cargando: l.cargando ?? null, red: l.red ?? null, gps: l.gps ?? null, primerPlano: l.primerPlano ?? null, app: l.app ?? null }
-  ctx.bus.publicar({ canal: 'vivo', tipo: 'latido', datos })
-  seguimiento(ctx).latido(jornadaId, { ts: ts.getTime(), gps: l.gps ?? null, primerPlano: l.primerPlano ?? null, bateria: l.bateria ?? null, red: l.red ?? null, app: l.app ?? null, cargando: l.cargando ?? null })
+  // Al mapa, sólo el del celular que se sigue (con dos, la batería no salta entre uno y otro).
+  if (seguimiento(ctx).esPrincipal(jornadaId, dispositivo)) ctx.bus.publicar({ canal: 'vivo', tipo: 'latido', datos })
+  seguimiento(ctx).latido(jornadaId, { ts: ts.getTime(), gps: l.gps ?? null, primerPlano: l.primerPlano ?? null, bateria: l.bateria ?? null, red: l.red ?? null, app: l.app ?? null, cargando: l.cargando ?? null, dispositivo })
 }
 
 // ───────────────────────────── Lo real ─────────────────────────────
 
 /** Recalcula lo real de la jornada (tiempo pago, extra con el redondeo, entregas, km del GPS) y lo guarda. */
 export async function recalcularReal(db: Executor, jornadaId: number, ahora = new Date()): Promise<JornadaReal | null> {
-  const [f] = await db.select({ j: jornadas, fecha: planes.fecha }).from(jornadas).innerJoin(planes, eq(planes.id, jornadas.planId)).where(eq(jornadas.id, jornadaId))
+  const [f] = await db.select({ j: jornadas, fecha: planes.fecha, depositoId: planes.depositoId }).from(jornadas).innerJoin(planes, eq(planes.id, jornadas.planId)).where(eq(jornadas.id, jornadaId))
   if (!f) return null
   const { j } = f
   const ps = await db
@@ -848,7 +887,7 @@ export async function recalcularReal(db: Executor, jornadaId: number, ahora = ne
   if (j.inicioReal) filtroPos.push(gte(posiciones.ts, new Date(j.inicioReal.getTime() - 10 * 60_000)))
   if (j.finReal) filtroPos.push(lte(posiciones.ts, j.finReal))
   const pos = await db
-    .select({ ts: posiciones.ts, lat: posiciones.lat, lng: posiciones.lng, precision: posiciones.precision, velocidad: posiciones.velocidad })
+    .select({ ts: posiciones.ts, lat: posiciones.lat, lng: posiciones.lng, precision: posiciones.precision, velocidad: posiciones.velocidad, dispositivo: posiciones.dispositivo })
     .from(posiciones)
     .where(and(...filtroPos))
     .orderBy(asc(posiciones.ts))
@@ -866,8 +905,9 @@ export async function recalcularReal(db: Executor, jornadaId: number, ahora = ne
       finReal: j.finReal,
       paradas: ps.map((p) => ({ estado: p.estado, llegadaReal: p.llegadaReal, salidaReal: p.salidaReal, bultosEntregados: p.bultosEntregados, bultos: bultosDe.get(p.id) ?? 0 })),
       gastos: gs,
-      // Con la misma cuenta que el seguimiento: dos teléfonos en la cabina no duplican los km.
-      metrosGps: metrosRecorridos(pos.map((p) => ({ ...p, ts: p.ts.getTime() }))),
+      // Una sola traza aunque hayan mandado dos celulares (ver trazaUnica: el olvidado en el depósito no suma), y con la
+      // misma cuenta que el seguimiento (el temblor estando quieto no son km).
+      metrosGps: metrosRecorridos(trazaUnica(pos.map((p) => ({ ...p, ts: p.ts.getTime() })), [], { deposito: await depositoDelPlan(db, f.depositoId) }).puntos),
       plan: j.plan ? { pagoMin: j.plan.pagoMin, extraPagaMin: j.plan.extraPagaMin, regresoNoPagoMin: j.plan.regresoNoPagoMin } : null,
     },
     ahora,
@@ -887,10 +927,10 @@ export async function ultimoContacto(db: Executor, jornadaIds: number[]): Promis
   return new Map(filas.filter((f) => f.ultimo).map((f) => [f.jornadaId, f.ultimo!]))
 }
 
-/** Posiciones de una jornada, ordenadas (para dibujar el recorrido real). */
+/** Posiciones de una jornada, ordenadas (para dibujar el recorrido real), con el celular de cada una. */
 export async function recorridoReal(db: Executor, jornadaId: number, hasta?: Date | null) {
   const filas = await db
-    .select({ ts: posiciones.ts, lat: posiciones.lat, lng: posiciones.lng, velocidad: posiciones.velocidad, precision: posiciones.precision })
+    .select({ ts: posiciones.ts, lat: posiciones.lat, lng: posiciones.lng, velocidad: posiciones.velocidad, precision: posiciones.precision, dispositivo: posiciones.dispositivo })
     .from(posiciones)
     .where(and(eq(posiciones.jornadaId, jornadaId), ...(hasta ? [lte(posiciones.ts, hasta)] : [])))
     .orderBy(asc(posiciones.ts))

@@ -306,3 +306,36 @@ describe('tokens de los teléfonos', () => {
     expect(tarde.json.error).toMatch(/ya terminó/)
   })
 })
+
+describe('dos celulares y el cierre automático', () => {
+  it('con fin en el depósito, el que quedó olvidado ahí no adelanta el fin: vale cuando volvió el camión', async () => {
+    await e.cerrar()
+    e = await crearEntorno()
+    s = await sembrarJornada(e.db, { finModo: 'deposito' })
+    const DEP = { lat: s.deposito.lat, lng: s.deposito.lng }
+    const A = { lat: s.destinos[0].lat!, lng: s.destinos[0].lng! }
+    /** Un punto por minuto, de `desde` a `hasta` (minutos del día), yendo en línea recta de `de` a `a_`. */
+    const tramo = (desde: number, hasta: number, de: typeof DEP, a_: typeof DEP) =>
+      Array.from({ length: hasta - desde + 1 }, (_, i) => {
+        const f = i / Math.max(1, hasta - desde)
+        return { ts: a(desde + i), lat: de.lat + (a_.lat - de.lat) * f, lng: de.lng + (a_.lng - de.lng) * f, precision: 10, velocidad: de === a_ ? 0 : 3.3 }
+      })
+    // Entró primero con el celular que quedó en el depósito (la app sigue andando) y después con el del camión.
+    const olvidado = await ingresar(e)
+    const camion = await ingresar(e)
+    await olvidado.post('/api/chofer/posiciones', { posiciones: tramo(420, 700, DEP, DEP).map((p) => ({ ...p, ts: p.ts + 15_000 })) })
+    await camion.post('/api/chofer/iniciar', { id: nuevoId(), ts: a(421) })
+    await camion.post('/api/chofer/posiciones', { posiciones: [...tramo(421, 460, DEP, DEP), ...tramo(461, 500, DEP, A), ...tramo(501, 520, A, A), ...tramo(521, 600, A, DEP), ...tramo(601, 610, DEP, DEP)] })
+    await camion.post(`/api/chofer/paradas/${s.paradas[0].id}/llegue`, { id: nuevoId(), ts: a(500) })
+    await camion.post(`/api/chofer/paradas/${s.paradas[0].id}/entregada`, { id: nuevoId(), ts: a(520) })
+    // Nadie tocó "Terminé": se cierra sola.
+    expect(await cerrarJornadasVencidas(e.ctx, new Date(MANANA(300)))).toEqual([s.jornada.id])
+    const j = await jornada()
+    // El camión entró al depósito (a menos de 300 m) en los últimos minutos de la vuelta, no al salir de A.
+    expect(j.finReal!.getTime()).toBeGreaterThanOrEqual(a(595))
+    expect(j.finReal!.getTime()).toBeLessThanOrEqual(a(600))
+    // Y los km son los del camión (ida y vuelta a A, unos 16 km), sin el ida y vuelta al celular del depósito.
+    expect(j.real!.metrosGps).toBeGreaterThan(15_000)
+    expect(j.real!.metrosGps).toBeLessThan(16_500)
+  })
+})

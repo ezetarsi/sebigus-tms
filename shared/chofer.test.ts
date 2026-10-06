@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { aprenderAtencion, calcularAlertas, metrosRecorridos, minutoDelPlan, proyectar, type DatosProyeccion, type ParadaProyeccion } from './chofer'
+import { aprenderAtencion, calcularAlertas, metrosRecorridos, minutoDelPlan, proyectar, type DatosAlertas, type DatosProyeccion, type ParadaProyeccion, type ResumenLiviano } from './chofer'
 
 const FECHA = '2026-10-01'
 const t = (min: number) => new Date(Date.UTC(2026, 9, 1, 3, 0, 0) + min * 60_000)
@@ -162,5 +162,67 @@ describe('utilidades', () => {
     const metros = metrosRecorridos(pos)
     expect(metros).toBeGreaterThan(1900)
     expect(metros).toBeLessThan(2100)
+  })
+})
+
+describe('calcularAlertas con el seguimiento por GPS', () => {
+  const resumen = (extra: Partial<ResumenLiviano> = {}): ResumenLiviano => ({
+    calculado: t(600).getTime(),
+    estado: 'manejando',
+    estadoDesde: t(590).getTime(),
+    paradaActualId: null,
+    ultimaPosicion: { ts: t(599).getTime(), lat: -34.5, lng: -58.3 },
+    ultimaSenal: t(599).getTime(),
+    ultimoLatido: null,
+    velocidadKmh: 30,
+    metros: 10_000,
+    velMaxKmh: 60,
+    velPromKmh: 25,
+    citacion: { llegada: t(415).getTime(), puntualidadMin: -5 },
+    vueltas: [{ numero: 1, llegadaDeposito: t(415).getTime(), salida: t(465).getTime(), regreso: null, cargaMin: 45 }],
+    detenido: null,
+    desvio: null,
+    exceso: null,
+    fueraDeSecuencia: [],
+    noPlanificadas: 0,
+    eta: null,
+    ...extra,
+  })
+  const alertas = (d: DatosProyeccion, ahora: Date, s: ResumenLiviano, extra: Partial<DatosAlertas> = {}) =>
+    calcularAlertas({ ...d, jornadaId: 7, proyeccion: proyectar(d, ahora), posiciones: [], ultimoContacto: null, deposito: { lat: -34.67, lng: -58.42 }, seguimiento: s, cargaMin: 45, ...extra }, ahora)
+
+  it('si el GPS arrancó tarde no se sabe a qué hora llegó: no avisa "llegó tarde" ni "no se registró la llegada"', () => {
+    const tarde = resumen({ estado: 'en_deposito', citacion: { llegada: t(495).getTime(), puntualidadMin: null, sinDato: true }, vueltas: [{ numero: 1, llegadaDeposito: t(495).getTime(), salida: null, regreso: null, cargaMin: 1 }] })
+    expect(alertas(base(), t(496), tarde).map((x) => x.tipo)).not.toContain('tarde_citacion')
+    const afuera = resumen({ estado: 'detenido', citacion: { llegada: null, puntualidadMin: null, sinDato: true }, vueltas: [] })
+    expect(alertas(base(), t(496), afuera).map((x) => x.tipo)).not.toContain('tarde_citacion')
+    // Con el dato, sí.
+    const conDato = resumen({ estado: 'en_deposito', citacion: { llegada: t(470).getTime(), puntualidadMin: 50 }, vueltas: [{ numero: 1, llegadaDeposito: t(470).getTime(), salida: null, regreso: null, cargaMin: 10 }] })
+    expect(alertas(base(), t(480), conDato).find((x) => x.tipo === 'tarde_citacion')?.nivel).toBe('grave')
+  })
+
+  it('sin ninguna posición (web sin permiso de ubicación): igual avisa atraso, extra y sin señal', () => {
+    // A planificada 8:20 y sin llegar a las 12:00; el último contacto del teléfono fue a las 9:00.
+    const sinGps = resumen({ estado: 'sin_datos', estadoDesde: null, ultimaPosicion: null, ultimaSenal: null, citacion: { llegada: null, puntualidadMin: null }, vueltas: [], eta: null })
+    const r = alertas(base(), t(720), sinGps, { ultimoContacto: t(540) })
+    const tipos = r.map((x) => x.tipo)
+    expect(tipos).toEqual(expect.arrayContaining(['atraso', 'extra', 'sin_senal']))
+    expect(r.find((x) => x.tipo === 'atraso')?.nivel).toBe('grave')
+    expect(r.find((x) => x.tipo === 'sin_senal')?.texto).toBe('Sin señal hace 3 h')
+  })
+
+  it('entregó todo y no tocó "Terminé": sin ETA en vivo igual avisa la extra que se viene', () => {
+    const cerradas = [1, 2, 3].map((id) => parada(id, 400 + id * 100, { estado: 'entregada', llegadaReal: t(800 + id), salidaReal: t(810 + id) }))
+    const r = alertas(base({ paradas: cerradas }), t(960), resumen({ eta: null, ultimaPosicion: { ts: t(959).getTime(), lat: -34.5, lng: -58.3 }, ultimaSenal: t(959).getTime() }))
+    expect(r.find((x) => x.tipo === 'extra')?.texto).toBe('Se proyecta 1 h de extra (fin 16:00)')
+  })
+
+  it('carga larga contra la carga planificada de esa vuelta (con sus bultos)', () => {
+    // Vuelta 2 con 200 bultos: 45 + 0,32 × 200 = 109 min. A los 66 min va justo con el plan.
+    const cargando = (min: number) => resumen({ estado: 'en_deposito', vueltas: [{ numero: 1, llegadaDeposito: t(415).getTime(), salida: t(465).getTime(), regreso: t(600).getTime(), cargaMin: 45 }, { numero: 2, llegadaDeposito: t(600).getTime(), salida: null, regreso: null, cargaMin: min }] })
+    const cargasPlan = { 1: 45, 2: 109 }
+    expect(alertas(base(), t(666), cargando(66), { cargasPlan }).map((x) => x.tipo)).not.toContain('carga_larga')
+    const larga = alertas(base(), t(735), cargando(135), { cargasPlan }).find((x) => x.tipo === 'carga_larga')
+    expect(larga?.texto).toBe('Carga de 2 h 15 min en la vuelta 2 (lo normal: 1 h 49 min)')
   })
 })

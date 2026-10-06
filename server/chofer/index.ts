@@ -142,6 +142,7 @@ export function registrarChofer(app: Hono<AppEnv>, ctx: Contexto): void {
     const r = z.object({ posiciones: z.array(posicion).max(2000) }).safeParse(await c.req.json().catch(() => null))
     if (!r.success) return c.json({ error: 'Posiciones inválidas', detalle: r.error.issues.slice(0, 5) }, 400)
     const chofer = c.get('chofer')!
+    // La sesión entera: de qué celular vienen (su token) y si la jornada ya terminó (revocado).
     const res = await guardarPosiciones(ctx, chofer.jornadaId, r.data.posiciones, chofer)
     // Jornada terminada: lo de después del fin no se guarda, y el 410 le dice al teléfono que deje de mandar.
     if (chofer.revocado && res.despues > 0) return c.json({ error: 'Tu jornada terminó: el GPS ya no se manda.', ...res }, 410)

@@ -10,7 +10,8 @@
  *
  *   --cada        segundos entre puntos (tiempo real)
  *   --velocidad   cuántas veces más rápido que un camión a 30 km/h (2 = 60 km/h)
- *   --pausa       segundos quieto en cada parada (más de 60 para que el GPS cuente la llegada)
+ *   --pausa       segundos quieto en cada parada (más de 60 para que el GPS cuente la llegada; sin
+ *                 --entregar, más de 180 para que cuente como visita: lo más corto es el tránsito)
  *   --escenario   código:qué, para ver las alertas: parar (parada no planificada de 4 min),
  *                 desvio (se va 1,5 km de la ruta 3 min), corte (3 min sin señal: junta los puntos y
  *                 los manda todos juntos), rapido (30 s a 110 km/h), gps (apaga el GPS 3 min)

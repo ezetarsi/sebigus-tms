@@ -93,6 +93,26 @@ export function useEnVivo(fecha: string) {
     for (const id of ids ? ids.split(',').map(Number) : []) void cargarDetalle(id)
   }, [ids, cargarDetalle])
 
+  // La ruta por las calles de cada camión: una vez al abrir (el estado de cada 20 s no la trae);
+  // después la mantienen los eventos 'ruta-viva'.
+  useEffect(() => {
+    if (!ids) return
+    let vigente = true
+    get<{ rutas: { jornadaId: number; geometria: [number, number][] }[] }>(`/api/vivo/rutas?fecha=${fecha}`)
+      .then((r) => {
+        if (!vigente) return
+        setRutas((prev) => {
+          const m = new Map(prev)
+          for (const x of r.rutas) if (!m.has(x.jornadaId)) m.set(x.jornadaId, x.geometria)
+          return m
+        })
+      })
+      .catch(() => {})
+    return () => {
+      vigente = false
+    }
+  }, [fecha, ids])
+
   // El estado se vuelve a pedir cada 20 s (alertas que dependen de la hora); los detalles cada 90 s.
   useEffect(() => {
     const t = setInterval(() => void recargar(), 20_000)

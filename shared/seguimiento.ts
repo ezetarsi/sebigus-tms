@@ -24,8 +24,17 @@ export type AjustesSeguimiento = {
   radioDepositoM: number
   /** Radio de la geocerca de cada parada. */
   radioParadaM: number
-  /** Tiempo mínimo casi quieto dentro de la geocerca para contar la llegada. */
+  /**
+   * Tiempo mínimo casi quieto dentro de la geocerca para contar la llegada a la parada que le toca (o a
+   * la que marcó con los botones). En cualquier otra hace falta visitaMinSeg.
+   */
   quietoLlegadaSeg: number
+  /**
+   * Una estadía más corta que esto no es una visita (un semáforo o un embotellamiento a una cuadra del
+   * cliente), salvo que coincida con lo que marcó el chofer o, mientras sigue ahí, que sea la parada
+   * que le toca.
+   */
+  visitaMinSeg: number
   /** Por debajo de esto (m/s) se considera casi quieto. */
   velocidadQuietoMs: number
   /** Quieto fuera de una parada y del depósito más de esto = parada no planificada. */
@@ -52,6 +61,7 @@ export const AJUSTES_SEGUIMIENTO: AjustesSeguimiento = {
   radioDepositoM: 250,
   radioParadaM: 100,
   quietoLlegadaSeg: 60,
+  visitaMinSeg: 180,
   velocidadQuietoMs: 2.5,
   paradaNoPlanificadaMin: 3,
   desvioM: 500,
@@ -79,6 +89,8 @@ export type PuntoGps = {
   bateria?: number | null
   /** ms en que llegó al servidor. */
   recibido?: number | null
+  /** De qué celular vino ('' o null = no se sabe). */
+  dispositivo?: string | null
 }
 
 export type LatidoGps = {
@@ -89,6 +101,7 @@ export type LatidoGps = {
   red: string | null
   app: string | null
   cargando?: boolean | null
+  dispositivo?: string | null
 }
 
 export type ParadaSeguimiento = {
@@ -113,6 +126,8 @@ export type EntradaAnalisis = {
   fecha: string
   inicioMin: number
   cargaMin: number
+  /** Carga planificada de cada vuelta (con la parte por bulto; ver cargasPorVuelta). Si falta, cargaMin. */
+  cargasPlan?: Record<number, number>
   deposito: { lat: number; lng: number } | null
   /** En el orden del plan (vuelta, orden). */
   paradas: ParadaSeguimiento[]
@@ -172,6 +187,9 @@ export type HitoSeguimiento = {
 
 export type SegmentoEstado = { estado: EstadoSeguimiento; desde: number; hasta: number; paradaId?: number | null }
 
+/** Llegada a la citación. `sinDato`: el GPS arrancó tarde y no se puede medir la puntualidad. */
+export type Citacion = { llegada: number | null; puntualidadMin: number | null; sinDato?: boolean }
+
 export type VisitaAuto = { paradaId: number; llegada: number; salida: number | null; minutos: number }
 
 export type VueltaReal = { numero: number; llegadaDeposito: number | null; salida: number | null; regreso: number | null; cargaMin: number | null }
@@ -198,13 +216,17 @@ export type ResultadoAnalisis = {
   tramos: TramoReal[]
   estado: EstadoSeguimiento
   estadoDesde: number | null
-  /** Parada donde está ahora según el GPS. */
+  /** Parada donde está ahora según el GPS, y desde cuándo está ahí (esta estadía). */
   paradaActualId: number | null
+  paradaActualDesde: number | null
   ultimaPosicion: PuntoGps | null
+  /** El celular cuya traza se siguió (si mandan varios) y su último latido. */
+  dispositivo: string | null
+  ultimoLatido: LatidoGps | null
   metros: number
   velMaxKmh: number
   velPromKmh: number
-  citacion: { llegada: number | null; puntualidadMin: number | null }
+  citacion: Citacion
   detenido: { desde: number; lat: number; lng: number; minutos: number } | null
   desvio: { desde: number; metros: number; minutos: number } | null
   exceso: { desde: number; maxKmh: number } | null
@@ -335,6 +357,12 @@ type Zona = { tipo: 'deposito' } | { tipo: 'parada'; id: number } | { tipo: 'rut
 type Corrida = { zona: Zona; i0: number; i1: number }
 
 const clave = (z: Zona) => (z.tipo === 'parada' ? `p${z.id}` : z.tipo)
+/** Para salir de una geocerca hay que alejarse esto × su radio (histéresis contra el ruido del GPS). */
+const FACTOR_SALIDA = 1.5
+/** Salir y volver a la misma geocerca en menos de esto es la misma estadía. */
+const REINGRESO_MS = 2 * 60_000
+/** Margen para decir que un botón del chofer cae en una estadía del GPS. */
+const MARGEN_BOTON_MS = 5 * 60_000
 const minutos = (ms: number) => ms / 60_000
 const r1 = (x: number) => Math.round(x * 10) / 10
 
@@ -363,47 +391,240 @@ function mediana(xs: number[]): number {
   return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2
 }
 
+// ───────────────────────────── Varios celulares ─────────────────────────────
+
+const dispositivoDe = (x: { dispositivo?: string | null }) => x.dispositivo ?? ''
+
+/** Juntos: dos celulares a menos de esto están en el mismo lugar (el mismo camión, el mismo depósito). */
+const JUNTOS_M = 300
+/** Separados: uno se fue a más de esto del otro. */
+const SEPARADOS_M = 1000
+/** El que se seguía "se quedó en el lugar" si no se alejó más que esto. */
+const QUEDO_M = 500
+/** Para cambiar de celular por movimiento, lo que tiene que sostenerse (un punto con ruido no alcanza). */
+const SOSTENIDO_PUNTOS = 3
+const SOSTENIDO_MS = 60_000
+
+/** El primer punto desde `ts` (están ordenados por hora). */
+function primeroDesde(ps: PuntoGps[], ts: number): PuntoGps | null {
+  let [lo, hi] = [0, ps.length]
+  while (lo < hi) {
+    const m = (lo + hi) >> 1
+    if (ps[m].ts < ts) lo = m + 1
+    else hi = m
+  }
+  return ps[lo] ?? null
+}
+
+/**
+ * Una sola traza aunque la jornada reciba puntos de varios celulares (uno olvidado en el depósito con
+ * la app andando, el viejo y el nuevo si cambió de celular, el del chofer y el del acompañante).
+ *
+ * Se recorre el día en orden y se sigue a un celular (el primero que mandó). Es pegajoso: mientras
+ * mande, se lo sigue, salvo que
+ *  - otro se separe de él: estaban juntos y el otro se fue a más de 1 km mientras el que se seguía se
+ *    quedó en el lugar (salió el camión y el celular olvidado quedó en el depósito), o
+ *  - el que se seguía nunca se movió, no está en el depósito y otro anda a más de 1 km de donde
+ *    arrancó (quedó en la casa; si está en el depósito puede ser el del camión todavía cargando),
+ * y las dos cosas tienen que sostenerse (3 puntos y un minuto): un punto con ruido no alcanza. Si deja
+ * de mandar más que `huecoSeg` y otro sigue desde donde quedó, pasa a ése (cambió de celular).
+ *
+ * Así el olvidado no se queda con la traza aunque tenga ruido o alguien lo mueva mientras el camión
+ * está parado en un cliente, y con dos celulares en el camión no alterna entre uno y otro. Los
+ * latidos que valen son los del celular que se seguía en cada momento (y los de antes de guardar el
+ * celular).
+ */
+export function trazaUnica(
+  puntos: PuntoGps[],
+  latidos: LatidoGps[],
+  o: { huecoSeg?: number; deposito?: { lat: number; lng: number } | null; radioDepositoM?: number } = {},
+): { puntos: PuntoGps[]; latidos: LatidoGps[]; dispositivo: string | null } {
+  const huecoSeg = o.huecoSeg ?? AJUSTES_SEGUIMIENTO.huecoSeg
+  const radioDeposito = (o.radioDepositoM ?? AJUSTES_SEGUIMIENTO.radioDepositoM) * FACTOR_SALIDA
+  const enElDeposito = (x: PuntoGps) => o.deposito != null && metrosEntre(x, o.deposito) <= radioDeposito
+  const ordenados = [...puntos].sort((a, b) => a.ts - b.ts)
+  const dispositivos = new Set(ordenados.map(dispositivoDe))
+  if (dispositivos.size <= 1) {
+    const unico = dispositivos.values().next().value ?? null
+    return { puntos: ordenados, latidos: unico ? latidos.filter((l) => dispositivoDe(l) === unico || dispositivoDe(l) === '') : latidos, dispositivo: unico || null }
+  }
+  const crudosDe = new Map<string, PuntoGps[]>()
+  for (const p of ordenados) {
+    const g = crudosDe.get(dispositivoDe(p))
+    if (g) g.push(p)
+    else crudosDe.set(dispositivoDe(p), [p])
+  }
+  const validos = new Set<PuntoGps>()
+  for (const g of crudosDe.values()) for (const p of kmLimpios(g).validos) validos.add(p)
+
+  type Estado = {
+    ultimoCrudo: PuntoGps | null
+    ultimoValido: PuntoGps | null
+    primero: PuntoGps | null
+    /** Lo más lejos que estuvo de su primer punto. */
+    maxDesp: number
+    /** La última vez que estuvo junto al que se sigue, y dónde estaba ése. */
+    juntos: { ts: number; pos: PuntoGps } | null
+    /** Desde cuándo se cumple lo que hace falta para pasar a éste. */
+    racha: { desde: number; n: number; frontera: number } | null
+  }
+  const est = new Map<string, Estado>([...dispositivos].map((id) => [id, { ultimoCrudo: null, ultimoValido: null, primero: null, maxDesp: 0, juntos: null, racha: null }]))
+  /** Quién se sigue desde cuándo. */
+  const tramos: { id: string; desde: number }[] = [{ id: dispositivoDe(ordenados[0]), desde: -Infinity }]
+  const cambiar = (id: string, desde: number) => {
+    const u = tramos[tramos.length - 1]
+    if (desde <= u.desde) u.id = id
+    else tramos.push({ id, desde })
+    for (const e of est.values()) {
+      e.juntos = null
+      e.racha = null
+    }
+  }
+  for (const p of ordenados) {
+    const id = dispositivoDe(p)
+    const e = est.get(id)!
+    e.ultimoCrudo = p
+    const valido = validos.has(p)
+    if (valido) {
+      e.primero ??= p
+      e.maxDesp = Math.max(e.maxDesp, metrosEntre(e.primero, p))
+      e.ultimoValido = p
+    }
+    const principal = tramos[tramos.length - 1].id
+    if (id === principal) continue
+    const P = est.get(principal)!
+    // Dejó de mandar: si éste sigue desde donde quedó, es el mismo camión con otro celular.
+    if (P.ultimoCrudo && p.ts - P.ultimoCrudo.ts > huecoSeg * 1000) {
+      const desde = primeroDesde(crudosDe.get(id)!, P.ultimoCrudo.ts - 60_000)
+      if (desde && metrosEntre(desde, P.ultimoCrudo) < 500) {
+        cambiar(id, P.ultimoCrudo.ts + 1)
+        continue
+      }
+    }
+    if (!valido || !P.ultimoValido || !e.primero) continue
+    const donde = P.ultimoValido
+    if (metrosEntre(p, donde) <= JUNTOS_M) {
+      e.juntos = { ts: p.ts, pos: donde }
+      e.racha = null
+      continue
+    }
+    const seSeparo = e.juntos != null && metrosEntre(p, donde) > SEPARADOS_M && metrosEntre(donde, e.juntos.pos) <= QUEDO_M
+    const elOtroNuncaSeMovio = P.maxDesp <= QUEDO_M && !enElDeposito(donde) && metrosEntre(p, e.primero) > SEPARADOS_M
+    if (!seSeparo && !elOtroNuncaSeMovio) {
+      e.racha = null
+      continue
+    }
+    // Si el otro nunca se movió, lo suyo no sirve: se reemplaza su tramo entero. Si se separaron, desde
+    // la última vez que estaban juntos.
+    e.racha ??= { desde: p.ts, n: 0, frontera: elOtroNuncaSeMovio ? -Infinity : e.juntos!.ts }
+    e.racha.n++
+    if (e.racha.n >= SOSTENIDO_PUNTOS && p.ts - e.racha.desde >= SOSTENIDO_MS) cambiar(id, e.racha.frontera)
+  }
+  // La traza: de cada tramo, los puntos del celular que se seguía.
+  const traza: PuntoGps[] = []
+  tramos.forEach((t, k) => {
+    const hasta = tramos[k + 1]?.desde ?? Infinity
+    for (const p of crudosDe.get(t.id) ?? []) if (p.ts >= t.desde && p.ts < hasta) traza.push(p)
+  })
+  // Cada latido vale si es del celular que se seguía en ese momento.
+  let k = 0
+  const suyos = [...latidos]
+    .sort((a, b) => a.ts - b.ts)
+    .filter((l) => {
+      while (k + 1 < tramos.length && tramos[k + 1].desde <= l.ts) k++
+      const d = dispositivoDe(l)
+      return d === '' || d === tramos[k].id
+    })
+  return { puntos: traza, latidos: suyos, dispositivo: tramos[tramos.length - 1].id || null }
+}
+
 export function analizarRecorrido(e: EntradaAnalisis): ResultadoAnalisis {
   const aj = e.ajustes
   const citacion = instanteBA(e.fecha, e.inicioMin).getTime()
-  const { metros, validos: ps } = kmLimpios([...e.puntos].sort((a, b) => a.ts - b.ts))
+  const traza = trazaUnica(e.puntos, e.latidos, { huecoSeg: aj.huecoSeg, deposito: e.deposito, radioDepositoM: aj.radioDepositoM })
+  const crudos = traza.puntos
+  const { metros, validos: ps } = kmLimpios(crudos)
   const vel = velocidades(ps)
   const hitos: HitoSeguimiento[] = []
   const paradasGeo = e.paradas.filter((p) => p.lat != null && p.lng != null) as (ParadaSeguimiento & { lat: number; lng: number })[]
-  const latidos = [...e.latidos].sort((a, b) => a.ts - b.ts)
+  const latidos = [...traza.latidos].sort((a, b) => a.ts - b.ts)
 
-  // ── Zona de cada punto (depósito primero; si no, la parada más cercana dentro de su radio).
-  const zonas: Zona[] = ps.map((p) => {
-    if (e.deposito && metrosEntre(p, e.deposito) <= aj.radioDepositoM) return { tipo: 'deposito' }
+  // ── Zona de cada punto (depósito primero; si no, la parada más cercana dentro de su radio), con
+  // histéresis: para salir de una zona hay que alejarse más de lo que hizo falta para entrar (un punto
+  // con ruido a 105 m no corta la visita) y una parada vecina sólo le gana a la actual si queda
+  // claramente más cerca.
+  const porId = new Map(paradasGeo.map((q) => [q.id, q]))
+  const zonas: Zona[] = []
+  for (const p of ps) {
+    const previa = zonas.at(-1)
+    const dDep = e.deposito ? metrosEntre(p, e.deposito) : Infinity
     let mejor: { id: number; d: number } | null = null
     for (const q of paradasGeo) {
       const d = metrosEntre(p, q)
       if (d <= aj.radioParadaM && (!mejor || d < mejor.d)) mejor = { id: q.id, d }
     }
-    return mejor ? { tipo: 'parada', id: mejor.id } : { tipo: 'ruta' }
-  })
+    const margen = Math.max(25, (p.precision ?? 10) * 1.5)
+    let z: Zona
+    if (dDep <= aj.radioDepositoM) z = { tipo: 'deposito' }
+    // Saliendo del depósito el margen de la histéresis no se traga a un cliente que está ahí nomás:
+    // si el punto está en la geocerca de una parada y más cerca de ella, es la parada.
+    else if (previa?.tipo === 'deposito' && dDep <= aj.radioDepositoM * FACTOR_SALIDA && !(mejor != null && mejor.d + margen < dDep)) z = { tipo: 'deposito' }
+    else {
+      z = mejor ? { tipo: 'parada', id: mejor.id } : { tipo: 'ruta' }
+      const actual = previa?.tipo === 'parada' ? porId.get(previa.id) : undefined
+      if (previa?.tipo === 'parada' && actual) {
+        const dAct = metrosEntre(p, actual)
+        const otraMasCerca = mejor != null && mejor.id !== previa.id && mejor.d + margen < dAct
+        if (dAct <= aj.radioParadaM * FACTOR_SALIDA && !otraMasCerca) z = previa
+      }
+    }
+    zonas.push(z)
+  }
 
   // ── Corridas de puntos seguidos en la misma zona.
-  const corridas: Corrida[] = []
+  const crudas: Corrida[] = []
   for (let i = 0; i < ps.length; i++) {
-    const u = corridas.at(-1)
+    const u = crudas.at(-1)
     if (u && clave(u.zona) === clave(zonas[i])) u.i1 = i
-    else corridas.push({ zona: zonas[i], i0: i, i1: i })
+    else crudas.push({ zona: zonas[i], i0: i, i1: i })
+  }
+  // Salió un momento y volvió a la misma parada (o al depósito): es la misma estadía.
+  const corridas: Corrida[] = []
+  for (const c of crudas) {
+    const n = corridas.length
+    const medio = corridas[n - 1]
+    const antes = corridas[n - 2]
+    if (c.zona.tipo !== 'ruta' && medio?.zona.tipo === 'ruta' && antes && clave(antes.zona) === clave(c.zona) && ps[c.i0].ts - ps[antes.i1].ts <= REINGRESO_MS) {
+      for (let i = medio.i0; i <= medio.i1; i++) zonas[i] = c.zona
+      corridas.pop()
+      antes.i1 = c.i1
+    } else corridas.push({ ...c })
   }
   const dur = (c: Corrida) => ps[c.i1].ts - ps[c.i0].ts
   /** Salida de una corrida: el primer punto afuera (o null si sigue adentro). */
   const salidaDe = (c: Corrida) => (c.i1 + 1 < ps.length ? ps[c.i1 + 1].ts : null)
+  /** ¿Lo que marcó el chofer en esa parada cae en esta estadía (con unos minutos de margen)? */
+  const marcoAhi = (id: number, llegada: number, salida: number | null) => {
+    const p = e.paradas.find((x) => x.id === id)
+    const hasta = (salida ?? e.ahora) + MARGEN_BOTON_MS
+    return [p?.llegadaBoton, p?.salidaBoton].some((m) => m != null && m >= llegada - MARGEN_BOTON_MS && m <= hasta)
+  }
 
-  // ── Visitas a paradas: dentro de la geocerca y casi quieto más de ~1 minuto.
-  const visitas: VisitaAuto[] = []
+  // ── Visitas a paradas: dentro de la geocerca, casi quieto y unos minutos (visitaMinSeg), o lo que
+  // coincida con los botones. Mientras sigue ahí, alcanza con ~1 minuto sólo en la parada que le toca
+  // (la primera del plan que no está cerrada ni visitada): un semáforo a una cuadra de un cliente que
+  // viene después no se anuncia como "llegó a" mientras dura.
+  type Visita = VisitaAuto & { principal: boolean; coincide: boolean }
+  const visitas: Visita[] = []
   const enVisita = new Set<number>()
+  const enOrdenPlan = [...e.paradas].sort((a, b) => a.vuelta - b.vuelta || a.orden - b.orden)
+  const leToca = () => enOrdenPlan.find((p) => !estaCerradaTxt(p.estado) && !visitas.some((v) => v.paradaId === p.id && v.salida != null))?.id ?? null
   for (const c of corridas) {
     if (c.zona.tipo !== 'parada') continue
     const vs = vel.slice(c.i0, c.i1 + 1)
     const sigue = c.i1 === ps.length - 1 && !e.finReal
     const largo = dur(c) + (sigue ? Math.max(0, e.ahora - ps[c.i1].ts) : 0)
     if (largo < aj.quietoLlegadaSeg * 1000 || mediana(vs) > aj.velocidadQuietoMs) continue
-    for (let i = c.i0; i <= c.i1; i++) enVisita.add(i)
     // Todas las paradas cuya geocerca contiene el lugar donde se quedó (dos expresos pegados, por ejemplo).
     const centro = { lat: 0, lng: 0 }
     for (let i = c.i0; i <= c.i1; i++) {
@@ -411,33 +632,81 @@ export function analizarRecorrido(e: EntradaAnalisis): ResultadoAnalisis {
       centro.lng += ps[i].lng / (c.i1 - c.i0 + 1)
     }
     const ids = new Set([c.zona.id, ...paradasGeo.filter((q) => metrosEntre(centro, q) <= aj.radioParadaM).map((q) => q.id)])
+    const llegada = ps[c.i0].ts
     const salida = sigue ? null : salidaDe(c)
-    for (const id of ids) visitas.push({ paradaId: id, llegada: ps[c.i0].ts, salida, minutos: r1(minutos((salida ?? e.ahora) - ps[c.i0].ts)) })
+    const corta = largo < aj.visitaMinSeg * 1000
+    let alguna = false
+    for (const id of ids) {
+      const coincide = marcoAhi(id, llegada, salida)
+      if (corta && !coincide && !(sigue && id === leToca())) continue
+      alguna = true
+      visitas.push({ paradaId: id, llegada, salida, minutos: r1(minutos((salida ?? e.ahora) - llegada)), principal: id === c.zona.id, coincide })
+    }
+    if (alguna) for (let i = c.i0; i <= c.i1; i++) enVisita.add(i)
   }
-  // Una visita por parada: la primera que terminó (si no terminó ninguna, la que está en curso). Así una
-  // parada pegada a otra no cambia de horario cuando el camión se queda en la de al lado.
-  const visitaDe = new Map<number, VisitaAuto>()
+  // Una visita por parada: la que coincide con los botones; si no, una donde esa parada era la más
+  // cercana (así una parada pegada a otra no toma el horario de la de al lado) y, entre ésas, la más
+  // larga (quedarse un rato en el tránsito cerca de un cliente que viene después no le gana a la
+  // visita de verdad).
+  const puntaje = (v: Visita) => [v.coincide ? 1 : 0, v.principal ? 1 : 0, (v.salida ?? e.ahora) - v.llegada, -v.llegada]
+  const mejorQue = (a: Visita, b: Visita) => {
+    const [pa, pb] = [puntaje(a), puntaje(b)]
+    for (let k = 0; k < pa.length; k++) if (pa[k] !== pb[k]) return pa[k] > pb[k]
+    return false
+  }
+  const visitaDe = new Map<number, Visita>()
   for (const v of visitas) {
     const ya = visitaDe.get(v.paradaId)
-    if (!ya || (ya.salida == null && v.salida != null)) visitaDe.set(v.paradaId, v)
+    if (!ya || mejorQue(v, ya)) visitaDe.set(v.paradaId, v)
   }
 
   // ── Depósito: llegada a la citación, carga, salida de cada vuelta y regreso entre vueltas.
   const vueltas: VueltaReal[] = []
   let llegadaCitacion: number | null = null
+  /** No se puede medir la puntualidad: el GPS arrancó tarde (ya adentro del depósito, o afuera y entregando). */
+  let citacionSinDato = false
   let visitoAlgo = false
+  /** La vuelta (del plan) más alta de lo que visitó desde la última vez en el depósito. */
+  let vueltaVisitada = 0
   const enDeposito = new Set<number>()
+  const vueltaDe = (id: number) => e.paradas.find((p) => p.id === id)?.vuelta ?? 1
+  /** La carga se cuenta desde que llegó, pero no desde antes de la citación (esperar no es cargar). */
+  const carga = (llegada: number, salida: number | null) => r1(minutos(Math.max(0, (salida ?? e.ahora) - Math.max(llegada, citacion))))
   for (const c of corridas) {
-    if (c.zona.tipo === 'parada' && visitas.some((v) => v.llegada === ps[c.i0].ts)) visitoAlgo = true
+    if (c.zona.tipo === 'parada') {
+      for (const v of visitas) {
+        if (v.llegada !== ps[c.i0].ts) continue
+        visitoAlgo = true
+        vueltaVisitada = Math.max(vueltaVisitada, vueltaDe(v.paradaId))
+      }
+    }
     if (c.zona.tipo !== 'deposito') continue
     for (let i = c.i0; i <= c.i1; i++) enDeposito.add(i)
     const llegada = ps[c.i0].ts
     const salida = salidaDe(c)
     const actual = vueltas.at(-1)
     if (!actual) {
-      // Primera vez en el depósito: la llegada a la citación.
+      if (visitoAlgo) {
+        // El GPS arrancó afuera y ya entregó (prendió tarde la app): esto es el regreso de esa vuelta,
+        // no la llegada a la citación, que no se vio.
+        citacionSinDato = true
+        const n = Math.max(1, vueltaVisitada)
+        vueltas.push({ numero: n, llegadaDeposito: null, salida: null, regreso: llegada, cargaMin: null })
+        vueltas.push({ numero: n + 1, llegadaDeposito: llegada, salida, regreso: null, cargaMin: carga(llegada, salida) })
+        visitoAlgo = false
+        vueltaVisitada = 0
+        continue
+      }
+      // Primera vez en el depósito: la llegada a la citación. Si el GPS arrancó ya adentro y después de
+      // la citación, el primer punto es la llegada sólo si desde ahí se quedó por lo menos la carga del
+      // plan (tocó "Iniciar" al llegar). Si se fue antes (lo tocó al salir, o a mitad de la carga), no
+      // se sabe a qué hora llegó; mientras sigue cargando, todavía no se sabe.
       llegadaCitacion = llegada
-      vueltas.push({ numero: 1, llegadaDeposito: llegada, salida, regreso: null, cargaMin: salida ? r1(minutos(salida - llegada)) : r1(minutos(e.ahora - llegada)) })
+      if (c.i0 === 0 && llegada > citacion + aj.toleranciaCitacionMin * 60_000) {
+        const cargaPlan = e.cargasPlan?.[1] ?? e.cargaMin
+        if ((salida ?? e.ahora) - llegada < cargaPlan * 60_000) citacionSinDato = true
+      }
+      vueltas.push({ numero: 1, llegadaDeposito: llegada, salida, regreso: null, cargaMin: carga(llegada, salida) })
       continue
     }
     // Pasó por el depósito sin quedarse (o volvió antes de entregar nada): sigue la misma vuelta.
@@ -445,16 +714,19 @@ export function analizarRecorrido(e: EntradaAnalisis): ResultadoAnalisis {
     if (!visitoAlgo || largo < 2 * 60_000) {
       if (!visitoAlgo) {
         actual.salida = salida
-        actual.cargaMin = r1(minutos((salida ?? e.ahora) - (actual.llegadaDeposito ?? llegada)))
+        actual.cargaMin = carga(actual.llegadaDeposito ?? llegada, salida)
       }
       continue
     }
     actual.regreso = llegada
-    vueltas.push({ numero: actual.numero + 1, llegadaDeposito: llegada, salida, regreso: null, cargaMin: r1(minutos((salida ?? e.ahora) - llegada)) })
+    vueltas.push({ numero: actual.numero + 1, llegadaDeposito: llegada, salida, regreso: null, cargaMin: carga(llegada, salida) })
     visitoAlgo = false
+    vueltaVisitada = 0
   }
+  // Entregando sin haber pasado nunca por el depósito: el GPS arrancó afuera.
+  if (!vueltas.length && visitoAlgo) citacionSinDato = true
+  const puntualidadMin = llegadaCitacion != null && !citacionSinDato ? r1(minutos(llegadaCitacion - citacion)) : null
   if (llegadaCitacion != null) {
-    const v1 = vueltas[0]
     hitos.push({
       clave: 'deposito:llegada',
       tipo: 'llegada_deposito',
@@ -464,25 +736,25 @@ export function analizarRecorrido(e: EntradaAnalisis): ResultadoAnalisis {
       vuelta: 1,
       lat: e.deposito?.lat ?? null,
       lng: e.deposito?.lng ?? null,
-      datos: { puntualidadMin: r1(minutos(llegadaCitacion - citacion)), citacion, desdeElPrimerPunto: llegadaCitacion === ps[0]?.ts },
+      datos: { puntualidadMin, citacion, desdeElPrimerPunto: llegadaCitacion === ps[0]?.ts, ...(citacionSinDato ? { sinDato: true } : {}) },
     })
-    for (const v of vueltas) {
-      if (v.numero > 1 && v.llegadaDeposito != null) {
-        hitos.push({ clave: `deposito:regreso:${v.numero - 1}`, tipo: 'regreso_deposito', ts: v.llegadaDeposito, hasta: null, paradaId: null, vuelta: v.numero - 1, lat: e.deposito?.lat ?? null, lng: e.deposito?.lng ?? null, datos: {} })
-      }
-      if (v.salida != null) {
-        hitos.push({
-          clave: `deposito:salida:${v.numero}`,
-          tipo: 'salida_deposito',
-          ts: v.salida,
-          hasta: null,
-          paradaId: null,
-          vuelta: v.numero,
-          lat: e.deposito?.lat ?? null,
-          lng: e.deposito?.lng ?? null,
-          datos: { cargaMin: v.cargaMin, ...(v.numero === 1 ? { desdeCitacionMin: r1(minutos(v.salida - Math.max(citacion, v1.llegadaDeposito ?? citacion))) } : {}) },
-        })
-      }
+  }
+  for (const v of vueltas) {
+    if (v.numero > 1 && v.llegadaDeposito != null) {
+      hitos.push({ clave: `deposito:regreso:${v.numero - 1}`, tipo: 'regreso_deposito', ts: v.llegadaDeposito, hasta: null, paradaId: null, vuelta: v.numero - 1, lat: e.deposito?.lat ?? null, lng: e.deposito?.lng ?? null, datos: {} })
+    }
+    if (v.salida != null) {
+      hitos.push({
+        clave: `deposito:salida:${v.numero}`,
+        tipo: 'salida_deposito',
+        ts: v.salida,
+        hasta: null,
+        paradaId: null,
+        vuelta: v.numero,
+        lat: e.deposito?.lat ?? null,
+        lng: e.deposito?.lng ?? null,
+        datos: { cargaMin: v.cargaMin, ...(v.numero === 1 && v.llegadaDeposito != null ? { desdeCitacionMin: r1(minutos(v.salida - Math.max(citacion, v.llegadaDeposito))) } : {}) },
+      })
     }
   }
 
@@ -618,30 +890,34 @@ export function analizarRecorrido(e: EntradaAnalisis): ResultadoAnalisis {
     }
   }
 
-  // ── Huecos sin datos: ¿GPS apagado, app cerrada o sin señal?
-  const clasificarHueco = (desde: number, hasta: number): EstadoSeguimiento => {
-    const ls = latidos.filter((l) => l.ts > desde && l.ts <= hasta)
-    if (!ls.length) return hasta >= e.ahora - 1000 ? 'sin_senal' : 'app_cerrada'
+  // ── Huecos sin datos: ¿GPS apagado, app cerrada o sin señal? Cuenta todo lo que mandó el teléfono,
+  // también los puntos imprecisos que no sirven para el recorrido (bajo un techo, en la playa de un
+  // expreso): mientras lleguen, el teléfono y el GPS siguen andando.
+  const clasificar = (ls: LatidoGps[], vacio: EstadoSeguimiento): EstadoSeguimiento => {
+    if (!ls.length) return vacio
     if (ls.some((l) => l.gps === false)) return 'gps_apagado'
     if (ls.some((l) => l.primerPlano === false && l.app === 'web')) return 'app_cerrada'
-    return 'gps_apagado'
+    // Late y dice que el GPS está prendido: no consigue posición (no es que lo apagó).
+    return 'sin_senal'
   }
+  const senal = crudos.map((p) => p.ts)
   const huecos: { desde: number; hasta: number; estado: EstadoSeguimiento; enCurso: boolean }[] = []
-  for (let i = 1; i < ps.length; i++) {
-    if (ps[i].ts - ps[i - 1].ts > aj.huecoSeg * 1000) huecos.push({ desde: ps[i - 1].ts, hasta: ps[i].ts, estado: clasificarHueco(ps[i - 1].ts, ps[i].ts), enCurso: false })
+  for (let i = 1; i < senal.length; i++) {
+    const [desde, hasta] = [senal[i - 1], senal[i]]
+    if (hasta - desde > aj.huecoSeg * 1000) huecos.push({ desde, hasta, estado: clasificar(latidos.filter((l) => l.ts > desde && l.ts <= hasta), hasta >= e.ahora - 1000 ? 'sin_senal' : 'app_cerrada'), enCurso: false })
   }
   const ultimo = ps.at(-1) ?? null
+  const ultimaSenal = senal.at(-1) ?? null
   if (!e.finReal) {
-    const desde = ultimo?.ts ?? Math.max(citacion, latidos[0]?.ts ?? citacion)
-    if (e.ahora - desde > aj.huecoSeg * 1000 && (ultimo || latidos.length)) {
+    const desde = ultimaSenal ?? Math.max(citacion, latidos[0]?.ts ?? citacion)
+    if (e.ahora - desde > aj.huecoSeg * 1000 && (ultimaSenal != null || latidos.length)) {
       // En curso: lo dice el último latido (si es reciente).
       const reciente = latidos.filter((l) => l.ts > desde && e.ahora - l.ts <= aj.huecoSeg * 1000).at(-1)
-      const estado: EstadoSeguimiento = !reciente ? 'sin_senal' : reciente.gps === false ? 'gps_apagado' : reciente.primerPlano === false && reciente.app === 'web' ? 'app_cerrada' : 'gps_apagado'
-      huecos.push({ desde, hasta: e.ahora, estado, enCurso: true })
+      huecos.push({ desde, hasta: e.ahora, estado: clasificar(reciente ? [reciente] : [], 'sin_senal'), enCurso: true })
     }
   }
   for (const h of huecos) {
-    const p = ps.find((x) => x.ts === h.desde) ?? null
+    const p = crudos.find((x) => x.ts === h.desde) ?? null
     hitos.push({ clave: `hueco:${h.desde}`, tipo: h.estado === 'sin_senal' ? 'sin_senal' : h.estado === 'gps_apagado' ? 'gps_apagado' : 'app_cerrada', ts: h.desde, hasta: h.enCurso ? null : h.hasta, paradaId: null, vuelta: null, lat: p?.lat ?? null, lng: p?.lng ?? null, datos: { minutos: r1(minutos(h.hasta - h.desde)), sinDatos: true } })
   }
 
@@ -658,19 +934,20 @@ export function analizarRecorrido(e: EntradaAnalisis): ResultadoAnalisis {
     if (u && u.estado === s.estado && (u.paradaId ?? null) === (s.paradaId ?? null) && Math.abs(u.hasta - s.desde) < 1000) u.hasta = s.hasta
     else if (s.hasta > s.desde) segmentos.push(s)
   }
+  // Los huecos de antes del primer punto preciso (sólo llegaban imprecisos).
+  for (const h of huecos) if (h.desde < (ps[0]?.ts ?? Infinity)) agregar({ estado: h.estado, desde: h.desde, hasta: h.hasta })
   for (let i = 0; i < ps.length; i++) {
-    const hasta = i + 1 < ps.length ? ps[i + 1].ts : e.finReal ?? Math.min(e.ahora, ps[i].ts + aj.huecoSeg * 1000)
-    const hueco = huecos.find((h) => h.desde === ps[i].ts)
-    if (hueco) {
-      agregar({ ...estadoPunto(i), desde: ps[i].ts, hasta: ps[i].ts + 1000 })
-      agregar({ estado: hueco.estado, desde: hueco.desde, hasta: hueco.hasta })
-      continue
+    // Cada punto preciso vale hasta el siguiente (los imprecisos del medio no lo mueven); el último,
+    // mientras el teléfono siga mandando algo.
+    const finTramo = i + 1 < ps.length ? ps[i + 1].ts : (e.finReal ?? Math.min(e.ahora, Math.max(ps[i].ts, ultimaSenal ?? ps[i].ts) + aj.huecoSeg * 1000))
+    let desde = ps[i].ts
+    for (const h of huecos) {
+      if (h.desde < desde || h.desde >= finTramo) continue
+      agregar({ ...estadoPunto(i), desde, hasta: Math.max(h.desde, desde + 1000) })
+      agregar({ estado: h.estado, desde: h.desde, hasta: h.hasta })
+      desde = h.hasta
     }
-    agregar({ ...estadoPunto(i), desde: ps[i].ts, hasta: Math.max(hasta, ps[i].ts) })
-  }
-  if (!ultimo) {
-    const hueco = huecos.find((h) => h.enCurso)
-    if (hueco) agregar({ estado: hueco.estado, desde: hueco.desde, hasta: hueco.hasta })
+    if (finTramo > desde) agregar({ ...estadoPunto(i), desde, hasta: finTramo })
   }
   if (e.finReal && segmentos.length) agregar({ estado: 'terminada', desde: e.finReal, hasta: Math.max(e.finReal + 1000, e.ahora) })
 
@@ -692,9 +969,13 @@ export function analizarRecorrido(e: EntradaAnalisis): ResultadoAnalisis {
     }
   }
   let paradaActualId: number | null = null
-  if (estado === 'en_cliente' && ultimo) {
-    const z = zonas[ps.length - 1]
-    paradaActualId = z.tipo === 'parada' ? z.id : null
+  let paradaActualDesde: number | null = null
+  const ultimaCorrida = corridas.at(-1)
+  // En un cliente; o se quedó sin datos estando en uno (sigue ahí hasta que se sepa otra cosa).
+  const sinDatosEnCliente = huecos.some((h) => h.enCurso) && ultimaCorrida != null && enVisita.has(ultimaCorrida.i1)
+  if ((estado === 'en_cliente' || sinDatosEnCliente) && ultimaCorrida?.zona.tipo === 'parada') {
+    paradaActualId = ultimaCorrida.zona.id
+    paradaActualDesde = ps[ultimaCorrida.i0].ts
   }
 
   // ── Entregas fuera de secuencia (en el orden en que llegó, contra el del plan; misma vuelta).
@@ -781,17 +1062,20 @@ export function analizarRecorrido(e: EntradaAnalisis): ResultadoAnalisis {
   return {
     hitos,
     segmentos,
-    visitas: [...visitaDe.values()],
+    visitas: [...visitaDe.values()].map(({ paradaId, llegada, salida, minutos }) => ({ paradaId, llegada, salida, minutos })),
     vueltas,
     tramos,
     estado,
     estadoDesde,
     paradaActualId,
+    paradaActualDesde,
     ultimaPosicion: ultimo,
+    dispositivo: traza.dispositivo,
+    ultimoLatido: latidos.at(-1) ?? null,
     metros: Math.round(metros),
     velMaxKmh: Math.round(velMax * 3.6),
     velPromKmh: tMov > 30_000 ? Math.round((vMov / tMov) * 3.6 * 10) / 10 : 0,
-    citacion: { llegada: llegadaCitacion, puntualidadMin: llegadaCitacion != null ? r1(minutos(llegadaCitacion - citacion)) : null },
+    citacion: { llegada: llegadaCitacion, puntualidadMin, ...(citacionSinDato ? { sinDato: true } : {}) },
     detenido,
     desvio: desvioActual,
     exceso: excesoActual,
@@ -809,8 +1093,129 @@ export function minutoDelDia(fecha: string, ms: number): number {
 
 // ───────────────────────────── ETA en vivo ─────────────────────────────
 
-/** Un nodo de lo que falta: una parada o el depósito (volver a cargar / terminar ahí). */
-export type NodoEta = { tipo: 'parada'; id: number; atencionMin: number; ventanas: Ventana[]; etaPlan: number | null } | { tipo: 'deposito'; cargaMin: number }
+/**
+ * Un nodo de lo que falta: una parada o el depósito (volver a cargar / terminar ahí). `desde` (ms):
+ * la carga no empieza antes (la citación, si todavía no es la hora).
+ */
+export type NodoEta = { tipo: 'parada'; id: number; atencionMin: number; ventanas: Ventana[]; etaPlan: number | null } | { tipo: 'deposito'; cargaMin: number; desde?: number }
+
+/** Una parada como la necesita la ETA en vivo. */
+export type ParadaEta = {
+  id: number
+  vuelta: number
+  orden: number
+  lat: number | null
+  lng: number | null
+  estado: string
+  atencionMin: number
+  ventanas: Ventana[]
+  etaLlegada: number | null
+  llegadaBoton: number | null
+  salidaBoton: number | null
+  bultos: number
+}
+
+/** Minutos de carga de una vuelta: el mismo modelo que el plan (evaluar.ts). */
+export const cargaPlanificada = (cargaMin: number, cargaMinPorBulto: number, bultos: number) => cargaMin + cargaMinPorBulto * bultos
+
+/** Carga planificada de cada vuelta (número de vuelta → minutos) con los bultos de sus paradas. */
+export function cargasPorVuelta(cargaMin: number, cargaMinPorBulto: number, paradas: { vuelta: number; bultos: number }[]): Record<number, number> {
+  const bultos = new Map<number, number>()
+  for (const p of paradas) bultos.set(p.vuelta, (bultos.get(p.vuelta) ?? 0) + (Number(p.bultos) || 0))
+  return Object.fromEntries([...bultos].map(([v, b]) => [v, cargaPlanificada(cargaMin, cargaMinPorBulto, b)]))
+}
+
+/**
+ * Lo que le falta a una jornada, en orden, para la ETA en vivo: las paradas abiertas y el depósito
+ * (volver a cargar entre vueltas, la carga que falta si está cargando, y el final si termina ahí).
+ *
+ * - Una parada sale de lo que falta si el chofer la cerró, o si el GPS lo vio quedarse y irse y era
+ *   la que seguía en el orden (o se quedó por lo menos la mitad de lo que lleva atenderla): pasar
+ *   por al lado de un cliente que viene después no lo saca de la ETA.
+ * - Si la primera que falta es de una vuelta que todavía no cargó, antes va el depósito: el regreso
+ *   y la carga planificada de esa vuelta. Si está en el depósito cargando, la carga que le falta
+ *   (desde la citación si todavía no es la hora). Antes de la citación, si todavía no pasó por el
+ *   depósito, también: ir y cargar desde la citación.
+ * - "Todavía no cargó" se decide con las vueltas anteriores a esa, no con todo lo cerrado: una parada
+ *   de una vuelta posterior que se cerró antes de tiempo (un cliente que canceló) no la saltea.
+ */
+export function pendientesEta(d: {
+  paradas: ParadaEta[]
+  analisis: Pick<ResultadoAnalisis, 'visitas' | 'vueltas' | 'paradaActualId' | 'paradaActualDesde'>
+  deposito: { lat: number; lng: number } | null
+  finModo: FinModo
+  cargaMin: number
+  cargaMinPorBulto: number
+  /** Instante de la citación (ms): la carga de la primera vuelta no se cuenta desde antes. */
+  citacion: number
+  ahora: number
+}): { nodos: NodoEta[]; coords: { lat: number; lng: number }[]; enCliente: { llegada: number } | null } {
+  const r = d.analisis
+  const enOrden = [...d.paradas].sort((a, b) => a.vuelta - b.vuelta || a.orden - b.orden)
+  const cargas = cargasPorVuelta(d.cargaMin, d.cargaMinPorBulto, enOrden)
+  const cargaDe = (vuelta: number) => cargas[vuelta] ?? d.cargaMin
+  const visita = new Map(r.visitas.map((v) => [v.paradaId, v]))
+
+  const hechas = new Set<number>()
+  let faltaAntes = false
+  for (const p of enOrden) {
+    const v = visita.get(p.id)
+    const porGps = v?.salida != null && (!faltaAntes || v.minutos >= Math.max(3, p.atencionMin / 2))
+    if (estaCerradaTxt(p.estado) || porGps) hechas.add(p.id)
+    else faltaAntes = true
+  }
+  const abiertas = enOrden.filter((p) => !hechas.has(p.id))
+  // Si está en una parada (GPS o botón), va primero.
+  const actual = abiertas.find((p) => p.id === r.paradaActualId) ?? abiertas.find((p) => p.estado === 'en_destino') ?? null
+  const orden = actual ? [actual, ...abiertas.filter((p) => p.id !== actual.id)] : abiertas
+  const enCliente = actual ? { llegada: (r.paradaActualId === actual.id ? r.paradaActualDesde : null) ?? actual.llegadaBoton ?? visita.get(actual.id)?.llegada ?? d.ahora } : null
+
+  const nodos: NodoEta[] = []
+  const coords: { lat: number; lng: number }[] = []
+  const deposito = (cargaMin: number, desde?: number) => {
+    if (!d.deposito) return
+    nodos.push(desde != null ? { tipo: 'deposito', cargaMin, desde } : { tipo: 'deposito', cargaMin })
+    coords.push(d.deposito)
+  }
+
+  // ¿Le falta pasar por el depósito antes de la primera?
+  const primera = orden[0]
+  if (primera && !actual) {
+    // Cuándo terminó las vueltas anteriores: lo que dice el GPS, si no el botón. Una parada sin
+    // entregar que no se visitó (canceló el cliente) no dice nada de dónde anda el camión.
+    const cierre = (p: ParadaEta) => visita.get(p.id)?.salida ?? (p.estado === 'no_entregada' ? 0 : (p.salidaBoton ?? 0))
+    const anteriores = enOrden.filter((p) => p.vuelta < primera.vuelta)
+    const terminoAnteriores = Math.max(0, ...anteriores.map(cierre))
+    const ultima = r.vueltas.at(-1)
+    if (ultima?.llegadaDeposito != null && ultima.salida == null) {
+      // Está en el depósito: le falta lo que queda de la carga de esa vuelta, contada desde la
+      // citación. Salvo que haya vuelto a mitad de la vuelta: ya había salido a hacerla (después de
+      // terminar las anteriores; en la primera, cualquier salida).
+      const salioAntes = r.vueltas.at(-2)?.salida ?? null
+      const volvioAMitad = salioAntes != null && (!anteriores.length || (terminoAnteriores > 0 && salioAntes >= terminoAnteriores))
+      if (!volvioAMitad) {
+        const desde = Math.max(ultima.llegadaDeposito, d.citacion)
+        deposito(Math.max(0, cargaDe(primera.vuelta) - Math.max(0, d.ahora - desde) / 60_000), desde)
+      }
+    } else if (anteriores.length) {
+      // Terminó la vuelta anterior y no volvió a cargar después: vuelve al depósito y carga.
+      if (!(ultima?.salida != null && ultima.salida >= terminoAnteriores)) deposito(cargaDe(primera.vuelta))
+    } else if (!r.vueltas.length && d.ahora < d.citacion) {
+      // Prendió la app en camino al depósito, antes de la citación: va y carga desde la citación.
+      deposito(cargaDe(primera.vuelta), d.citacion)
+    }
+  }
+  let vuelta = primera?.vuelta ?? null
+  for (const p of orden) {
+    if (p.lat == null || p.lng == null) continue
+    if (vuelta != null && p.vuelta !== vuelta) deposito(cargaDe(p.vuelta))
+    vuelta = p.vuelta
+    nodos.push({ tipo: 'parada', id: p.id, atencionMin: p.atencionMin, ventanas: p.ventanas, etaPlan: p.etaLlegada })
+    coords.push({ lat: p.lat, lng: p.lng })
+  }
+  if (d.finModo === 'deposito') deposito(0)
+  return { nodos, coords, enCliente }
+}
 
 export type EtaParada = { id: number; llegada: number; salida: number; atrasoMin: number | null; fueraDeVentana: boolean }
 
@@ -854,6 +1259,7 @@ export function calcularEtaVivo(d: {
       t += manejo({ duracion: [[0, libre], [libre, 0]], distancia: [[0, 0], [0, 0]] }, d.trafico, 0, 1, t)
     }
     if (n.tipo === 'deposito') {
+      if (n.desde != null) t = Math.max(t, aMin(n.desde))
       t += n.cargaMin
       return
     }
@@ -897,7 +1303,7 @@ export type ResumenSeguimiento = {
   metros: number
   velMaxKmh: number
   velPromKmh: number
-  citacion: { llegada: number | null; puntualidadMin: number | null }
+  citacion: Citacion
   vueltas: VueltaReal[]
   detenido: ResultadoAnalisis['detenido']
   desvio: ResultadoAnalisis['desvio']

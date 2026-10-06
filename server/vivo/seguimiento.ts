@@ -17,23 +17,25 @@ import type { Contexto } from '../contexto'
 import { config as tablaConfig, depositos, destinos, hitos, jornadas, latidos, paradas, pedidos, planes, posiciones } from '../db/schema'
 import { atencionEstimada, leerParametros, type Parametros } from '../parametros'
 import { enSegundoPlano } from '../trabajos'
-import { calcularAlertas, CERRADAS, proyectar, type AlertaVivo, type NivelAlerta } from '../../shared/chofer'
+import { calcularAlertas, proyectar, type AlertaVivo, type NivelAlerta } from '../../shared/chofer'
 import {
   AJUSTES_SEGUIMIENTO,
   analizarRecorrido,
   calcularEtaVivo,
+  cargasPorVuelta,
   metrosEntre,
   type AjustesSeguimiento,
   type EtaVivo,
   type HitoSeguimiento,
   type LatidoGps,
-  type NodoEta,
+  pendientesEta,
   type ParadaSeguimiento,
   type PuntoGps,
   type ResultadoAnalisis,
   type ResumenSeguimiento,
 } from '../../shared/seguimiento'
 import type { FinModo, RedondeoExtra, Ventana } from '../../shared/optimizador/tipos'
+import { instanteBA } from '../../shared/tiempo'
 import type { Executor } from '../db/client'
 
 // ───────────────────────────── Ajustes (config 'seguimiento') ─────────────────────────────
@@ -43,6 +45,7 @@ export const esquemaAjustes = z
     radioDepositoM: z.number().min(30).max(3000),
     radioParadaM: z.number().min(20).max(1000),
     quietoLlegadaSeg: z.number().min(10).max(900),
+    visitaMinSeg: z.number().min(30).max(1800),
     velocidadQuietoMs: z.number().min(0.5).max(8),
     paradaNoPlanificadaMin: z.number().min(1).max(60),
     desvioM: z.number().min(100).max(5000),
@@ -73,7 +76,7 @@ export async function guardarAjustes(db: Executor, cambios: Partial<AjustesSegui
 
 // ───────────────────────────── Tipos internos ─────────────────────────────
 
-type ParadaCtx = ParadaSeguimiento & { atencionMin: number; ventanas: Ventana[] }
+type ParadaCtx = ParadaSeguimiento & { atencionMin: number; ventanas: Ventana[]; bultos: number }
 
 type JornadaCtx = {
   id: number
@@ -81,6 +84,7 @@ type JornadaCtx = {
   estado: string
   inicioMin: number
   cargaMin: number
+  cargaMinPorBulto: number
   pagasMin: number
   finModo: FinModo
   redondeo: RedondeoExtra
@@ -109,12 +113,19 @@ export type RutaViva = {
 
 type Cache = {
   ctx: JornadaCtx | null
+  /** Sube cada vez que se invalida ctx: lo leído mientras tanto no se guarda (puede ser de antes). */
+  versionCtx: number
   puntos: PuntoGps[] | null
   latidos: LatidoGps[] | null
+  /** Lo que llega mientras puntos/latidos todavía no se leyeron de la base: se suma al terminar de leer. */
+  puntosPendientes: PuntoGps[]
+  latidosPendientes: LatidoGps[]
   guardados: Map<string, string> | null
   autos: Map<number, string> | null
   ruta: RutaViva | null
   resumen: ResumenSeguimiento | null
+  /** El celular cuya traza se sigue (null = uno solo, o no se sabe todavía). */
+  principal: string | null
   ultimoAnalisis: number
   ultimaEscritura: number
   timer: ReturnType<typeof setTimeout> | null
@@ -125,12 +136,16 @@ type Cache = {
 
 const nuevaCache = (): Cache => ({
   ctx: null,
+  versionCtx: 0,
   puntos: null,
   latidos: null,
+  puntosPendientes: [],
+  latidosPendientes: [],
   guardados: null,
   autos: null,
   ruta: null,
   resumen: null,
+  principal: null,
   ultimoAnalisis: 0,
   ultimaEscritura: 0,
   timer: null,
@@ -144,6 +159,9 @@ const HITOS_AVISADOS = new Set(['llegada_deposito', 'salida_deposito', 'regreso_
 
 const ORDEN_NIVEL: Record<NivelAlerta, number> = { info: 0, atencion: 1, grave: 2 }
 
+/** Puntos por consulta al motor para el manejo de la ruta viva. */
+const MAX_PUNTOS_RUTA = 25
+
 // ───────────────────────────── El servicio ─────────────────────────────
 
 export class Seguimiento {
@@ -151,8 +169,16 @@ export class Seguimiento {
   private ajustes: AjustesSeguimiento = AJUSTES_SEGUIMIENTO
   private ajustesLeidos = 0
   private parametros: Parametros | null = null
-  /** Alertas activas por clave (para avisar una sola vez, o cuando se agravan). */
-  private activas = new Map<string, NivelAlerta>()
+  /**
+   * Alertas activas por clave (para avisar una sola vez, o cuando se agravan): el nivel más alto que
+   * se avisó y la última vez que apareció.
+   */
+  private activas = new Map<string, { nivel: NivelAlerta; visto: number }>()
+  /**
+   * Una alerta se da por terminada recién cuando no aparece durante esto: un atraso que ronda los 20
+   * minutos (21, 19, 22…) o una extra en el borde del redondeo no se vuelven a avisar a cada rato.
+   */
+  finAlertaMs = 5 * 60_000
   // Ruteador: de a una consulta por vez, con pausa entre consultas.
   private colaRutas = new Map<number, () => Promise<void>>()
   private ruteando = false
@@ -167,7 +193,10 @@ export class Seguimiento {
       if (e.tipo === 'parada' || e.tipo === 'jornada') {
         const id = (e.datos as { jornadaId: number }).jornadaId
         const c = this.caches.get(id)
-        if (c) c.ctx = null
+        if (c) {
+          c.ctx = null
+          c.versionCtx++
+        }
         this.programar(id)
       }
     })
@@ -183,18 +212,22 @@ export class Seguimiento {
     return c
   }
 
-  /** Llegaron posiciones nuevas (ya guardadas). */
+  /**
+   * Llegaron posiciones nuevas (ya guardadas). Si todavía no se leyeron las de la jornada, quedan
+   * aparte y se suman al terminar de leer: con PostgreSQL (pool) un lote puede confirmarse después
+   * de la foto de esa lectura y avisar antes de que vuelva, y no estaría ni en la lectura ni en memoria.
+   */
   posiciones(jornadaId: number, nuevas: PuntoGps[]) {
     const c = this.cache(jornadaId)
-    if (c.puntos) {
-      for (const p of nuevas) insertarOrdenado(c.puntos, p)
-    }
+    if (c.puntos) for (const p of nuevas) insertarOrdenado(c.puntos, p)
+    else c.puntosPendientes.push(...nuevas)
     this.programar(jornadaId)
   }
 
   latido(jornadaId: number, l: LatidoGps) {
     const c = this.cache(jornadaId)
     if (c.latidos) insertarOrdenado(c.latidos, l)
+    else c.latidosPendientes.push(l)
     this.programar(jornadaId)
   }
 
@@ -216,6 +249,15 @@ export class Seguimiento {
 
   ajustesActuales(): AjustesSeguimiento {
     return this.ajustes
+  }
+
+  /**
+   * ¿Este celular es el que se sigue en la jornada? (Si todavía no se sabe, sí.) Lo de otro celular
+   * se guarda igual, pero no se muestra como la posición del camión.
+   */
+  esPrincipal(jornadaId: number, dispositivo: string | null | undefined): boolean {
+    const p = this.caches.get(jornadaId)?.principal
+    return !p || !dispositivo || p === dispositivo
   }
 
   resumen(jornadaId: number): ResumenSeguimiento | null {
@@ -257,20 +299,32 @@ export class Seguimiento {
       this.parametros = await leerParametros(db)
       this.ajustesLeidos = Date.now()
     }
-    c.ctx ??= await this.cargarJornada(id)
-    if (!c.ctx) return
-    const j = c.ctx
+    let j = c.ctx
+    if (!j) {
+      // Si un botón del chofer la invalida mientras se lee (otra conexión del pool confirma después de
+      // esta lectura), lo leído puede ser de antes: se usa en esta pasada pero no se guarda, y se lee
+      // de nuevo en la próxima.
+      const version = c.versionCtx
+      j = await this.cargarJornada(id)
+      if (!j) return
+      if (c.versionCtx === version) c.ctx = j
+      else c.otraVez = true
+    }
     if (!c.puntos) {
       const filas = await db
-        .select({ ts: posiciones.ts, lat: posiciones.lat, lng: posiciones.lng, precision: posiciones.precision, velocidad: posiciones.velocidad, rumbo: posiciones.rumbo, bateria: posiciones.bateria, recibido: posiciones.recibido })
+        .select({ ts: posiciones.ts, lat: posiciones.lat, lng: posiciones.lng, precision: posiciones.precision, velocidad: posiciones.velocidad, rumbo: posiciones.rumbo, bateria: posiciones.bateria, recibido: posiciones.recibido, dispositivo: posiciones.dispositivo })
         .from(posiciones)
         .where(eq(posiciones.jornadaId, id))
         .orderBy(asc(posiciones.ts))
-      c.puntos = filas.map((f) => ({ ...f, ts: f.ts.getTime(), recibido: f.recibido.getTime() }))
+      const puntos: PuntoGps[] = filas.map((f) => ({ ...f, ts: f.ts.getTime(), recibido: f.recibido.getTime() }))
+      for (const p of c.puntosPendientes.splice(0)) insertarOrdenado(puntos, p)
+      c.puntos = puntos
     }
     if (!c.latidos) {
       const filas = await db.select().from(latidos).where(eq(latidos.jornadaId, id)).orderBy(asc(latidos.ts))
-      c.latidos = filas.map((l) => ({ ts: l.ts.getTime(), gps: l.gps, primerPlano: l.primerPlano, bateria: l.bateria, red: l.red, app: l.app, cargando: l.cargando }))
+      const ls: LatidoGps[] = filas.map((l) => ({ ts: l.ts.getTime(), gps: l.gps, primerPlano: l.primerPlano, bateria: l.bateria, red: l.red, app: l.app, cargando: l.cargando, dispositivo: l.dispositivo }))
+      for (const l of c.latidosPendientes.splice(0)) insertarOrdenado(ls, l)
+      c.latidos = ls
     }
     if (!c.guardados) {
       const filas = await db.select().from(hitos).where(and(eq(hitos.jornadaId, id), eq(hitos.origen, 'auto')))
@@ -284,6 +338,7 @@ export class Seguimiento {
       fecha: j.fecha,
       inicioMin: j.inicioMin,
       cargaMin: j.cargaMin,
+      cargasPlan: cargasPorVuelta(j.cargaMin, j.cargaMinPorBulto, j.paradas),
       deposito: j.deposito,
       paradas: j.paradas,
       planGeometria: j.planGeometria,
@@ -333,7 +388,9 @@ export class Seguimiento {
 
     // ── ETA en vivo y la ruta por las calles.
     const eta = this.etaVivo(id, c, j, r, ahora)
-    const ultimoLatido = c.latidos.at(-1) ?? null
+    // El último latido del celular que se sigue (con dos, la batería no salta entre uno y otro).
+    const ultimoLatido = r.ultimoLatido
+    c.principal = r.dispositivo
     const ultimaSenal = Math.max(r.ultimaPosicion?.recibido ?? r.ultimaPosicion?.ts ?? 0, ultimoLatido?.ts ?? 0) || null
     const resumen: ResumenSeguimiento = {
       calculado: ahora,
@@ -371,60 +428,53 @@ export class Seguimiento {
     this.publicarAlertas(id, this.alertasDe(j, resumen, ahora))
   }
 
-  /** Alertas de una jornada con lo que dice el seguimiento. */
+  /** Alertas de una jornada con lo que dice el seguimiento (las mismas que calcula estadoVivo). */
   alertasDe(j: JornadaCtx, s: ResumenSeguimiento, ahora: number): AlertaVivo[] {
-    const proy = proyectar(
-      {
-        fecha: j.fecha,
-        estado: j.estado as never,
-        inicioMin: j.inicioMin,
-        pagasMin: j.pagasMin,
-        redondeo: j.redondeo,
-        costoHoraExtra: j.costoHoraExtra,
-        inicioReal: j.inicioReal ? new Date(j.inicioReal) : null,
-        finReal: j.finReal ? new Date(j.finReal) : null,
-        planFin: j.planFin,
-        paradas: j.paradas.map((p) => ({ ...p, llegadaReal: p.llegadaBoton ? new Date(p.llegadaBoton) : null, salidaReal: p.salidaBoton ? new Date(p.salidaBoton) : null })),
-      },
-      new Date(ahora),
-    )
+    const datos = {
+      fecha: j.fecha,
+      estado: j.estado as never,
+      inicioMin: j.inicioMin,
+      pagasMin: j.pagasMin,
+      redondeo: j.redondeo,
+      costoHoraExtra: j.costoHoraExtra,
+      inicioReal: j.inicioReal ? new Date(j.inicioReal) : null,
+      finReal: j.finReal ? new Date(j.finReal) : null,
+      planFin: j.planFin,
+      paradas: j.paradas.map((p) => ({ ...p, llegadaReal: p.llegadaBoton ? new Date(p.llegadaBoton) : null, salidaReal: p.salidaBoton ? new Date(p.salidaBoton) : null })),
+    }
     return calcularAlertas(
       {
-        fecha: j.fecha,
-        estado: j.estado as never,
-        inicioMin: j.inicioMin,
-        pagasMin: j.pagasMin,
-        redondeo: j.redondeo,
-        costoHoraExtra: j.costoHoraExtra,
-        inicioReal: j.inicioReal ? new Date(j.inicioReal) : null,
-        finReal: j.finReal ? new Date(j.finReal) : null,
-        planFin: j.planFin,
-        paradas: [],
+        ...datos,
         jornadaId: j.id,
-        proyeccion: proy,
+        proyeccion: proyectar(datos, new Date(ahora)),
         posiciones: [],
-        ultimoContacto: null,
+        ultimoContacto: s.ultimaSenal ? new Date(s.ultimaSenal) : null,
         deposito: j.deposito,
         seguimiento: s,
         ajustes: this.ajustes,
         cargaMin: j.cargaMin,
+        cargasPlan: cargasPorVuelta(j.cargaMin, j.cargaMinPorBulto, j.paradas),
       },
       new Date(ahora),
     )
   }
 
-  /** Avisa por el bus las alertas nuevas de una jornada (o las que se agravaron). */
-  publicarAlertas(jornadaId: number, alertas: AlertaVivo[]) {
+  /**
+   * Avisa por el bus las alertas nuevas de una jornada (o las que se agravaron por encima de lo que ya
+   * se avisó). Con histéresis: una alerta que falta en una pasada sigue activa hasta `finAlertaMs`
+   * sin aparecer, así no se vuelve a avisar cada vez que el valor cruza el umbral.
+   */
+  publicarAlertas(jornadaId: number, alertas: AlertaVivo[], ahora = Date.now()) {
     const vistas = new Set<string>()
     for (const a of alertas) {
       vistas.add(a.clave)
       const antes = this.activas.get(a.clave)
-      if (antes == null || ORDEN_NIVEL[a.nivel] > ORDEN_NIVEL[antes]) {
-        this.ctx.bus.publicar({ canal: 'vivo', tipo: 'alerta', datos: { jornadaId, nivel: a.nivel, texto: a.texto, ts: new Date().toISOString(), tipo: a.tipo, clave: a.clave } })
-      }
-      this.activas.set(a.clave, a.nivel)
+      if (antes == null || ORDEN_NIVEL[a.nivel] > ORDEN_NIVEL[antes.nivel]) {
+        this.ctx.bus.publicar({ canal: 'vivo', tipo: 'alerta', datos: { jornadaId, nivel: a.nivel, texto: a.texto, ts: new Date(ahora).toISOString(), tipo: a.tipo, clave: a.clave } })
+        this.activas.set(a.clave, { nivel: a.nivel, visto: ahora })
+      } else antes.visto = ahora
     }
-    for (const k of [...this.activas.keys()]) if (k.startsWith(`${jornadaId}:`) && !vistas.has(k)) this.activas.delete(k)
+    for (const [k, v] of this.activas) if (k.startsWith(`${jornadaId}:`) && !vistas.has(k) && ahora - v.visto >= this.finAlertaMs) this.activas.delete(k)
   }
 
   /** Libera la memoria de las jornadas que nadie miró en un rato. */
@@ -437,29 +487,18 @@ export class Seguimiento {
   private etaVivo(id: number, c: Cache, j: JornadaCtx, r: ResultadoAnalisis, ahora: number): EtaVivo | null {
     if (j.finReal || j.estado === 'terminada' || !r.ultimaPosicion) return null
     const pos = r.ultimaPosicion
-    // Lo que falta: sin cerrar con los botones y sin una visita ya terminada según el GPS (si se fue sin marcar, no vuelve).
-    const visitadas = new Set(r.visitas.filter((v) => v.salida != null).map((v) => v.paradaId))
-    const abiertas = j.paradas.filter((p) => !(CERRADAS as readonly string[]).includes(p.estado) && !visitadas.has(p.id))
-    // Si está en una parada (GPS o botón), va primero.
-    const actual = abiertas.find((p) => p.id === r.paradaActualId) ?? abiertas.find((p) => p.estado === 'en_destino')
-    const orden = actual ? [actual, ...abiertas.filter((p) => p.id !== actual.id)] : abiertas
-    const nodos: NodoEta[] = []
-    const coords: { lat: number; lng: number }[] = []
-    let vuelta = orden[0]?.vuelta ?? null
-    for (const p of orden) {
-      if (p.lat == null || p.lng == null) continue
-      if (vuelta != null && p.vuelta !== vuelta && j.deposito) {
-        nodos.push({ tipo: 'deposito', cargaMin: j.cargaMin })
-        coords.push(j.deposito)
-      }
-      vuelta = p.vuelta
-      nodos.push({ tipo: 'parada', id: p.id, atencionMin: p.atencionMin, ventanas: p.ventanas, etaPlan: p.etaLlegada })
-      coords.push({ lat: p.lat, lng: p.lng })
-    }
-    if (j.finModo === 'deposito' && j.deposito) {
-      nodos.push({ tipo: 'deposito', cargaMin: 0 })
-      coords.push(j.deposito)
-    }
+    // Lo que falta, con el depósito donde corresponde (regreso y carga entre vueltas, la carga que le
+    // queda si está cargando, el final si termina ahí).
+    const { nodos, coords, enCliente } = pendientesEta({
+      paradas: j.paradas,
+      analisis: r,
+      deposito: j.deposito,
+      finModo: j.finModo,
+      cargaMin: j.cargaMin,
+      cargaMinPorBulto: j.cargaMinPorBulto,
+      citacion: instanteBA(j.fecha, j.inicioMin).getTime(),
+      ahora,
+    })
     if (!nodos.length) return null
     const clave = nodos.map((n) => (n.tipo === 'parada' ? n.id : 'd')).join(',')
 
@@ -469,19 +508,17 @@ export class Seguimiento {
     const vieja = ruta ? ahora - ruta.calculado > 120_000 && metrosEntre(pos, ruta.origen) > 150 : true
     if (!ruta || ruta.clave !== clave || lejosDeLaRuta || vieja) this.pedirRuta(id, pos, coords, clave)
 
+    // Mientras llega la del ruteador (o si le faltara algún tramo): línea recta × rodeo a 32 km/h.
+    const puntos = [pos, ...coords]
+    const estimado = (i: number) => (metrosEntre(puntos[i], puntos[i + 1]) * 1.35) / (32_000 / 3600)
     let segundos: number[]
     if (ruta && ruta.clave === clave) {
-      segundos = [...ruta.segundos]
+      segundos = coords.map((_, i) => ruta.segundos[i] ?? estimado(i))
       // Primer tramo: lo que le falta por la ruta hasta la primera parada (se mueve con cada posición).
       const total = ruta.acum[ruta.idxPrimera] || 1
       const falta = Math.max(0, total - avanceEnRuta(pos, ruta))
-      segundos[0] = ruta.segundos[0] * Math.min(1.5, falta / total)
-    } else {
-      // Mientras llega la del ruteador: línea recta × rodeo a 32 km/h.
-      const puntos = [pos, ...coords]
-      segundos = coords.map((_, i) => (metrosEntre(puntos[i], puntos[i + 1]) * 1.35) / (32_000 / 3600))
-    }
-    const enCliente = actual && (r.paradaActualId === actual.id || actual.estado === 'en_destino') ? { llegada: r.visitas.find((v) => v.paradaId === actual.id)?.llegada ?? actual.llegadaBoton ?? ahora } : null
+      segundos[0] = segundos[0] * Math.min(1.5, falta / total)
+    } else segundos = coords.map((_, i) => estimado(i))
     return calcularEtaVivo({
       ahora,
       fecha: j.fecha,
@@ -499,9 +536,15 @@ export class Seguimiento {
 
   private pedirRuta(id: number, pos: { lat: number; lng: number }, coords: { lat: number; lng: number }[], clave: string) {
     this.colaRutas.set(id, async () => {
-      const puntos = [{ lat: pos.lat, lng: pos.lng }, ...coords].slice(0, 25)
-      const m = await this.ctx.motor.matriz(puntos)
-      const segundos = puntos.slice(1).map((_, i) => m.duracion[i][i + 1] ?? 0)
+      const puntos = [{ lat: pos.lat, lng: pos.lng }, ...coords]
+      // El manejo de cada tramo, de a bloques de 25 puntos (lo que entra en una consulta) que se pisan
+      // en uno: con 30 paradas y 2 vueltas, los tramos del 25 en adelante también tienen su manejo.
+      const segundos: number[] = []
+      for (let i = 0; i < puntos.length - 1; i += MAX_PUNTOS_RUTA - 1) {
+        const bloque = puntos.slice(i, i + MAX_PUNTOS_RUTA)
+        const m = await this.ctx.motor.matriz(bloque)
+        for (let k = 0; k < bloque.length - 1; k++) segundos.push(m.duracion[k][k + 1] ?? 0)
+      }
       // La línea por las calles hasta las próximas paradas (no hace falta todo el día).
       const geometria = await this.ctx.motor.geometria(puntos.slice(0, Math.min(puntos.length, 8)))
       const acum = [0]
@@ -575,6 +618,7 @@ export class Seguimiento {
       estado: j.estado,
       inicioMin: j.inicioMin,
       cargaMin: j.cargaMin,
+      cargaMinPorBulto: j.cargaMinPorBulto,
       pagasMin: j.pagasMin,
       finModo: j.finModo,
       redondeo: j.redondeo,
@@ -602,6 +646,7 @@ export class Seguimiento {
           metrosPlan: pp?.metros ?? null,
           atencionMin: d.atencionMin ?? d.atencionAprendidaMin ?? atencionEstimada(prm, Number(bultos), d.esExpreso),
           ventanas: d.ventanas,
+          bultos: Number(bultos),
           auto: p.llegadaAuto ? `${p.llegadaAuto.getTime()}|${p.salidaAuto?.getTime() ?? ''}` : '',
         }
       }),
@@ -615,11 +660,11 @@ function firma(...xs: unknown[]): string {
   return JSON.stringify(xs)
 }
 
-/** Inserta manteniendo el orden por ts (lo más común: al final) y sin repetir. */
-function insertarOrdenado<T extends { ts: number }>(arr: T[], x: T) {
+/** Inserta manteniendo el orden por ts (lo más común: al final) y sin repetir (mismo celular y misma hora). */
+function insertarOrdenado<T extends { ts: number; dispositivo?: string | null }>(arr: T[], x: T) {
   let i = arr.length
   while (i > 0 && arr[i - 1].ts > x.ts) i--
-  if (i > 0 && arr[i - 1].ts === x.ts) return
+  for (let k = i - 1; k >= 0 && arr[k].ts === x.ts; k--) if ((arr[k].dispositivo ?? '') === (x.dispositivo ?? '')) return
   arr.splice(i, 0, x)
 }
 

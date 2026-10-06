@@ -608,6 +608,8 @@ export type DatosAlertas = DatosProyeccion & {
   seguimiento?: ResumenLiviano | null
   ajustes?: AjustesSeguimiento
   cargaMin?: number
+  /** Carga planificada de cada vuelta en minutos (con la parte por bulto): ver cargasPorVuelta. */
+  cargasPlan?: Record<number, number>
 }
 
 const fmtMin = (m: number) => {
@@ -674,30 +676,43 @@ function alertasConSeguimiento(d: DatosAlertas, s: ResumenLiviano, ahora: Date, 
   const citacion = instanteBA(d.fecha, d.inicioMin).getTime()
   const v1 = s.vueltas[0]
 
-  // Citación: no llegó, o llegó tarde (se avisa hasta media hora después de salir).
-  if (s.citacion.llegada == null && !s.vueltas.length && t - citacion > aj.toleranciaCitacionMin * 60_000 && s.estado !== 'manejando' && s.estado !== 'en_cliente') {
+  // Citación: no llegó, o llegó tarde (se avisa hasta media hora después de salir). Si el GPS arrancó
+  // tarde (el chofer tocó "Iniciar" al salir, o ya estaba entregando) no se sabe: no se avisa.
+  const noLlego = s.citacion.llegada == null && !s.vueltas.length && t - citacion > aj.toleranciaCitacionMin * 60_000 && s.estado !== 'manejando' && s.estado !== 'en_cliente' && !d.paradas.some((x) => estaCerrada(x.estado))
+  const llegoTarde = s.citacion.puntualidadMin != null && s.citacion.puntualidadMin > aj.toleranciaCitacionMin && (!v1?.salida || t - v1.salida < 30 * 60_000)
+  if (s.citacion.sinDato) {
+    // No se puede saber.
+  } else if (noLlego) {
     add('tarde_citacion', 'atencion', `Citado a las ${hhmmCorto(d.inicioMin)}: no se registró la llegada al depósito`)
-  } else if (s.citacion.puntualidadMin != null && s.citacion.puntualidadMin > aj.toleranciaCitacionMin && (!v1?.salida || t - v1.salida < 30 * 60_000)) {
+  } else if (llegoTarde && s.citacion.puntualidadMin != null) {
     add('tarde_citacion', s.citacion.puntualidadMin > 30 ? 'grave' : 'atencion', `Llegó ${fmtMin(s.citacion.puntualidadMin)} tarde a la citación (${hhmmCorto(d.inicioMin)})`, desde(s.citacion.llegada))
   }
 
-  // Carga más larga de lo normal (la que está en curso, o la última hasta media hora después).
-  const cargaPlan = d.cargaMin ?? 45
+  // Carga más larga de lo normal (la que está en curso, o la última hasta media hora después),
+  // contra la carga planificada de esa vuelta (la fija más la de sus bultos).
   const ultimaVuelta = s.vueltas.at(-1)
+  const cargaPlan = (ultimaVuelta ? d.cargasPlan?.[ultimaVuelta.numero] : undefined) ?? d.cargaMin ?? 45
   if (ultimaVuelta?.cargaMin != null && ultimaVuelta.cargaMin > cargaPlan + aj.cargaLargaMasMin && (s.estado === 'en_deposito' || (ultimaVuelta.salida != null && t - ultimaVuelta.salida < 30 * 60_000))) {
     add('carga_larga', 'atencion', `Carga de ${fmtMin(ultimaVuelta.cargaMin)} en la vuelta ${ultimaVuelta.numero} (lo normal: ${fmtMin(cargaPlan)})`, desde(ultimaVuelta.llegadaDeposito))
   }
 
-  // Atraso: con la ETA en vivo de la próxima parada (o el fin contra el plan).
+  // Atraso: con la ETA en vivo de la próxima parada (o el fin contra el plan). Sin ETA en vivo (no hay
+  // ninguna posición, o ya no le quedan paradas), la proyección por los botones, como sin seguimiento.
+  const p = d.proyeccion
   const proxima = s.eta?.paradas[0]
-  const atraso = proxima?.atrasoMin ?? (d.planFin != null && s.eta ? s.eta.finMin - d.planFin : null)
+  const atraso = s.eta ? (proxima?.atrasoMin ?? (d.planFin != null ? s.eta.finMin - d.planFin : null)) : p.atrasoMin
   if (atraso != null && atraso > UMBRALES.atrasoMin) add('atraso', atraso > UMBRALES.atrasoGraveMin ? 'grave' : 'atencion', `Va ${fmtMin(atraso)} atrasado contra el plan`)
 
-  // Señal: sin señal, GPS apagado o app cerrada.
+  // Señal: sin señal, GPS apagado o app cerrada. Si el GPS nunca mandó nada (web sin permiso de
+  // ubicación), por el último contacto del teléfono, como sin seguimiento.
   if (s.estado === 'sin_senal' || s.estado === 'gps_apagado' || s.estado === 'app_cerrada') {
     const min = s.estadoDesde ? (t - s.estadoDesde) / 60_000 : 0
     const textos = { sin_senal: 'Sin señal', gps_apagado: 'GPS apagado', app_cerrada: 'App cerrada o celular apagado' }
     add(s.estado, min > 30 ? 'grave' : 'atencion', `${textos[s.estado]} hace ${fmtMin(min)}`, desde(s.estadoDesde))
+  } else if (!s.ultimaPosicion) {
+    const contacto = Math.max(s.ultimaSenal ?? 0, d.ultimoContacto?.getTime() ?? 0, d.inicioReal?.getTime() ?? 0, d.posiciones.at(-1)?.ts ?? 0)
+    const sinSenal = contacto > 0 ? (t - contacto) / 60_000 : 0
+    if (sinSenal > UMBRALES.sinSenalMin) add('sin_senal', sinSenal > 30 ? 'grave' : 'atencion', `Sin señal hace ${fmtMin(sinSenal)}`, new Date(contacto))
   }
 
   // Detenido fuera de una parada (parada no planificada).
@@ -711,7 +726,9 @@ function alertasConSeguimiento(d: DatosAlertas, s: ResumenLiviano, ahora: Date, 
   const bateria = s.ultimoLatido?.bateria ?? s.ultimaPosicion?.bateria ?? null
   if (bateria != null && bateria <= aj.bateriaBajaPct && !s.ultimoLatido?.cargando) add('bateria_baja', bateria <= 10 ? 'grave' : 'atencion', `Batería del celular al ${Math.round(bateria)} %`)
   if (s.fueraDeSecuencia.length) add('fuera_de_secuencia', 'info', `Entregó ${s.fueraDeSecuencia.length === 1 ? 'una parada' : `${s.fueraDeSecuencia.length} paradas`} fuera del orden planificado`)
-  if (s.eta && s.eta.extraPagaMin > 0) add('extra', 'atencion', `Se proyecta ${fmtMin(s.eta.extraPagaMin)} de extra (fin ${hhmmCorto(s.eta.finMin)})`)
+  if (s.eta) {
+    if (s.eta.extraPagaMin > 0) add('extra', 'atencion', `Se proyecta ${fmtMin(s.eta.extraPagaMin)} de extra (fin ${hhmmCorto(s.eta.finMin)})`)
+  } else if (p.extraPagaProyectadaMin > 0) add('extra', 'atencion', `Se proyecta ${fmtMin(p.extraPagaProyectadaMin)} de extra (fin ${hhmmCorto(p.finProyectado ?? 0)})`)
 }
 
 export const textoEstado = (e: keyof typeof TEXTO_ESTADO) => TEXTO_ESTADO[e]

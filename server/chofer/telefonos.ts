@@ -17,10 +17,13 @@ import { nuevoCodigoJornada, requiereRol, requiereUsuario } from '../auth'
 import type { AppEnv, Contexto } from '../contexto'
 import type { Db } from '../db/client'
 import { dispositivos, eventos, jornadas } from '../db/schema'
+import { idDispositivo } from './servicio'
 
-/** Un teléfono se identifica por el principio del hash de su token (el token no sale nunca del servidor). */
-const LARGO_ID = 16
-const idTelefono = (tokenHash: string) => tokenHash.slice(0, LARGO_ID)
+/**
+ * Un teléfono se identifica por el principio del hash de su token (el token no sale nunca del servidor). Es el mismo id
+ * que queda en sus posiciones y latidos (`dispositivo`): el que sigue el seguimiento se puede reconocer en esta lista.
+ */
+const idTelefono = idDispositivo
 
 export type TelefonoJornada = {
   id: string

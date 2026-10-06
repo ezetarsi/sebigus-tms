@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { AJUSTES_SEGUIMIENTO, analizarRecorrido, calcularEtaVivo, factoresSugeridos, kmLimpios, type EntradaAnalisis, type LatidoGps, type ParadaSeguimiento, type PuntoGps } from './seguimiento'
+import { AJUSTES_SEGUIMIENTO, analizarRecorrido, calcularEtaVivo, factoresSugeridos, kmLimpios, pendientesEta, trazaUnica, type EntradaAnalisis, type LatidoGps, type NodoEta, type ParadaSeguimiento, type PuntoGps } from './seguimiento'
 
 const FECHA = '2026-10-01'
 /** ms de un minuto del día del plan (Buenos Aires). */
@@ -163,6 +163,252 @@ describe('depósito y paradas automáticas', () => {
   })
 })
 
+describe('llegada a la citación cuando el GPS arrancó tarde', () => {
+  it('tocó "Iniciar" al salir del depósito: no se sabe a qué hora llegó (no es "llegó tarde")', () => {
+    // Llegó 6:50 (sin GPS), cargó y tocó Iniciar a las 8:15 al salir.
+    const v = new Viaje(T(495), DEP).quieto(1).ir(A).quieto(10)
+    const r = analizarRecorrido(entrada(v.puntos))
+    expect(r.citacion.puntualidadMin).toBeNull()
+    expect(r.citacion.sinDato).toBe(true)
+    expect(r.hitos.find((h) => h.clave === 'deposito:llegada')?.datos.puntualidadMin).toBeNull()
+    // Si el primer punto en el depósito es antes de la citación, sí: llegó a tiempo.
+    const temprano = new Viaje(T(405), DEP).quieto(40).ir(A)
+    expect(analizarRecorrido(entrada(temprano.puntos)).citacion.puntualidadMin).toBeLessThan(0)
+  })
+
+  it('no tocó "Iniciar" y el GPS arrancó en un cliente: la vuelta al depósito no es la llegada a la citación', () => {
+    // El GPS arranca con "Llegué" en A a las 8:10; a las 8:40 vuelve a cargar la vuelta 2 y sale a C.
+    const v = new Viaje(T(490), A).quieto(10).ir(B).quieto(6).ir(DEP).quieto(20).ir(C).quieto(5)
+    const r = analizarRecorrido(entrada(v.puntos))
+    expect(r.citacion.llegada).toBeNull()
+    expect(r.citacion.puntualidadMin).toBeNull()
+    expect(r.citacion.sinDato).toBe(true)
+    expect(r.vueltas.map((x) => x.numero)).toEqual([1, 2])
+    expect(r.vueltas[0].regreso).toBe(r.vueltas[1].llegadaDeposito)
+    expect(r.hitos.some((h) => h.clave === 'deposito:llegada')).toBe(false)
+    expect(r.hitos.some((h) => h.clave === 'deposito:regreso:1')).toBe(true)
+    expect(r.hitos.some((h) => h.clave === 'deposito:salida:2')).toBe(true)
+  })
+
+  it('tocó "Iniciar" al llegar tarde: si desde el primer punto se quedó la carga del plan, ésa es la llegada', () => {
+    // Citación 7:00, llega 7:30 y toca Iniciar ahí; carga 50 min (el plan: 45).
+    const v = new Viaje(T(450), DEP).quieto(50).ir(A).quieto(10)
+    const r = analizarRecorrido(entrada(v.puntos))
+    expect(r.citacion.sinDato).toBeUndefined()
+    expect(r.citacion.puntualidadMin).toBeGreaterThan(29.9)
+    expect(r.citacion.puntualidadMin).toBeLessThan(30.5)
+    expect(r.hitos.find((h) => h.clave === 'deposito:llegada')?.datos.desdeElPrimerPunto).toBe(true)
+    // Mientras carga todavía no se sabe (a los 20 minutos podría estar por salir); a los 46, sí.
+    const a20 = new Viaje(T(450), DEP).quieto(20)
+    expect(analizarRecorrido(entrada(a20.puntos)).citacion.sinDato).toBe(true)
+    const a46 = new Viaje(T(450), DEP).quieto(46)
+    expect(analizarRecorrido(entrada(a46.puntos)).citacion.puntualidadMin).toBeGreaterThan(29.9)
+    // Con la carga del plan de esa vuelta (con sus bultos, 77 min), 50 no alcanza: pudo haberlo tocado a mitad de la carga.
+    expect(analizarRecorrido(entrada(v.puntos, { cargasPlan: { 1: 77 } })).citacion.sinDato).toBe(true)
+  })
+
+  it('la carga de la primera vuelta se cuenta desde la citación, no desde que llegó temprano', () => {
+    // Llega 6:40, citación 7:00, sale 7:45: cargó 45 min (no 65).
+    const v = new Viaje(T(400), DEP).quieto(65).ir(A)
+    const r = analizarRecorrido(entrada(v.puntos))
+    expect(r.vueltas[0].cargaMin).toBeGreaterThan(44)
+    expect(r.vueltas[0].cargaMin).toBeLessThan(46)
+    expect(r.citacion.puntualidadMin).toBeLessThan(-19)
+  })
+})
+
+describe('visitas que no se dejan engañar', () => {
+  /** Un punto a `m` metros al norte de `p`. */
+  const alNorte = (p: LL, m: number): LL => ({ lat: p.lat + m / 110_540, lng: p.lng })
+
+  it('quedarse en el tránsito a una cuadra de un cliente que viene después no es visitarlo', () => {
+    // Plan: A (orden 1) y después B. Yendo a A pasa por la cuadra de B y queda 90 s parado a 70 m.
+    const v = new Viaje(T(600), DEP)
+    v.ir(alNorte(B, 70)).quieto(1.5).ir(A).quieto(15).ir(B).quieto(20).ir(C)
+    const r = analizarRecorrido(entrada(v.puntos))
+    const b = r.visitas.find((x) => x.paradaId === 2)!
+    const a = r.visitas.find((x) => x.paradaId === 1)!
+    expect(b.llegada).toBeGreaterThan(a.salida!)
+    expect(b.minutos).toBeGreaterThan(19)
+    expect(r.fueraDeSecuencia).toEqual([])
+    // Mientras atiende A, B todavía no figura visitada.
+    const enA = v.puntos.findIndex((p) => p.ts > a.llegada + 5 * 60_000)
+    const mitad = analizarRecorrido(entrada(v.puntos.slice(0, enA)))
+    expect(mitad.visitas.map((x) => x.paradaId)).toEqual([1])
+    expect(mitad.paradaActualId).toBe(1)
+  })
+
+  it('un embotellamiento largo cerca de B no le gana a la visita de verdad (ni la saca de secuencia)', () => {
+    const v = new Viaje(T(600), DEP)
+    v.ir(alNorte(B, 70)).quieto(4).ir(A).quieto(15).ir(B).quieto(20).ir(C)
+    const r = analizarRecorrido(entrada(v.puntos))
+    const b = r.visitas.find((x) => x.paradaId === 2)!
+    expect(b.minutos).toBeGreaterThan(19)
+    expect(r.fueraDeSecuencia).toEqual([])
+    // Y si el chofer marcó la llegada en el embotellamiento, manda lo que marcó.
+    const marco = analizarRecorrido(entrada(v.puntos, { paradas: [parada(1, A, 1, 1), parada(2, B, 1, 2, { llegadaBoton: v.puntos.find((p) => p.velocidad === 0)!.ts }), parada(3, C, 2, 1)] }))
+    expect(marco.visitas.find((x) => x.paradaId === 2)!.minutos).toBeLessThan(5)
+  })
+
+  it('un punto con ruido fuera de la geocerca no corta la visita', () => {
+    // Estaciona a 85 m de A 20 minutos; a los 3 minutos un punto con precisión 15 cae a 106 m.
+    const lugar = alNorte(A, 85)
+    const v = new Viaje(T(600), DEP).ir(lugar).quieto(3)
+    v.t += 4000
+    v.puntos.push({ ts: v.t, ...alNorte(A, 106), velocidad: 0, precision: 15 })
+    v.quieto(17).ir(B)
+    const r = analizarRecorrido(entrada(v.puntos))
+    const a = r.visitas.find((x) => x.paradaId === 1)!
+    expect(a.minutos).toBeGreaterThan(19.5)
+    // A los 10 minutos, todavía en A: la visita sigue abierta y está en el cliente.
+    const ahora = a.llegada + 10 * 60_000
+    const enCurso = analizarRecorrido(entrada(v.puntos.filter((p) => p.ts <= ahora), { ahora }))
+    expect(enCurso.visitas.find((x) => x.paradaId === 1)!.salida).toBeNull()
+    expect(enCurso.estado).toBe('en_cliente')
+    expect(enCurso.paradaActualId).toBe(1)
+    expect(enCurso.paradaActualDesde).toBe(a.llegada)
+  })
+
+  it('un semáforo a una cuadra de un cliente que viene después no se anuncia como "llegó a" mientras dura', () => {
+    // Yendo a A (la que le toca), 75 s parado a 70 m de B.
+    const v = new Viaje(T(600), DEP).ir(alNorte(B, 70)).quieto(1.25)
+    const r = analizarRecorrido(entrada(v.puntos))
+    expect(r.estado).not.toBe('en_cliente')
+    expect(r.paradaActualId).toBeNull()
+    expect(r.visitas).toEqual([])
+    expect(r.hitos.some((h) => h.clave === 'parada:2:llegada')).toBe(false)
+    // En la que le toca, al minuto ya está en el cliente.
+    const enA = analizarRecorrido(entrada(new Viaje(T(600), DEP).ir(A).quieto(1.25).puntos))
+    expect(enA.estado).toBe('en_cliente')
+    expect(enA.paradaActualId).toBe(1)
+    expect(enA.hitos.some((h) => h.clave === 'parada:1:llegada')).toBe(true)
+    // Y si el chofer marcó "Llegué" en B, también (manda lo que marcó).
+    const marco = analizarRecorrido(entrada(v.puntos, { paradas: [parada(1, A, 1, 1), parada(2, B, 1, 2, { llegadaBoton: v.t - 30_000 }), parada(3, C, 2, 1)] }))
+    expect(marco.paradaActualId).toBe(2)
+  })
+
+  it('un cliente a 320 m del depósito: la histéresis del depósito no se traga la visita', () => {
+    const cerca = alNorte(DEP, 320)
+    const paradas = [parada(1, cerca, 1, 1), parada(2, B, 1, 2), parada(3, C, 2, 1)]
+    const v = new Viaje(T(415), DEP).quieto(45).ir(cerca, 20).quieto(15).ir(B).quieto(10)
+    const r = analizarRecorrido(entrada(v.puntos, { paradas }))
+    const a = r.visitas.find((x) => x.paradaId === 1)
+    expect(a?.minutos).toBeGreaterThan(14.5)
+    expect(r.vueltas[0].cargaMin).toBeLessThan(47)
+    expect(r.visitas.map((x) => x.paradaId)).toEqual([1, 2])
+  })
+
+  it('salir un momento de la geocerca y volver es la misma visita', () => {
+    // Da la vuelta a la manzana (≈ 250 m afuera, menos de 2 minutos) y vuelve a A.
+    const v = new Viaje(T(600), DEP).ir(A).quieto(5).ir(alNorte(A, 250), 20).ir(A, 20).quieto(10).ir(B)
+    const r = analizarRecorrido(entrada(v.puntos))
+    const a = r.visitas.find((x) => x.paradaId === 1)!
+    expect(a.minutos).toBeGreaterThan(15)
+    expect(r.hitos.filter((h) => h.clave === 'parada:1:salida')).toHaveLength(1)
+  })
+})
+
+describe('dos celulares en la misma jornada', () => {
+  // El celular "a" va en el camión; el "b" quedó en el depósito con la app andando (un punto cada 30 s).
+  const camion = new Viaje(T(420), DEP).quieto(45).ir(A).quieto(10).ir(B).quieto(2).saltar(3).quieto(10)
+  const enCamion = camion.puntos.map((p) => ({ ...p, dispositivo: 'a' }))
+  const olvidado: PuntoGps[] = []
+  for (let ts = T(421); ts <= camion.t; ts += 30_000) olvidado.push({ ts, lat: DEP.lat + 0.00005, lng: DEP.lng, velocidad: 0, precision: 12, dispositivo: 'b' })
+  const ahora = camion.t + 1000
+
+  it('el que quedó en el depósito no le gana la traza al del camión (ni con un hueco de 3 minutos)', () => {
+    const solo = analizarRecorrido(entrada(enCamion, { ahora }))
+    const r = analizarRecorrido(entrada([...enCamion, ...olvidado], { ahora }))
+    expect(r.dispositivo).toBe('a')
+    expect(r.estado).toBe('en_cliente')
+    expect(r.paradaActualId).toBe(2)
+    expect(r.vueltas.map((v) => v.numero)).toEqual([1])
+    expect(r.hitos.some((h) => h.tipo === 'regreso_deposito')).toBe(false)
+    expect(r.visitas.map((v) => [v.paradaId, v.llegada, v.salida])).toEqual(solo.visitas.map((v) => [v.paradaId, v.llegada, v.salida]))
+    expect(r.metros).toBe(solo.metros)
+    expect(r.ultimaPosicion?.dispositivo).toBe('a')
+  })
+
+  it('la batería y el GPS salen de los latidos del celular que se sigue', () => {
+    const latidos: LatidoGps[] = []
+    for (let ts = T(425); ts < camion.t; ts += 60_000) {
+      latidos.push({ ts, gps: true, primerPlano: false, bateria: 85, red: '4g', app: 'android', dispositivo: 'a' })
+      latidos.push({ ts: ts + 30_000, gps: false, primerPlano: false, bateria: 15, red: 'wifi', app: 'android', dispositivo: 'b' })
+    }
+    const r = analizarRecorrido(entrada([...enCamion, ...olvidado], { ahora, latidos }))
+    expect(r.ultimoLatido?.bateria).toBe(85)
+    // El hueco de 3 minutos del celular del camión no es "GPS apagado" por el latido del otro.
+    expect(r.hitos.some((h) => h.tipo === 'gps_apagado')).toBe(false)
+  })
+
+  /** El celular olvidado en el depósito (un punto cada 30 s) desde `desde` hasta `hasta`. */
+  const enElDeposito = (desde: number, hasta: number, id = 'b') => {
+    const ps: PuntoGps[] = []
+    for (let ts = desde; ts <= hasta; ts += 30_000) ps.push({ ts, lat: DEP.lat + 0.00005, lng: DEP.lng, velocidad: 0, precision: 12, dispositivo: id })
+    return ps
+  }
+
+  it('un punto con ruido del olvidado mientras el camión está parado en un cliente no cambia la traza', () => {
+    // El camión pasa 40 min en A; a los 20, el del depósito manda UN punto a 250 m (precisión 30).
+    const v = new Viaje(T(420), DEP).quieto(45).ir(A).quieto(40)
+    const a = v.puntos.map((p) => ({ ...p, dispositivo: 'a' }))
+    const b = enElDeposito(T(421), v.t)
+    const llegoA = a.find((p) => p.ts > T(470) && dist(p, A) < 20)!.ts
+    const i = b.findIndex((p) => p.ts > llegoA + 20 * 60_000)
+    b[i] = { ...b[i], lat: DEP.lat + 250 / 110_540, precision: 30 }
+    const r = analizarRecorrido(entrada([...a, ...b], { ahora: v.t + 1000 }))
+    expect(r.dispositivo).toBe('a')
+    expect(r.estado).toBe('en_cliente')
+    expect(r.paradaActualId).toBe(1)
+    expect(r.visitas.map((x) => x.paradaId)).toEqual([1])
+    expect(r.ultimaPosicion?.dispositivo).toBe('a')
+    // Tampoco si alguien se lleva el olvidado caminando 1,5 km mientras el camión sigue en A.
+    const caminata = new Viaje(llegoA + 10 * 60_000, DEP).ir({ lat: DEP.lat - 1500 / 110_540, lng: DEP.lng }, 5, 15).puntos.map((p) => ({ ...p, dispositivo: 'b' }))
+    const llevado = [...b.filter((p) => p.ts < caminata[0].ts), ...caminata]
+    const r2 = analizarRecorrido(entrada([...a, ...llevado], { ahora: v.t + 1000 }))
+    expect(r2.dispositivo).toBe('a')
+    expect(r2.paradaActualId).toBe(1)
+  })
+
+  it('dos celulares en el camión (chofer y acompañante): se sigue siempre al mismo', () => {
+    const v = new Viaje(T(420), DEP).quieto(45, 8).ir(A).quieto(10, 10).ir(B).quieto(6, 10).ir(DEP, 40).quieto(20, 8).ir(C, 40).quieto(5, 10)
+    const a = v.puntos.map((p) => ({ ...p, dispositivo: 'a' }))
+    // El otro, 2 s después y unos metros al costado, con su propio ruido.
+    const c = v.puntos.map((p, k) => ({ ...p, ts: p.ts + 2000, lng: p.lng + (k % 3) * 0.00008, dispositivo: 'c' }))
+    const todos = [...a, ...c]
+    const elegidos = new Set<string | null>()
+    for (let t = T(430); t <= v.t; t += 5 * 60_000) elegidos.add(trazaUnica(todos.filter((p) => p.ts <= t), []).dispositivo)
+    expect([...elegidos]).toEqual(['a'])
+  })
+
+  it('a la mañana los dos en el depósito: sigue al que sale; y el que quedó en la casa no le gana', () => {
+    // El olvidado empezó a mandar antes que el del camión.
+    const v = new Viaje(T(420), DEP).quieto(45).ir(A).quieto(10).ir(B).quieto(6)
+    const a = v.puntos.map((p) => ({ ...p, dispositivo: 'a' }))
+    const solo = analizarRecorrido(entrada(a))
+    const r = analizarRecorrido(entrada([...a, ...enElDeposito(T(410), v.t)], { ahora: v.t + 1000 }))
+    expect(r.dispositivo).toBe('a')
+    expect(r.visitas.map((x) => [x.paradaId, x.llegada])).toEqual(solo.visitas.map((x) => [x.paradaId, x.llegada]))
+    // Uno que quedó prendido en la casa (a 8 km, desde las 6:30) y nunca se movió.
+    const casa: PuntoGps[] = []
+    for (let ts = T(390); ts <= v.t; ts += 30_000) casa.push({ ts, lat: -34.6, lng: -58.5, velocidad: 0, precision: 15, dispositivo: 'h' })
+    const r2 = analizarRecorrido(entrada([...a, ...casa], { ahora: v.t + 1000 }))
+    expect(r2.dispositivo).toBe('a')
+    expect(r2.visitas.map((x) => x.paradaId)).toEqual([1, 2])
+  })
+
+  it('si cambió de celular parado en un cliente, sigue con el nuevo', () => {
+    // El viejo ("a") dejó de mandar en B; el nuevo ("c") arranca ahí mismo y todavía no se movió.
+    const nuevo: PuntoGps[] = []
+    for (let ts = camion.t + 60_000; ts <= camion.t + 10 * 60_000; ts += 30_000) nuevo.push({ ts, lat: B.lat, lng: B.lng, velocidad: 0, precision: 10, dispositivo: 'c' })
+    const r = analizarRecorrido(entrada([...enCamion, ...nuevo], { ahora: camion.t + 10 * 60_000 + 1000 }))
+    expect(r.dispositivo).toBe('c')
+    expect(r.estado).toBe('en_cliente')
+    // Lo de la mañana (del celular viejo) sigue estando.
+    expect(r.visitas.map((v) => v.paradaId)).toEqual([1, 2])
+  })
+})
+
 describe('desvío de la ruta planificada', () => {
   const oeste = { lat: -34.6, lng: -58.5 }
   const este = { lat: -34.6, lng: -58.4 }
@@ -229,6 +475,28 @@ describe('sin señal, GPS apagado y app cerrada', () => {
     expect(conLatido.estado).toBe('gps_apagado')
   })
 
+  it('bajo techo con fijos imprecisos y el latido diciendo GPS prendido: sigue en el cliente, no "GPS apagado"', () => {
+    // Llega a A y entra a una playa techada: un punto cada 30 s con precisión 80 m y latidos con GPS prendido.
+    const v = new Viaje(T(600), DEP).ir(A).quieto(2)
+    const llegoA = v.t
+    const lat: LatidoGps[] = []
+    for (let k = 1; k <= 20; k++) {
+      v.puntos.push({ ts: llegoA + k * 30_000, lat: A.lat + 0.0005, lng: A.lng, velocidad: 0, precision: 80 })
+      if (k % 2 === 0) lat.push({ ts: llegoA + k * 30_000 + 1000, gps: true, primerPlano: false, bateria: 70, red: '4g', app: 'android' })
+    }
+    const ahora = llegoA + 10 * 60_000 + 2000
+    const r = analizarRecorrido(entrada(v.puntos, { latidos: lat, ahora }))
+    expect(r.estado).toBe('en_cliente')
+    expect(r.paradaActualId).toBe(1)
+    expect(r.hitos.some((h) => h.tipo === 'gps_apagado')).toBe(false)
+    // Y si directamente no consigue posición pero el latido dice GPS prendido: sin señal (no "GPS
+    // apagado"), y para la ETA sigue en A.
+    const sinFijos = analizarRecorrido(entrada(v.puntos.filter((p) => p.precision !== 80), { latidos: lat, ahora }))
+    expect(sinFijos.estado).toBe('sin_senal')
+    expect(sinFijos.paradaActualId).toBe(1)
+    expect(sinFijos.hitos.some((h) => h.tipo === 'gps_apagado')).toBe(false)
+  })
+
   it('reprocesar con los puntos en otro orden da lo mismo', () => {
     const mezclados = [...puntos].reverse()
     const r2 = analizarRecorrido(entrada(mezclados, { latidos, deposito: null }))
@@ -262,6 +530,110 @@ describe('recorrido', () => {
     const v = new Viaje(T(480), DEP).ir(B).quieto(5).ir(A).quieto(5)
     const r = analizarRecorrido(entrada(v.puntos))
     expect(r.fueraDeSecuencia).toEqual([2])
+  })
+})
+
+describe('lo que falta para la ETA en vivo (depósito y carga entre vueltas)', () => {
+  // A y B en la vuelta 1 (50 bultos cada una), C en la vuelta 2 (150 bultos). Carga: 45 min + 0,32 por bulto.
+  const conAtencion = (p: ParadaSeguimiento, bultos: number) => ({ ...p, atencionMin: 10, ventanas: [], bultos })
+  const paradasEta = (estados: Record<number, string> = {}) => [
+    conAtencion(parada(1, A, 1, 1, { estado: estados[1] ?? 'pendiente', etaLlegada: 500 }), 50),
+    conAtencion(parada(2, B, 1, 2, { estado: estados[2] ?? 'pendiente', etaLlegada: 530 }), 50),
+    conAtencion(parada(3, C, 2, 1, { estado: estados[3] ?? 'pendiente', etaLlegada: 650 }), 150),
+  ]
+  const faltan = (puntos: PuntoGps[], estados: Record<number, string> = {}, ahora = puntos.at(-1)!.ts + 1000) => {
+    const paradas = paradasEta(estados)
+    const r = analizarRecorrido(entrada(puntos, { paradas, ahora }))
+    return pendientesEta({ paradas, analisis: r, deposito: DEP, finModo: 'ultima_entrega', cargaMin: 45, cargaMinPorBulto: 0.32, citacion: T(420), ahora })
+  }
+  const resumen = (n: NodoEta) => (n.tipo === 'parada' ? n.id : `d${Math.round(n.cargaMin)}`)
+
+  it('cerró la vuelta 1 y vuelve al depósito: antes de C, el regreso y la carga de la vuelta 2 (con sus bultos)', () => {
+    const v = new Viaje(T(415), DEP).quieto(45).ir(A).quieto(10).ir(B).quieto(6).ir({ lat: -34.66, lng: -58.41 })
+    const { nodos, coords } = faltan(v.puntos, { 1: 'entregada', 2: 'entregada' })
+    expect(nodos.map(resumen)).toEqual(['d93', 3])
+    expect(coords[0]).toEqual(DEP)
+    // Con el mismo recorrido sin botones (sólo el GPS), igual.
+    expect(faltan(v.puntos).nodos.map(resumen)).toEqual(['d93', 3])
+  })
+
+  it('en el depósito cargando: le falta lo que queda de la carga', () => {
+    // Llegó 7:05; a las 7:15 lleva 10 min de los 77 de la vuelta 1 (45 + 0,32 × 100).
+    const v = new Viaje(T(425), DEP).quieto(10)
+    const { nodos } = faltan(v.puntos, {}, T(435))
+    expect(nodos.map(resumen)).toEqual(['d67', 1, 2, 'd93', 3])
+    // Llegó temprano (6:40): la carga se cuenta desde la citación.
+    expect(faltan(new Viaje(T(400), DEP).quieto(35).puntos, {}, T(435)).nodos.map(resumen)).toEqual(['d62', 1, 2, 'd93', 3])
+  })
+
+  it('ya cargó la vuelta 2 y salió: no vuelve a sumar el depósito', () => {
+    const v = new Viaje(T(415), DEP).quieto(45).ir(A).quieto(10).ir(B).quieto(6).ir(DEP).quieto(90).ir({ lat: -34.66, lng: -58.41 })
+    expect(faltan(v.puntos, { 1: 'entregada', 2: 'entregada' }).nodos.map(resumen)).toEqual([3])
+    // Y la primera vuelta, después de salir, tampoco.
+    const w = new Viaje(T(415), DEP).quieto(45).ir({ lat: -34.66, lng: -58.42 })
+    expect(faltan(w.puntos).nodos.map(resumen)).toEqual([1, 2, 'd93', 3])
+  })
+
+  it('pasar por al lado de un cliente que viene después no lo saca de lo que falta', () => {
+    // Yendo a A queda 4 min en un embotellamiento a 70 m de B; ahora está atendiendo A.
+    const v = new Viaje(T(415), DEP).quieto(45).ir({ lat: B.lat + 70 / 110_540, lng: B.lng }).quieto(4).ir(A).quieto(5)
+    const { nodos, enCliente } = faltan(v.puntos)
+    expect(nodos.map(resumen)).toEqual([1, 2, 'd93', 3])
+    expect(enCliente).not.toBeNull()
+  })
+
+  describe('con una parada de la vuelta siguiente ya cerrada', () => {
+    // D (100 bultos) es de la vuelta 2, después de C: la carga de la vuelta 2 es 45 + 0,32 × 250 = 125.
+    const D: LL = { lat: -34.634, lng: -58.38 }
+    const conD = (estados: Record<number, string>) => [...paradasEta(estados), conAtencion(parada(4, D, 2, 2, { estado: estados[4] ?? 'pendiente', etaLlegada: 680 }), 100)]
+    const faltanConD = (puntos: PuntoGps[], estados: Record<number, string>, ahora = puntos.at(-1)!.ts + 1000) => {
+      const paradas = conD(estados)
+      const r = analizarRecorrido(entrada(puntos, { paradas, ahora }))
+      return pendientesEta({ paradas, analisis: r, deposito: DEP, finModo: 'ultima_entrega', cargaMin: 45, cargaMinPorBulto: 0.32, citacion: T(420), ahora })
+    }
+
+    it('cerró la vuelta 1 y vuelve: el regreso y la carga siguen estando aunque D se haya cancelado', () => {
+      const v = new Viaje(T(415), DEP).quieto(45).ir(A).quieto(10).ir(B).quieto(6).ir({ lat: -34.66, lng: -58.41 })
+      expect(faltanConD(v.puntos, { 1: 'entregada', 2: 'entregada' }).nodos.map(resumen)).toEqual(['d125', 3, 4])
+      expect(faltanConD(v.puntos, { 1: 'entregada', 2: 'entregada', 4: 'no_entregada' }).nodos.map(resumen)).toEqual(['d125', 3])
+    })
+
+    it('una visita larga del GPS al pasar por D durante la vuelta 1 tampoco saltea el depósito', () => {
+      // Yendo de A a B queda 8 min parado en la puerta de D (cuenta como hecha por el GPS).
+      const v = new Viaje(T(415), DEP).quieto(45).ir(A).quieto(10).ir(D).quieto(8).ir(B).quieto(6).ir({ lat: -34.66, lng: -58.41 })
+      expect(faltanConD(v.puntos, { 1: 'entregada', 2: 'entregada' }).nodos.map(resumen)).toEqual(['d125', 3])
+    })
+
+    it('cargando la vuelta 1 en el depósito con D cancelada: le falta la carga', () => {
+      const v = new Viaje(T(425), DEP).quieto(10)
+      expect(faltanConD(v.puntos, { 4: 'no_entregada' }, T(435)).nodos.map(resumen)).toEqual(['d67', 1, 2, 'd125', 3])
+    })
+  })
+
+  it('antes de la citación, la carga se cuenta desde la citación y no desde ahora', () => {
+    // Llegó 6:40; son las 6:50. Sale 7:00 + 77 = 8:17 y llega a A (10 min) a las 8:27.
+    const v = new Viaje(T(400), DEP).quieto(10)
+    const ahora = T(410)
+    const { nodos, enCliente } = faltan(v.puntos, {}, ahora)
+    expect(nodos[0]).toEqual({ tipo: 'deposito', cargaMin: 77, desde: T(420) })
+    const eta = calcularEtaVivo({ ahora, fecha: FECHA, inicioMin: 420, pagasMin: 480, redondeo: { tipo: 'exacto' }, costoHoraExtra: 60_000, trafico: [], nodos, segundos: [0, 600, 600, 600, 600], enCliente, finModo: 'ultima_entrega' })
+    expect(Math.round((eta.paradas[0].llegada - T(0)) / 60_000)).toBe(507)
+    // Ya cargando (7:15): lo que queda de los 77, sin esperar.
+    const cargando = faltan(new Viaje(T(400), DEP).quieto(35).puntos, {}, T(435)).nodos
+    const eta2 = calcularEtaVivo({ ahora: T(435), fecha: FECHA, inicioMin: 420, pagasMin: 480, redondeo: { tipo: 'exacto' }, costoHoraExtra: 60_000, trafico: [], nodos: cargando, segundos: [0, 600, 600, 600, 600], enCliente: null, finModo: 'ultima_entrega' })
+    expect(Math.round((eta2.paradas[0].llegada - T(0)) / 60_000)).toBe(507)
+    // Prendió la app en camino (6:45, a 2 km del depósito): va, y carga desde la citación.
+    const enCamino = new Viaje(T(405), { lat: -34.69, lng: -58.42 }).ir({ lat: -34.68, lng: -58.42 })
+    expect(faltan(enCamino.puntos).nodos.map(resumen)).toEqual(['d77', 1, 2, 'd93', 3])
+  })
+
+  it('la ETA de C suma el regreso, la carga y el manejo', () => {
+    const v = new Viaje(T(415), DEP).quieto(45).ir(A).quieto(10).ir(B).quieto(6)
+    const ahora = v.t + 1000
+    const { nodos } = faltan(v.puntos, { 1: 'entregada', 2: 'entregada' }, ahora)
+    const eta = calcularEtaVivo({ ahora, fecha: FECHA, inicioMin: 420, pagasMin: 480, redondeo: { tipo: 'exacto' }, costoHoraExtra: 60_000, trafico: [], nodos, segundos: [600, 900], enCliente: null, finModo: 'ultima_entrega' })
+    // 10 min al depósito + 93 de carga + 15 a C.
+    expect(Math.round((eta.paradas[0].llegada - ahora) / 60_000)).toBe(118)
   })
 })
 
