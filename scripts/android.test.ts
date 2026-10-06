@@ -18,4 +18,12 @@ describe('manifiesto de la app Android', () => {
     // Con CAMERA declarado, Capacitor pide el permiso antes de abrir la cámara y, si se niega, no pasa nada.
     expect(manifiesto).not.toMatch(/uses-permission\s+android:name="android\.permission\.CAMERA"/)
   })
+
+  it('lo que quedó en el teléfono después de Terminé sale solo: el vaciado agendado está declarado y sobrevive a un reinicio', () => {
+    const job = manifiesto.match(/<service\s[^>]*android:name="\.VaciadoJob"[^>]*>/)?.[0] ?? ''
+    expect(job).toContain('android:permission="android.permission.BIND_JOB_SERVICE"')
+    expect(job).toContain('android:exported="false"')
+    // setPersisted(true) sin este permiso tira una excepción y el vaciado nunca se agenda.
+    expect(manifiesto).toMatch(/uses-permission\s+android:name="android\.permission\.RECEIVE_BOOT_COMPLETED"/)
+  })
 })

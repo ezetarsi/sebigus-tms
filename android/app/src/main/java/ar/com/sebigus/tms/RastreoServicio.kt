@@ -43,6 +43,8 @@ import java.util.concurrent.atomic.AtomicBoolean
  *  - Cada punto se manda al toque (juntando lo que haya pendiente); sin señal quedan en el teléfono y
  *    salen cuando vuelve. Un barrido cada 5 s reintenta.
  *  - Latido cada 60 s aunque esté quieto: batería, red, GPS prendido y app adelante o atrás.
+ *  - Al terminar (Terminé, otro código) deja de medir pero sigue en primer plano hasta mandar lo que
+ *    quedó; si no hay señal, lo deja agendado (VaciadoJob) y recién ahí se apaga. Nada se pierde.
  *
  * Anda con la pantalla apagada y con el WebView dormido; si Android lo mata, vuelve solo
  * (START_STICKY) con la configuración guardada.
@@ -55,6 +57,9 @@ class RastreoServicio : Service() {
         const val ACCION_POSICION = "ar.com.sebigus.tms.POSICION"
         const val ACCION_ENVIAR = "ar.com.sebigus.tms.ENVIAR"
         const val ACCION_LATIR = "ar.com.sebigus.tms.LATIR"
+
+        /** Terminé / otro código: deja de medir, manda lo que quedó y se apaga. */
+        const val ACCION_TERMINAR = "ar.com.sebigus.tms.TERMINAR"
         private const val QUIETO_SEG = 30L
         private const val QUIETO_DESPUES_MS = 60_000L
         private const val BARRIDO_SEG = 5L
@@ -72,7 +77,9 @@ class RastreoServicio : Service() {
     private lateinit var fused: FusedLocationProviderClient
     private lateinit var db: PosicionesDb
     private lateinit var ejecutor: ScheduledExecutorService
+    private lateinit var aviso: ControlAviso
     private val enviando = AtomicBoolean(false)
+    private val terminando = AtomicBoolean(false)
     private var config: ConfigRastreo.Datos? = null
 
     /** Modo de muestreo actual: rápido (en movimiento) o lento (quieto). */
@@ -86,9 +93,12 @@ class RastreoServicio : Service() {
         }
     }
 
+    private val notificaciones: NotificationManager get() = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+
     override fun onCreate() {
         super.onCreate()
         crearCanal()
+        aviso = ControlAviso(publicar = { texto -> notificaciones.notify(AVISO, aviso(texto)) }, sacar = { notificaciones.cancel(AVISO) })
         val tipo = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) ServiceInfo.FOREGROUND_SERVICE_TYPE_LOCATION else 0
         ServiceCompat.startForeground(this, AVISO, aviso("Registrando tu recorrido"), tipo)
         corriendo = true
@@ -100,9 +110,15 @@ class RastreoServicio : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (intent?.action == ACCION_TERMINAR) {
+            terminar()
+            return START_NOT_STICKY
+        }
+        if (terminando.get()) return START_NOT_STICKY
         val c = ConfigRastreo.leer(this)
         if (c == null || !c.activo) {
-            stopSelf()
+            // No hay jornada registrándose (p. ej. Android lo revivió después de Terminé): manda lo que haya y se apaga.
+            terminar()
             return START_NOT_STICKY
         }
         when (intent?.action) {
@@ -116,11 +132,15 @@ class RastreoServicio : Service() {
             }
         }
         val cambio = config?.let { it.jornadaId != c.jornadaId || it.intervaloSeg != c.intervaloSeg } ?: true
+        val tokenNuevo = config?.token != c.token
         config = c
+        // Cada jornada sale con su token (lo de una jornada anterior se manda con el suyo, no con éste).
+        if (cambio || tokenNuevo) db.guardarCredencial(c.jornadaId, c.api, c.token)
         if (cambio) {
-            db.borrarOtrasJornadas(c.jornadaId)
             lento = false
             pedirUbicaciones()
+            // Lo de jornadas anteriores no se borra: sale con su propio token (en segundo plano).
+            if (db.jornadasConPendientes().any { it != c.jornadaId }) VaciadoJob.programar(this)
         }
         return START_STICKY
     }
@@ -145,6 +165,7 @@ class RastreoServicio : Service() {
 
     private fun guardar(l: Location) {
         val c = config ?: return
+        if (terminando.get()) return
         if (l.hasAccuracy() && l.accuracy > 200f) return
         val ahora = System.currentTimeMillis()
         val previo = ultimoGuardado
@@ -190,27 +211,20 @@ class RastreoServicio : Service() {
         runCatching { ejecutor.execute { enviar() } }
     }
 
-    /** Manda lo pendiente de a lotes de 200. Si no hay señal, queda para el próximo intento. */
+    private fun mandar(cred: Credencial, lote: List<Posicion>): Envio = ApiRastreo.mandar(cred.api, cred.token, lote)
+
+    /** Manda lo pendiente de la jornada en curso de a lotes. Si no hay señal, queda para el próximo intento. */
     private fun enviar() {
-        val c = config ?: ConfigRastreo.leer(this) ?: return
+        if (terminando.get()) return
+        val c = config ?: return
         if (!enviando.compareAndSet(false, true)) return
         try {
-            var falta = false
-            while (true) {
-                val lote = db.leer(c.jornadaId, 200)
-                if (lote.isEmpty()) break
-                when (ApiRastreo.mandar(c.api, c.token, lote)) {
-                    Envio.OK, Envio.RECHAZADO -> db.borrarHasta(c.jornadaId, lote.last().id)
-                    // Sin señal o el token venció (la web arranca de nuevo con el nuevo): queda guardado.
-                    Envio.SIN_CONEXION, Envio.TOKEN_VENCIDO -> {
-                        falta = true
-                        break
-                    }
-                }
-                ConfigRastreo.anotarEnvio(this, System.currentTimeMillis())
+            val r = Vaciar.jornada(db, c.jornadaId, Credencial(c.api, c.token), ::mandar) { ConfigRastreo.anotarEnvio(this, System.currentTimeMillis()) }
+            when (r) {
+                ResultadoVaciado.VACIO -> if (System.currentTimeMillis() - aviso.ultimo > 60_000) actualizarAviso(0)
+                // Sin señal o el token venció (la web arranca de nuevo con el nuevo): queda guardado.
+                ResultadoVaciado.SIN_CONEXION, ResultadoVaciado.TOKEN_VENCIDO -> actualizarAviso(db.contar(c.jornadaId))
             }
-            if (falta) actualizarAviso(db.contar(c.jornadaId))
-            else if (System.currentTimeMillis() - ultimoAviso > 60_000) actualizarAviso(0)
         } catch (e: Exception) {
             // Nunca tirar el servicio por un envío.
         } finally {
@@ -218,8 +232,36 @@ class RastreoServicio : Service() {
         }
     }
 
+    /**
+     * Deja de medir y manda lo que quedó con el servicio todavía en primer plano (así Android no corta
+     * el envío a la mitad). Lo que no sale por falta de señal queda agendado en VaciadoJob, que lo
+     * manda cuando vuelva la red aunque la app esté cerrada. Recién ahí se apaga, sin dejar el aviso.
+     */
+    private fun terminar() {
+        if (!terminando.compareAndSet(false, true)) return
+        runCatching { fused.removeLocationUpdates(callback) }
+        val pendientes = runCatching { db.contarTodo() }.getOrDefault(0)
+        if (pendientes > 0) aviso.mostrar("Terminaste: mandando $pendientes puntos que quedaron en el teléfono…")
+        ejecutor.execute {
+            val quedo = try {
+                VaciadoJob.vaciar(this)
+            } catch (e: Exception) {
+                true
+            }
+            if (quedo) VaciadoJob.programar(this, deNuevo = true)
+            apagar()
+        }
+    }
+
+    private fun apagar() {
+        aviso.cerrar()
+        ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
+        stopSelf()
+    }
+
     private fun latir() {
-        val c = config ?: ConfigRastreo.leer(this) ?: return
+        if (terminando.get()) return
+        val c = config ?: return
         try {
             val (nivel, cargando) = bateria()
             ApiRastreo.latir(c.api, c.token, Latido(System.currentTimeMillis(), nivel, cargando, red(), gpsPrendido(), primerPlano, version()))
@@ -265,7 +307,7 @@ class RastreoServicio : Service() {
             description = "Aviso fijo mientras la app registra el recorrido para logística."
             setShowBadge(false)
         }
-        (getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager).createNotificationChannel(canal)
+        notificaciones.createNotificationChannel(canal)
     }
 
     private fun aviso(detalle: String): Notification {
@@ -277,7 +319,7 @@ class RastreoServicio : Service() {
         )
         return NotificationCompat.Builder(this, CANAL)
             .setSmallIcon(R.drawable.ic_stat_recorrido)
-            .setContentTitle("Rutas Sebigus · jornada en curso")
+            .setContentTitle(if (terminando.get()) "Rutas Sebigus · cerrando la jornada" else "Rutas Sebigus · jornada en curso")
             .setContentText(detalle)
             .setOngoing(true)
             .setOnlyAlertOnce(true)
@@ -288,25 +330,19 @@ class RastreoServicio : Service() {
             .build()
     }
 
-    @Volatile
-    private var ultimoAviso = 0L
-
     private fun actualizarAviso(pendientes: Int) {
-        ultimoAviso = System.currentTimeMillis()
         val hora = SimpleDateFormat("HH:mm", Locale.ROOT).format(Date())
-        val texto = if (pendientes > 0) "Sin señal: $pendientes puntos guardados en el teléfono" else "En vivo para logística ($hora)"
-        (getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager).notify(AVISO, aviso(texto))
+        aviso.mostrar(if (pendientes > 0) "Sin señal: $pendientes puntos guardados en el teléfono" else "En vivo para logística ($hora)")
     }
 
     override fun onDestroy() {
         corriendo = false
-        try {
-            fused.removeLocationUpdates(callback)
-        } catch (e: Exception) {
-        }
-        // Un último envío con lo que quedó (en segundo plano) y se apaga.
-        ejecutor.execute { enviar() }
-        ejecutor.shutdown()
+        // Lo que se publique después (un envío que termina tarde) ya no vuelve a poner el aviso fijo.
+        aviso.cerrar()
+        runCatching { fused.removeLocationUpdates(callback) }
+        ejecutor.shutdownNow()
+        // Si se apagó sin pasar por terminar() (Android lo bajó) y quedó algo, sale en segundo plano.
+        if (!terminando.get() && runCatching { db.contarTodo() }.getOrDefault(0) > 0) VaciadoJob.programar(this)
         super.onDestroy()
     }
 

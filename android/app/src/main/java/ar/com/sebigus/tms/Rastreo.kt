@@ -77,17 +77,39 @@ object ConfigRastreo {
     }
 }
 
-/** Las posiciones que todavía no llegaron al servidor (SQLite del teléfono: sobreviven sin señal y a un reinicio). */
-class PosicionesDb(ctx: Context) : SQLiteOpenHelper(ctx, "posiciones.db", null, 1) {
+/**
+ * Las posiciones que todavía no llegaron al servidor (SQLite del teléfono: sobreviven sin señal y a un
+ * reinicio), y el token con el que se manda lo de cada jornada.
+ */
+class PosicionesDb(private val ctx: Context) : SQLiteOpenHelper(ctx, "posiciones.db", null, 2), ColaPosiciones {
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL(
             "CREATE TABLE pos (id INTEGER PRIMARY KEY AUTOINCREMENT, jornada INTEGER NOT NULL, ts INTEGER NOT NULL, " +
                 "lat REAL NOT NULL, lng REAL NOT NULL, precision REAL, velocidad REAL, rumbo REAL, bateria INTEGER)",
         )
         db.execSQL("CREATE INDEX pos_jornada ON pos (jornada, id)")
+        crearCredenciales(db)
     }
 
-    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {}
+    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
+        if (oldVersion < 2) {
+            crearCredenciales(db)
+            // Lo que quedó de la versión anterior es de la jornada del código cargado: sale con ese token.
+            ConfigRastreo.leer(ctx)?.let { c ->
+                db.insertWithOnConflict("credencial", null, credencialValores(c.jornadaId, c.api, c.token), SQLiteDatabase.CONFLICT_REPLACE)
+            }
+        }
+    }
+
+    private fun crearCredenciales(db: SQLiteDatabase) {
+        db.execSQL("CREATE TABLE IF NOT EXISTS credencial (jornada INTEGER PRIMARY KEY, api TEXT NOT NULL, token TEXT NOT NULL)")
+    }
+
+    private fun credencialValores(jornadaId: Int, api: String, token: String) = ContentValues().apply {
+        put("jornada", jornadaId)
+        put("api", api)
+        put("token", token)
+    }
 
     @Synchronized
     fun insertar(p: Posicion) {
@@ -105,7 +127,7 @@ class PosicionesDb(ctx: Context) : SQLiteOpenHelper(ctx, "posiciones.db", null, 
     }
 
     @Synchronized
-    fun leer(jornadaId: Int, max: Int): List<Posicion> {
+    override fun leer(jornadaId: Int, max: Int): List<Posicion> {
         val out = ArrayList<Posicion>()
         readableDatabase.rawQuery(
             "SELECT id, jornada, ts, lat, lng, precision, velocidad, rumbo, bateria FROM pos WHERE jornada = ? ORDER BY id LIMIT ?",
@@ -131,19 +153,59 @@ class PosicionesDb(ctx: Context) : SQLiteOpenHelper(ctx, "posiciones.db", null, 
     }
 
     @Synchronized
-    fun borrarHasta(jornadaId: Int, id: Long) {
+    override fun borrarHasta(jornadaId: Int, id: Long) {
         writableDatabase.delete("pos", "jornada = ? AND id <= ?", arrayOf(jornadaId.toString(), id.toString()))
     }
 
-    /** Lo de otras jornadas (ya no se puede mandar con este token) se descarta. */
     @Synchronized
-    fun borrarOtrasJornadas(jornadaId: Int) {
-        writableDatabase.delete("pos", "jornada <> ?", arrayOf(jornadaId.toString()))
+    override fun jornadasConPendientes(): List<Int> {
+        val out = ArrayList<Int>()
+        readableDatabase.rawQuery("SELECT DISTINCT jornada FROM pos ORDER BY jornada", null).use { c ->
+            while (c.moveToNext()) out.add(c.getInt(0))
+        }
+        return out
+    }
+
+    /** El token de cada jornada lo deja el plugin al iniciar (y lo cambia si el chofer vuelve a ingresar el código). */
+    @Synchronized
+    fun guardarCredencial(jornadaId: Int, api: String, token: String) {
+        writableDatabase.insertWithOnConflict("credencial", null, credencialValores(jornadaId, api, token), SQLiteDatabase.CONFLICT_REPLACE)
+    }
+
+    @Synchronized
+    override fun credencial(jornadaId: Int): Credencial? =
+        readableDatabase.rawQuery("SELECT api, token FROM credencial WHERE jornada = ?", arrayOf(jornadaId.toString())).use { c ->
+            if (c.moveToFirst()) Credencial(c.getString(0), c.getString(1)) else null
+        }
+
+    @Synchronized
+    override fun borrarJornada(jornadaId: Int) {
+        val db = writableDatabase
+        db.delete("pos", "jornada = ?", arrayOf(jornadaId.toString()))
+        db.delete("credencial", "jornada = ?", arrayOf(jornadaId.toString()))
+    }
+
+    /**
+     * Tope de seguridad: un punto de hace más de unos días ya no lo acepta ningún token (vencen a las 36 h),
+     * y los tokens de jornadas sin nada pendiente (salvo la actual) no sirven más.
+     */
+    @Synchronized
+    fun podar(antesDe: Long, actual: Int?) {
+        val db = writableDatabase
+        db.delete("pos", "ts < ?", arrayOf(antesDe.toString()))
+        db.delete(
+            "credencial",
+            "jornada <> ? AND jornada NOT IN (SELECT DISTINCT jornada FROM pos)",
+            arrayOf((actual ?: Int.MIN_VALUE).toString()),
+        )
     }
 
     @Synchronized
     fun contar(jornadaId: Int): Int =
         readableDatabase.rawQuery("SELECT count(*) FROM pos WHERE jornada = ?", arrayOf(jornadaId.toString())).use { c -> if (c.moveToFirst()) c.getInt(0) else 0 }
+
+    @Synchronized
+    fun contarTodo(): Int = readableDatabase.rawQuery("SELECT count(*) FROM pos", null).use { c -> if (c.moveToFirst()) c.getInt(0) else 0 }
 }
 
 /** El cuerpo que espera POST /api/chofer/posiciones. Sin org.json para poder probarlo en la JVM. */

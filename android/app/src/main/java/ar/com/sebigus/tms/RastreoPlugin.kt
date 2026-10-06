@@ -21,9 +21,9 @@ import com.getcapacitor.annotation.PermissionCallback
  *
  *   pedirPermisos()                         ubicación (y notificaciones en Android 13+)
  *   iniciar({ api, token, jornadaId })      prende el servicio de GPS en segundo plano
- *   detener()                               lo apaga (al tocar Terminé); manda lo que quedó
+ *   detener()                               deja de medir (al tocar Terminé); manda lo que quedó y se apaga
  *   estado()                                activo, puntos pendientes, último envío, última posición
- *   enviarAhora()                           manda ya lo pendiente
+ *   enviarAhora()                           manda ya lo pendiente (también lo de jornadas anteriores)
  *   evento 'posicion'                       cada punto nuevo, para dibujarlo en el mapa
  */
 @CapacitorPlugin(
@@ -112,6 +112,8 @@ class RastreoPlugin : Plugin() {
         }
         val intervalo = (call.getInt("intervaloSeg") ?: 4).coerceIn(3, 120)
         ConfigRastreo.guardar(context, ConfigRastreo.Datos(api, token, jornadaId, intervalo, activo = true))
+        // El token queda con lo de esta jornada: si el chofer vuelve a ingresar el código, lo guardado sale con el nuevo.
+        runCatching { PosicionesDb(context).use { it.guardarCredencial(jornadaId, api, token) } }
         if (getPermissionState("ubicacion") == PermissionState.GRANTED) {
             try {
                 ContextCompat.startForegroundService(context, Intent(context, RastreoServicio::class.java))
@@ -124,10 +126,23 @@ class RastreoPlugin : Plugin() {
         call.resolve(estado())
     }
 
+    /**
+     * Deja de medir. El servicio no se corta de golpe: manda lo que quedó en el teléfono y recién ahí se
+     * apaga; lo que no sale por falta de señal queda agendado y sale solo cuando vuelve la red.
+     */
     @PluginMethod
     fun detener(call: PluginCall) {
         ConfigRastreo.desactivar(context)
-        context.stopService(Intent(context, RastreoServicio::class.java))
+        if (RastreoServicio.corriendo) {
+            val terminar = Intent(context, RastreoServicio::class.java).setAction(RastreoServicio.ACCION_TERMINAR)
+            if (runCatching { context.startService(terminar) }.isFailure) {
+                context.stopService(Intent(context, RastreoServicio::class.java))
+                VaciadoJob.programar(context, deNuevo = true)
+            }
+        } else if (hayPendientes()) {
+            // La app se abre con la jornada ya terminada y quedó algo de antes: que salga.
+            VaciadoJob.programar(context)
+        }
         call.resolve(estado())
     }
 
@@ -141,14 +156,18 @@ class RastreoPlugin : Plugin() {
         if (RastreoServicio.corriendo) {
             context.startService(Intent(context, RastreoServicio::class.java).setAction(RastreoServicio.ACCION_ENVIAR))
         }
+        if (hayPendientes()) VaciadoJob.programar(context, deNuevo = true)
         call.resolve(estado())
     }
+
+    private fun hayPendientes(): Boolean = runCatching { PosicionesDb(context).use { it.contarTodo() } > 0 }.getOrDefault(false)
 
     private fun estado(): JSObject {
         val c = ConfigRastreo.leer(context)
         val r = JSObject()
         r.put("activo", RastreoServicio.corriendo && c?.activo == true)
-        r.put("pendientes", if (c != null) PosicionesDb(context).use { it.contar(c.jornadaId) } else 0)
+        // Todo lo que falta mandar (también lo de una jornada anterior).
+        r.put("pendientes", runCatching { PosicionesDb(context).use { it.contarTodo() } }.getOrDefault(0))
         r.put("ultimoEnvio", ConfigRastreo.ultimoEnvio(context))
         r.put("permiso", permisoUbicacion())
         val u = ConfigRastreo.ultimaPosicion(context)
