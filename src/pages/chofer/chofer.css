@@ -22,3 +22,11 @@
 :root[data-app='chofer'][data-theme='dark'] .boton-exito {
   background-color: #2d7f24;
 }
+
+/*
+ * Lo que va sobre el color del texto (el aviso de arriba del mapa, casi negro en el tema claro): ahí el verde oscuro
+ * del sol se pierde (2,4:1), así que vuelve el verde de siempre (5:1).
+ */
+:root[data-app='chofer'][data-theme='light'] .invertido {
+  --color-verde: #41ab34;
+}

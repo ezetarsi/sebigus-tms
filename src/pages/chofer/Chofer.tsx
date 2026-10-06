@@ -363,7 +363,7 @@ function PantallaJornada({ sesion, oscuro, alternarTema, alVencer, alSalir }: { 
               initial={{ opacity: 0, y: -12 }}
               animate={{ opacity: 1, y: 0 }}
               exit={{ opacity: 0, y: -12 }}
-              className="pointer-events-none absolute top-3 right-[4.5rem] left-3 z-20 flex items-start gap-2.5 rounded-2xl bg-texto px-4 py-3 text-fondo shadow-flota"
+              className="invertido pointer-events-none absolute top-3 right-[4.5rem] left-3 z-20 flex items-start gap-2.5 rounded-2xl bg-texto px-4 py-3 text-fondo shadow-flota"
             >
               <CheckCircle2 className="mt-0.5 size-6 shrink-0 text-verde" />
               <div>
