@@ -17,6 +17,7 @@ import { fechaCorta } from '@/lib/formato'
 import { ahoraMs } from '@/lib/reloj'
 import { useDatos } from '@/lib/useDatos'
 import { encuadrar, Mapa, useCapa, useFuente, useMapa } from '@/mapa/Mapa'
+import { useTemaMapa } from '@/lib/tema'
 import { Boton } from '@/ui/Boton'
 import { Campo, Etiqueta } from '@/ui/Campo'
 import { confirmar, Dialogo } from '@/ui/Dialogo'
@@ -275,6 +276,7 @@ function Mini({ etiqueta, children }: { etiqueta: string; children: React.ReactN
 /** Los rastreadores en el mapa: un punto por equipo (del color de su estado) con su nombre, y el depósito. */
 function CapaRastreadores({ lista, deposito, ahora, elegido, alElegir }: { lista: RastreadorVista[]; deposito: RespuestaRastreadores['deposito']; ahora: number; elegido: number | null; alElegir: (id: number | null) => void }) {
   const { mapa } = useMapa()
+  const oscuro = useTemaMapa() === 'dark'
   // El color cambia con el tiempo (mandando → callado): se recalcula cada 15 s, no cada segundo.
   const minuto = Math.floor(ahora / 15_000)
   const puntos = useMemo<FeatureCollection<Point>>(
@@ -314,7 +316,7 @@ function CapaRastreadores({ lista, deposito, ahora, elegido, alElegir }: { lista
     type: 'symbol',
     source: 'rastreo-equipos',
     layout: { 'text-field': ['get', 'nombre'], 'text-size': 12, 'text-offset': [0, 1.35], 'text-anchor': 'top', 'text-font': ['Noto Sans Bold'], 'text-allow-overlap': true },
-    paint: { 'text-color': '#ffffff', 'text-halo-color': '#14161d', 'text-halo-width': 1.6 },
+    paint: { 'text-color': oscuro ? '#e8e8ef' : '#2a2230', 'text-halo-color': oscuro ? '#14161d' : '#ffffff', 'text-halo-width': 1.6 },
   })
   // Encuadre: al abrir, los que tienen posición y el depósito; al elegir uno, ése.
   const [encuadrado, setEncuadrado] = useState(false)
