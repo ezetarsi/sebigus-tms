@@ -6,7 +6,7 @@ import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
 import type { DetalleJornada, JornadaVivo } from '@shared/chofer'
-import { PanelCamion } from './Paneles'
+import { PanelCamion, textoGrupo } from './Paneles'
 
 const j = {
   id: 7,
@@ -89,5 +89,12 @@ describe('panel del camión en En vivo', () => {
     expect(html).toContain('href="/api/vivo/fotos/7/gasto-abc.jpg"')
     expect(html).toContain('Riccheri')
     expect(html).toContain('sin ticket')
+  })
+
+  it('la etiqueta del estado dice por qué no hay señal si se sabe (GPS apagado, app cerrada)', () => {
+    expect(textoGrupo('sin_senal', 'gps_apagado')).toBe('GPS apagado')
+    expect(textoGrupo('sin_senal', 'app_cerrada')).toBe('App cerrada')
+    expect(textoGrupo('sin_senal', 'sin_senal')).toBe('Sin señal')
+    expect(textoGrupo('en_ruta', 'manejando')).toBe('En ruta')
   })
 })

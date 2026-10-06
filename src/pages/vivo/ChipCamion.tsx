@@ -112,7 +112,8 @@ export function ChipCamion({
       <span className="flex items-center gap-1.5 text-[11px] leading-tight font-semibold">
         <span className="size-2 shrink-0 rounded-full" style={{ background: colorGrupo(g) }} />
         <span className="truncate">{nombreCorto(j.vehiculo, 16)}</span>
-        {vel != null && g !== 'termino' && repetir == null && <span className="numeros shrink-0 font-normal opacity-80">{vel} km/h</span>}
+        {/* Sin señal o con el GPS apagado, la última velocidad ya no es la de ahora. */}
+        {vel != null && g !== 'termino' && g !== 'sin_senal' && repetir == null && <span className="numeros shrink-0 font-normal opacity-80">{vel} km/h</span>}
         {atraso != null && Math.abs(atraso) > 5 && g !== 'termino' && repetir == null && (
           <span className={cn('numeros shrink-0 rounded px-1 text-[10px] font-bold', atraso > 20 ? 'bg-rojo text-white' : atraso > 0 ? 'bg-naranja text-white' : 'bg-celeste/80 text-white')}>
             {atraso > 0 ? '+' : '−'}

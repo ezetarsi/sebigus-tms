@@ -40,7 +40,7 @@ import { duracion, hhmm, pesosCorto } from '@/lib/formato'
 import { pesosExactos } from '../chofer/numeros'
 import { Insignia } from '@/ui/Insignia'
 import { TIPOS_GASTO, type AlertaVivo, type DetalleJornada, type JornadaVivo } from '@shared/chofer'
-import { TEXTO_ESTADO } from '@shared/seguimiento'
+import { TEXTO_ESTADO, type EstadoSeguimiento } from '@shared/seguimiento'
 import { horaCorta, nombreCorto, reloj } from './ChipCamion'
 import { useAhora, type Aviso } from './datos'
 import { soloAlertas as soloLasAlertas } from './feed'
@@ -256,7 +256,7 @@ export function TarjetaCamion({ j, elegida, alElegir, compacta = false, foto = n
         </div>
         <span className="flex shrink-0 items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-semibold" style={{ background: `${colorGrupo(g)}26`, color: colorGrupo(g) }}>
           <span className={cn('size-1.5 rounded-full', !foto && g !== 'termino' && g !== 'sin_iniciar' && 'latido')} style={{ background: colorGrupo(g) }} />
-          {foto ? foto.estado : GRUPOS.find((x) => x.id === g)!.texto}
+          {foto ? foto.estado : textoGrupo(g, s?.estado)}
           {!foto && s?.velocidadKmh != null && g === 'en_ruta' && <span className="numeros font-normal">· {s.velocidadKmh} km/h</span>}
         </span>
       </div>
@@ -342,6 +342,12 @@ export function TarjetaCamion({ j, elegida, alElegir, compacta = false, foto = n
       )}
     </button>
   )
+}
+
+/** Lo que dice la etiqueta del estado: sin señal, con el porqué si se sabe (el GPS apagado, la app cerrada). */
+export function textoGrupo(g: GrupoEstado, estado: EstadoSeguimiento | undefined): string {
+  if (g === 'sin_senal' && (estado === 'gps_apagado' || estado === 'app_cerrada')) return TEXTO_ESTADO[estado]
+  return GRUPOS.find((x) => x.id === g)!.texto
 }
 
 /** A dónde va y en cuánto llega (o cuánto lleva en el cliente). */
