@@ -13,13 +13,17 @@
  *   POST /api/chofer/latido                      { ts, bateria?, cargando?, red?, gps?, primerPlano?, app?, version? } cada ~60 s
  *
  * `id` lo genera el teléfono (idempotencia) y `ts` es la hora del teléfono en milisegundos.
+ *
+ * Un vigilante (fuera de los tests) escribe en Odoo, en orden y con reintentos, lo que marcó el chofer.
  */
 import type { Context, Hono } from 'hono'
 import { bodyLimit } from 'hono/body-limit'
 import { z } from 'zod'
 import { requiereChofer } from '../auth'
 import type { AppEnv, Contexto } from '../contexto'
+import { enSegundoPlano, seEstaCerrando } from '../trabajos'
 import { ErrorChofer, MAX_FOTO_BYTES } from './fotos'
+import { escribirPendientesEnOdoo } from './odoo'
 import { cargarMiJornada, guardarLatido, guardarPosiciones, procesarOperacion, type OpServidor } from './servicio'
 
 const idOp = z.string().regex(/^[A-Za-z0-9_-]{8,64}$/, 'id inválido')
@@ -140,4 +144,24 @@ export function registrarChofer(app: Hono<AppEnv>, ctx: Contexto): void {
     await guardarLatido(ctx, c.get('chofer')!.jornadaId, r.data)
     return c.json({ ok: true, servidor: Date.now() })
   })
+
+  if (!process.env.VITEST) iniciarVigilanteChofer(ctx)
+}
+
+/**
+ * Cada minuto, en segundo plano: escribe en Odoo lo pendiente de lo que marcó el chofer (los reintentos). La primera
+ * vuelta, a los pocos segundos de arrancar (lo que quedó de antes de un reinicio).
+ */
+export function iniciarVigilanteChofer(ctx: Contexto, cadaMs = 60_000): () => void {
+  const tick = () => {
+    if (!seEstaCerrando(ctx)) enSegundoPlano(ctx, 'Escrituras en Odoo de lo que marcó el chofer', escribirPendientesEnOdoo(ctx))
+  }
+  const primera = setTimeout(tick, 5_000)
+  primera.unref()
+  const timer = setInterval(tick, cadaMs)
+  timer.unref()
+  return () => {
+    clearTimeout(primera)
+    clearInterval(timer)
+  }
 }

@@ -12,7 +12,6 @@ import type { Contexto } from '../contexto'
 import type { Db, Executor, Tx } from '../db/client'
 import { depositos, destinos, dispositivos, eventos, gastos, jornadas, latidos, operacionesChofer, paradas, pedidos, planes, posiciones, transportistas, vehiculos } from '../db/schema'
 import { seguimiento } from '../vivo/seguimiento'
-import { cerrarJornadaEnOdoo, registrarParadaEnOdoo } from '../odoo/escribir'
 import { enSegundoPlano } from '../trabajos'
 import {
   aprenderAtencion,
@@ -31,6 +30,7 @@ import {
   type TipoGastoChofer,
 } from '../../shared/chofer'
 import { ErrorChofer, guardarFoto } from './fotos'
+import { anotarEscrituras, escribirPendientesEnOdoo } from './odoo'
 
 // ───────────────────────────── Mi jornada ─────────────────────────────
 
@@ -143,6 +143,8 @@ type Efectos = {
   jornada?: { estado: string; ts: Date }
   odooParadas: number[]
   cerrarOdoo: boolean
+  /** Se anotó algo para escribir en Odoo (server/chofer/odoo.ts). */
+  odooAnotado?: boolean
 }
 
 /** Hora del dispositivo, salvo que venga del futuro (reloj corrido): ahí manda la del servidor. */
@@ -415,6 +417,8 @@ export async function procesarOperacion(ctx: Contexto, jornadaId: number, op: Op
     }
     // Llegó tarde algo de una jornada ya terminada (estaba sin señal): lo real se rehace.
     if (op.tipo !== 'terminar' && j.estado === 'terminada') await recalcularReal(tx, jornadaId)
+    // Lo que va a Odoo se anota acá, con la marca: si la marca se guardó, la escritura queda pendiente.
+    ef.odooAnotado = await anotarEscrituras(tx, ctx, jornadaId, ef.odooParadas, ef.cerrarOdoo)
     await tx.update(operacionesChofer).set({ resultado }).where(eq(operacionesChofer.id, op.id))
     return resultado
   })
@@ -431,8 +435,7 @@ function publicarEfectos(ctx: Contexto, jornadaId: number, ef: Efectos) {
       ctx.bus.publicar({ canal: 'vivo', tipo: 'alerta', datos: { jornadaId, nivel: 'info', texto: `No pudo entregar en ${p.nombre}: ${textoMotivo(p.motivo)}`, ts: p.ts.toISOString() } })
     }
   }
-  for (const id of ef.odooParadas) enSegundoPlano(ctx, `Odoo: no pude registrar la parada ${id}`, registrarParadaEnOdoo(ctx, id))
-  if (ef.cerrarOdoo) enSegundoPlano(ctx, `Odoo: no pude cerrar la jornada ${jornadaId}`, cerrarJornadaEnOdoo(ctx, jornadaId))
+  if (ef.odooAnotado) enSegundoPlano(ctx, 'Odoo: lo que marcó el chofer', escribirPendientesEnOdoo(ctx))
 }
 
 // ───────────────────────────── Posiciones ─────────────────────────────

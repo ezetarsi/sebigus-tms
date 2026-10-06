@@ -4,10 +4,12 @@ import { eq, inArray } from 'drizzle-orm'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { destinos, jornadas, paradas, pedidos, planes, posiciones } from '../db/schema'
 import type { MiJornada, JornadaReal } from '../../shared/chofer'
+import { escribirPendientesEnOdoo } from './odoo'
 import { a, crearEntorno, fotoJpeg, ingresar, nuevoId, sembrarJornada, type Entorno } from './prueba'
 
 const odoo = vi.hoisted(() => ({ parada: vi.fn(), jornada: vi.fn() }))
 vi.mock('../odoo/escribir', () => ({
+  escribeEnOdoo: () => true,
   registrarParadaEnOdoo: async (_ctx: unknown, id: number) => (odoo.parada(id), { escrito: false }),
   cerrarJornadaEnOdoo: async (_ctx: unknown, id: number) => (odoo.jornada(id), { escrito: false }),
   escribirPlanEnOdoo: async () => ({ escrito: false }),
@@ -101,6 +103,7 @@ describe('app del chofer', () => {
     expect(b.estado).toBe('en_camino')
     // Al bus: una vez la llegada y una vez la entrega; a Odoo, una vez.
     expect(e.eventos.filter((x) => x.tipo === 'parada').map((x) => (x.datos as { estado: string }).estado)).toEqual(['en_destino', 'entregada'])
+    await escribirPendientesEnOdoo(e.ctx)
     expect(odoo.parada).toHaveBeenCalledTimes(1)
     expect(odoo.parada).toHaveBeenCalledWith(p.id)
   })
@@ -248,12 +251,14 @@ describe('app del chofer', () => {
     expect(c).toMatchObject({ estado: 'no_entregada', motivo: 'sin_tiempo' })
     const [plan] = await e.db.select().from(planes)
     expect(plan.estado).toBe('cerrado')
+    await escribirPendientesEnOdoo(e.ctx)
     expect(odoo.jornada).toHaveBeenCalledTimes(1)
     expect(odoo.jornada).toHaveBeenCalledWith(s.jornada.id)
 
     // Repetido: misma respuesta, no se vuelve a cerrar.
     const r2 = await yo.post<Resp>('/api/chofer/terminar', fin)
     expect(r2.json.repetida).toBe(true)
+    await escribirPendientesEnOdoo(e.ctx)
     expect(odoo.jornada).toHaveBeenCalledTimes(1)
     // Y el código ya no sirve para entrar.
     const otro = await e.app.request('/api/chofer/ingresar', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ codigo: '123456' }) })
