@@ -35,13 +35,28 @@ const INSIGNIA = {
 export type TipoPin = keyof typeof GLIFO
 export type AvisoPin = 'nada' | keyof typeof INSIGNIA
 
-/** Medidas del pin (unidades del SVG = píxeles con icon-size 1). La punta está en (20, 47.5). */
+/** Medidas del pin en el SVG (px de pantalla con escala 1). La punta está en (20, 47,5); debajo, la sombra. */
 export const ANCHO_PIN = 40
 export const ALTO_PIN = 50
-/** Cuánto hay que bajar la imagen (anclada abajo) para que la punta, y no la sombra, caiga en el punto. */
-export const BAJAR_PIN = ALTO_PIN - 47.5
+const DEBAJO_DE_LA_PUNTA = ALTO_PIN - 47.5
+/** La cabeza: centro a 29,5 de la punta y radio 14. */
+const ALTO_CABEZA = 29.5
+const RADIO_CABEZA = 14
 
-export function svgPin(tipo: TipoPin, aviso: AvisoPin = 'nada'): string {
+/**
+ * Tamaño por bultos, en escalones. Cada escalón es una imagen dibujada justo de su tamaño y en la densidad de la
+ * pantalla: si el mapa achica una imagen (icon-size) lo hace sin suavizar y las diagonales quedan escalonadas.
+ */
+const ESCALONES = [
+  { desde: 0, escala: 0.62 },
+  { desde: 20, escala: 0.74 },
+  { desde: 80, escala: 0.86 },
+  { desde: 200, escala: 1 },
+]
+/** Con el mouse encima, un 30 % más grande. */
+const AGRANDAR_HOVER = 1.3
+
+export function svgPin(tipo: TipoPin, aviso: AvisoPin = 'nada', ancho = ANCHO_PIN * 2, alto = ALTO_PIN * 2): string {
   const color = tipo === 'expreso' ? COLOR_EXPRESO : COLOR_CLIENTE
   const insignia =
     aviso === 'nada'
@@ -49,7 +64,7 @@ export function svgPin(tipo: TipoPin, aviso: AvisoPin = 'nada'): string {
       : `<circle cx="32" cy="7" r="6.5" fill="${INSIGNIA[aviso].color}" stroke="#ffffff" stroke-width="2"/>` +
         `<g fill="none" stroke="#ffffff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${INSIGNIA[aviso].glifo}</g>`
   return (
-    `<svg xmlns="http://www.w3.org/2000/svg" width="${ANCHO_PIN * 2}" height="${ALTO_PIN * 2}" viewBox="0 0 ${ANCHO_PIN} ${ALTO_PIN}">` +
+    `<svg xmlns="http://www.w3.org/2000/svg" width="${ancho}" height="${alto}" viewBox="0 0 ${ANCHO_PIN} ${ALTO_PIN}">` +
     // La sombra en el piso, debajo de la punta.
     `<ellipse cx="20" cy="47.6" rx="6" ry="2" fill="#000000" fill-opacity="0.28"/>` +
     // La gota: cabeza redonda (centro 20,18; radio 14) y lados apenas cóncavos hasta la punta.
@@ -60,73 +75,108 @@ export function svgPin(tipo: TipoPin, aviso: AvisoPin = 'nada'): string {
   )
 }
 
-export const urlPin = (tipo: TipoPin, aviso: AvisoPin = 'nada') => 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svgPin(tipo, aviso))
+/** El pin como imagen (fuera del mapa, como en la leyenda: un SVG en <img> se ve nítido a cualquier tamaño). */
+export const urlPin = (tipo: TipoPin, aviso: AvisoPin = 'nada', ancho?: number, alto?: number) =>
+  'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svgPin(tipo, aviso, ancho, alto))
 
-export const idPin = (tipo: TipoPin, aviso: AvisoPin) => `tms-pin-${tipo}-${aviso}`
+const idPin = (tipo: TipoPin, aviso: AvisoPin, escalon: number, hover: boolean) => `tms-pin-${tipo}-${aviso}-${escalon}${hover ? '-hover' : ''}`
 
-const TODOS: [TipoPin, AvisoPin][] = (['cliente', 'expreso'] as const).flatMap((t) => (['nada', 'revisar', 'reintento'] as const).map((a) => [t, a] as [TipoPin, AvisoPin]))
+const TODOS = (['cliente', 'expreso'] as const).flatMap((tipo) =>
+  (['nada', 'revisar', 'reintento'] as const).flatMap((aviso) => ESCALONES.flatMap((_, escalon) => [false, true].map((hover) => ({ tipo, aviso, escalon, hover })))),
+)
+
+/** Un valor por escalón de bultos (expresión `step` de MapLibre). */
+function porEscalon(valor: (escala: number) => unknown): unknown[] {
+  const [primero, ...resto] = ESCALONES
+  return ['step', ['get', 'bultos'], valor(primero.escala), ...resto.flatMap((e) => [e.desde, valor(e.escala)])]
+}
 
 /**
- * El nombre de la imagen según las propiedades del punto (`expreso`, `reintento`, `revisar`), para `icon-image`.
- * El rojo (no se entregó) le gana al naranja (revisar).
+ * El nombre de la imagen según las propiedades del punto (`expreso`, `reintento`, `revisar`, `bultos`), para
+ * `icon-image`. El rojo (no se entregó) le gana al naranja (revisar).
  */
-export const IMAGEN_PIN = [
-  'concat',
-  'tms-pin-',
-  ['case', ['get', 'expreso'], 'expreso', 'cliente'],
-  '-',
-  ['case', ['get', 'reintento'], 'reintento', ['get', 'revisar'], 'revisar', 'nada'],
-] as unknown as string
+const imagen = (hover: boolean) =>
+  [
+    'concat',
+    'tms-pin-',
+    ['case', ['get', 'expreso'], 'expreso', 'cliente'],
+    '-',
+    ['case', ['get', 'reintento'], 'reintento', ['get', 'revisar'], 'revisar', 'nada'],
+    '-',
+    ['step', ['get', 'bultos'], '0', ...ESCALONES.slice(1).flatMap((e, i) => [e.desde, String(i + 1)])],
+    hover ? '-hover' : '',
+  ] as unknown as string
+export const IMAGEN_PIN = imagen(false)
+export const IMAGEN_PIN_HOVER = imagen(true)
 
-/** Tamaño por bultos (de 25 a 40 px de ancho). */
-export const TAMANO_PIN = ['interpolate', ['linear'], ['get', 'bultos'], 1, 0.62, 40, 0.74, 150, 0.86, 400, 1] as unknown as number
+/** Cuánto bajar la imagen (anclada abajo, sin icon-size) para que la punta, y no la sombra, caiga en el punto. */
+export const BAJAR_PIN = porEscalon((e) => ['literal', [0, DEBAJO_DE_LA_PUNTA * e]]) as unknown as [number, number]
+export const BAJAR_PIN_HOVER = porEscalon((e) => ['literal', [0, DEBAJO_DE_LA_PUNTA * e * AGRANDAR_HOVER]]) as unknown as [number, number]
+
+/** Dónde va un texto pegado a la derecha de la cabeza del pin, en em de 11 px: la cabeza sube y se ensancha con el tamaño. */
+export const AL_LADO_PIN = porEscalon((e) => ['literal', [(RADIO_CABEZA * e + 3) / 11, -(ALTO_CABEZA * e) / 11]]) as unknown as [number, number]
+
+/** La densidad de la pantalla (cambia al mover la ventana a otro monitor o con el zoom del navegador). */
+function useDensidad(): number {
+  const [dpr, setDpr] = useState(() => window.devicePixelRatio || 1)
+  useEffect(() => {
+    let mq: MediaQueryList | null = null
+    const cambio = () => {
+      setDpr(window.devicePixelRatio || 1)
+      escuchar()
+    }
+    const escuchar = () => {
+      mq?.removeEventListener('change', cambio)
+      mq = matchMedia(`(resolution: ${window.devicePixelRatio || 1}dppx)`)
+      mq.addEventListener('change', cambio)
+    }
+    escuchar()
+    return () => mq?.removeEventListener('change', cambio)
+  }, [])
+  return dpr
+}
 
 /**
- * Dónde va un texto pegado a la derecha de la cabeza del pin, en em de 11 px, con los mismos escalones que
- * TAMANO_PIN: la cabeza (centro a 29,5 del piso, radio 14) sube y se ensancha con el tamaño.
- */
-export const AL_LADO_PIN = [
-  'interpolate', ['linear'], ['get', 'bultos'],
-  1, ['literal', [1.06, -1.66]],
-  40, ['literal', [1.22, -1.98]],
-  150, ['literal', [1.37, -2.31]],
-  400, ['literal', [1.55, -2.68]],
-] as unknown as [number, number]
-
-/**
- * Pone las imágenes de los pines en el estilo del mapa (y otra vez con cada cambio de estilo, que las borra).
- * Devuelve true cuando están todas: recién ahí se pueden montar las capas que las usan.
+ * Pone las imágenes de los pines en el estilo del mapa: cada escalón (y su versión agrandada) dibujado justo de su
+ * tamaño en píxeles de la pantalla, así el mapa no tiene que escalarlas. Se vuelven a poner con cada cambio de
+ * estilo (que las borra) y de densidad de pantalla. Devuelve true cuando están todas: recién ahí se pueden montar
+ * las capas que las usan.
  */
 export function usePines(): boolean {
   const { mapa, version } = useMapa()
-  const [listas, setListas] = useState(0)
+  const dpr = useDensidad()
+  const clave = `${version}@${dpr}`
+  const [listas, setListas] = useState('')
   useEffect(() => {
     if (!mapa || !version) return
     let vivo = true
-    const faltan = TODOS.filter(([t, a]) => !mapa.hasImage(idPin(t, a)))
-    if (!faltan.length) {
-      setListas(version)
-      return
-    }
     Promise.all(
-      faltan.map(
-        ([t, a]) =>
+      TODOS.map(
+        ({ tipo, aviso, escalon, hover }) =>
           new Promise<void>((resolver) => {
-            const img = new Image(ANCHO_PIN * 2, ALTO_PIN * 2)
+            const id = idPin(tipo, aviso, escalon, hover)
+            const escala = ESCALONES[escalon].escala * (hover ? AGRANDAR_HOVER : 1)
+            const ancho = Math.round(ANCHO_PIN * escala * dpr)
+            const alto = Math.round(ALTO_PIN * escala * dpr)
+            const img = new Image(ancho, alto)
             img.onload = () => {
-              if (vivo && !mapa.hasImage(idPin(t, a))) mapa.addImage(idPin(t, a), img, { pixelRatio: 2 })
+              if (vivo) {
+                // Con otra densidad la imagen vieja tiene otro tamaño: se reemplaza.
+                if (mapa.hasImage(id)) mapa.removeImage(id)
+                mapa.addImage(id, img, { pixelRatio: dpr })
+              }
               resolver()
             }
             img.onerror = () => resolver()
-            img.src = urlPin(t, a)
+            img.src = urlPin(tipo, aviso, ancho, alto)
           }),
       ),
     ).then(() => {
-      if (vivo) setListas(version)
+      if (vivo) setListas(clave)
     })
     return () => {
       vivo = false
     }
-  }, [mapa, version])
-  return listas === version && version > 0
+  }, [mapa, version, dpr, clave])
+  return listas === clave && version > 0
 }

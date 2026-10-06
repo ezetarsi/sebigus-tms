@@ -15,7 +15,7 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { vuelveAlDeposito } from '@shared/planes/armar'
 import type { DestinoPlan } from '@shared/planes/tipos'
 import { useCapa, useFuente, useMapa } from '@/mapa/Mapa'
-import { AL_LADO_PIN, BAJAR_PIN, IMAGEN_PIN, TAMANO_PIN, usePines } from '@/mapa/pines'
+import { AL_LADO_PIN, BAJAR_PIN, BAJAR_PIN_HOVER, IMAGEN_PIN, IMAGEN_PIN_HOVER, usePines } from '@/mapa/pines'
 import { adentro, claveDibujo } from './modelo'
 import type { Plan } from './usePlan'
 import { useTemaMapa } from '@/lib/tema'
@@ -487,9 +487,6 @@ export function CapasPlan({
   )
 }
 
-/** Tamaño del pin con el mouse encima (un tercio más grande que el de TAMANO_PIN). */
-const TAMANO_PIN_HOVER = ['interpolate', ['linear'], ['get', 'bultos'], 1, 0.84, 40, 0.97, 150, 1.11, 400, 1.28] as unknown as number
-
 /**
  * Los pendientes como pines, debajo de las paradas asignadas (se monta cuando las imágenes ya están en el estilo).
  * Los bultos van a la derecha de la cabeza del pin; de cerca, el nombre abajo. Si no entran, se esconden los
@@ -498,10 +495,9 @@ const TAMANO_PIN_HOVER = ['interpolate', ['linear'], ['get', 'bultos'], 1, 0.84,
 function CapaPines({ oscuro, hover }: { oscuro: boolean; hover: number | null }) {
   const texto = oscuro ? '#e8e8ef' : '#2a2230'
   const halo = oscuro ? '#14161d' : '#ffffff'
+  // Las imágenes ya vienen de su tamaño (pines.ts): sin icon-size, que las achicaría sin suavizar.
   const pin = {
-    'icon-image': IMAGEN_PIN,
     'icon-anchor': 'bottom' as const,
-    'icon-offset': [0, BAJAR_PIN] as [number, number],
     'icon-allow-overlap': true,
     'icon-ignore-placement': true,
   }
@@ -512,7 +508,8 @@ function CapaPines({ oscuro, hover }: { oscuro: boolean; hover: number | null })
       source: 'p-pend',
       layout: {
         ...pin,
-        'icon-size': TAMANO_PIN,
+        'icon-image': IMAGEN_PIN,
+        'icon-offset': BAJAR_PIN,
         // Los de más abajo en la pantalla, adelante (como pines clavados en un plano).
         'symbol-z-order': 'viewport-y',
         'text-field': ['to-string', ['get', 'bultos']],
@@ -552,7 +549,7 @@ function CapaPines({ oscuro, hover }: { oscuro: boolean; hover: number | null })
       type: 'symbol',
       source: 'p-pend',
       filter: ['==', ['get', 'id'], hover ?? -1],
-      layout: { ...pin, 'icon-size': TAMANO_PIN_HOVER },
+      layout: { ...pin, 'icon-image': IMAGEN_PIN_HOVER, 'icon-offset': BAJAR_PIN_HOVER },
     },
     'p-asig-fija',
   )
