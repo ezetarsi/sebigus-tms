@@ -132,21 +132,28 @@ describe('código de la jornada del chofer', () => {
 })
 
 describe('códigos de chofer desde muchas IPs', () => {
-  it('pasado el tope de todos los códigos equivocados juntos, cada IP tiene un solo intento; el código bueno sigue entrando', async () => {
+  it('pasado el tope de todos los códigos equivocados juntos, cada IP tiene 3 intentos; el código bueno sigue entrando', async () => {
     reiniciarFrenos()
     const probar = (codigo: string, ip: string) =>
       app.request('/api/chofer/ingresar', { method: 'POST', headers: { ...json, 'x-real-ip': ip }, body: JSON.stringify({ codigo }) })
+    // Un chofer se equivoca una vez antes de que empiece el ataque.
+    expect((await probar('699999', '33.0.0.1')).status).toBe(404)
     // Una botnet: 2 códigos equivocados por IP, muchas IPs.
     const ips = Math.ceil(FRENO_GLOBAL_CODIGOS.maximo / 2)
     for (let i = 0; i < ips; i++) {
       expect((await probar(String(600000 + 2 * i), `30.0.${i >> 8}.${i & 255}`)).status).toBe(404)
       expect((await probar(String(600001 + 2 * i), `30.0.${i >> 8}.${i & 255}`)).status).toBe(404)
     }
-    // Una IP nueva: el primer equivocado se mira, el segundo ya no.
-    expect((await probar('700000', '31.0.0.1')).status).toBe(404)
-    expect((await probar('700001', '31.0.0.1')).status).toBe(429)
-    // El chofer que pone bien su código entra igual.
+    // Una IP nueva: los 3 primeros equivocados se miran, el cuarto ya no.
+    for (let i = 0; i < FRENO_GLOBAL_CODIGOS.porIp; i++) expect((await probar(String(700000 + i), '31.0.0.1')).status).toBe(404)
+    expect((await probar('700009', '31.0.0.1')).status).toBe(429)
+    // El chofer que pone bien su código entra igual, también el que ya se había equivocado una vez (y otra más ahora).
     expect((await probar('222222', '32.0.0.1')).status).toBe(200)
+    expect((await probar('699998', '33.0.0.1')).status).toBe(404)
+    expect((await probar('222222', '33.0.0.1')).status).toBe(200)
+    // La botnet, con sus 2 fallos por IP, tiene uno más y después nada.
+    expect((await probar('611111', '30.0.0.0')).status).toBe(404)
+    expect((await probar('222222', '30.0.0.0')).status).toBe(429)
     reiniciarFrenos()
   })
 })

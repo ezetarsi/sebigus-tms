@@ -161,11 +161,14 @@ export const requiereUsuario = requiereRol()
 /**
  * Qué puede hacer el token de un teléfono según cómo está su jornada:
  *  - confirmada o en curso, sin revocar: todo.
- *  - terminada: el token quedó revocado al cerrarla. Sólo sirve para ver cómo quedó (la app deja de rastrear al
- *    verla terminada) y para mandar lo que se hizo ANTES del cierre (la cola sin señal: servicio.ts lo controla);
- *    las posiciones de después y los latidos se rechazan.
+ *  - terminada (`revocado` no null en la sesión): sirve para ver cómo quedó (la app deja de rastrear al verla
+ *    terminada) y para mandar lo que se hizo ANTES del cierre de la JORNADA (la cola sin señal): antes del "Terminé"
+ *    del chofer, o en su día si se cerró sola (servicio.ts lo controla). Vale también para un token que había quedado
+ *    revocado antes (al volver a borrador): lo que el chofer hizo sin señal no se pierde porque la jornada terminó
+ *    antes de que volviera a entrar. Las posiciones de después y los latidos se rechazan.
  *  - en borrador o cancelada, o revocado y la jornada se volvió a confirmar: nada (401). La app guarda lo que tiene
  *    en la cola y pide el código otra vez: cuando logística vuelve a confirmar, entra y lo manda.
+ * Un teléfono que logística desconecta a propósito (el código se compartió de más) se borra: no vuelve nunca.
  */
 export function sesionDeChofer(d: { jornadaId: number; revocado: Date | null; desfaseMs?: number | null; estado: string }): Omit<ChoferSesion, 'tokenHash'> | null {
   if (d.estado === 'terminada') return { jornadaId: d.jornadaId, revocado: d.revocado ?? new Date(), desfaseMs: d.desfaseMs ?? null }
@@ -215,10 +218,16 @@ let podadoEn = 0
 
 /**
  * Tope de TODOS los códigos de chofer equivocados juntos (de cualquier IP) en la ventana. Con muchas IPs (una botnet)
- * el freno por IP no alcanza: pasado este tope, cada IP tiene un solo intento fallido por ventana (el chofer que pone
- * bien su código sigue entrando: lo que sale bien no gasta intentos).
+ * el freno por IP no alcanza: pasado este tope, cada IP tiene 3 intentos fallidos por ventana en vez de 10.
+ *
+ * El compromiso, a sabiendas: mientras dura (15 min desde el primer fallo de la ventana), una IP que ya juntó 3 códigos
+ * equivocados en esos 15 min recibe 429 aunque después ponga el bueno (antes de mirar el código: si no, cada intento
+ * de más sería un intento más para la botnet). Un chofer que se equivoca una o dos veces sigue entrando; el que comparte
+ * IP (el CGNAT del celular) con otros que se equivocaron puede tener que esperar o entrar por otra red (el wifi del
+ * depósito). Quien lo provoque a propósito necesita 200 fallos y sólo consigue bajar el freno de 10 a 3 por IP. Queda
+ * avisado en el log.
  */
-export const FRENO_GLOBAL_CODIGOS = { maximo: 200, porIp: 1 }
+export const FRENO_GLOBAL_CODIGOS = { maximo: 200, porIp: 3 }
 let fallosCodigos = { n: 0, desde: 0, avisado: false }
 
 function codigosBajoAtaque(ahora: number): boolean {
@@ -389,7 +398,9 @@ export function registrarAuth(app: Hono<AppEnv>, ctx: Contexto): void {
       fallosCodigos.n++
       if (fallosCodigos.n >= FRENO_GLOBAL_CODIGOS.maximo && !fallosCodigos.avisado) {
         fallosCodigos.avisado = true
-        ctx.log.warn(`Ingreso de choferes: ${fallosCodigos.n} códigos equivocados en 15 minutos (¿están probando códigos?). Cada IP tiene un solo intento hasta que baje.`)
+        ctx.log.warn(
+          `Ingreso de choferes: ${fallosCodigos.n} códigos equivocados en 15 minutos (¿están probando códigos?). Cada IP tiene ${FRENO_GLOBAL_CODIGOS.porIp} intentos hasta que baje: un chofer que se equivocó más veces espera unos minutos.`,
+        )
       }
       return c.json({ error: 'No encontré una jornada confirmada de hoy con ese código.' }, 404)
     }
