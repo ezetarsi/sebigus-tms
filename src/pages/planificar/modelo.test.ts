@@ -16,6 +16,7 @@ import {
   desdeDiasHabiles,
   filtrar,
   filtrarFuera,
+  filtrosAlEntrar,
   firmaPuntos,
   FILTROS_INICIALES,
   indiceBusqueda,
@@ -37,6 +38,7 @@ import {
   tramos,
   ubicaciones,
   vueltaDesde,
+  vistaVigente,
   type Asig,
 } from './modelo'
 
@@ -257,6 +259,17 @@ describe('lo que no entra al mapa', () => {
     // Varias palabras en cualquier orden (antes se partía por la letra «s»).
     expect(filtrarFuera(lista, { ...FILTROS_INICIALES, texto: 'centro rosario' }, '2026-10-06').map((x) => x.destino.id)).toEqual([2])
     expect(filtrarFuera(lista, { ...FILTROS_INICIALES, texto: 'propio reparto' }, '2026-10-06').map((x) => x.destino.id)).toEqual([2])
+  })
+
+  it('la lista de fuera del mapa no se recuerda y, si queda vacía por la fecha de carga, se vuelve a la del mapa', () => {
+    expect(filtrosAlEntrar({ ...FILTROS_INICIALES, vista: 'fuera_de_zona', texto: 'x' })).toEqual({ ...FILTROS_INICIALES, vista: 'mapa', texto: 'x' })
+    // Un retiro cargado hace semanas sólo aparece con "Todo": con "Últimos 3 días" la lista queda vacía.
+    const viejos = [lista[2]]
+    expect(vistaVigente({ vista: 'retiro', recientes: false }, viejos, '2026-10-06')).toBe('retiro')
+    expect(vistaVigente({ vista: 'retiro', recientes: true }, viejos, '2026-10-06')).toBe('mapa')
+    // Buscar algo que no está no saca de la lista (la búsqueda no cuenta).
+    expect(vistaVigente({ vista: 'fuera_de_zona', recientes: true }, lista, '2026-10-06')).toBe('fuera_de_zona')
+    expect(vistaVigente({ vista: 'mapa', recientes: true }, lista, '2026-10-06')).toBe('mapa')
   })
 })
 

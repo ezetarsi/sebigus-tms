@@ -4,7 +4,7 @@
  * (retiros y fuera de la zona de reparto) se ve en su propia lista, con el motivo: no desaparece sin explicación.
  */
 import { AlertTriangle, ArrowLeft, ChevronDown, Clock, Crosshair, ExternalLink, Hand, MapPin, MapPinOff, Package, Plus, RotateCcw, Search, Truck, X } from 'lucide-react'
-import { memo, useMemo, useState, type ReactNode } from 'react'
+import { memo, useEffect, useMemo, useState, type ReactNode } from 'react'
 import { EXPLICACION_FUERA, NOMBRE_TIPO_ENTREGA, type FueraDelMapa, type TipoEntrega } from '@shared/alcance'
 import type { DestinoFueraDelMapa, DestinoPlan } from '@shared/planes/tipos'
 import { cn } from '@/lib/cn'
@@ -12,7 +12,7 @@ import { entero, hhmm, numero } from '@/lib/formato'
 import { Campo } from '@/ui/Campo'
 import { Vacio } from '@/ui/Estados'
 import { Insignia } from '@/ui/Insignia'
-import { diasEsperando, filtrarFuera, tipoFiltro, type Filtros } from './modelo'
+import { diasEsperando, filtrarFuera, tipoFiltro, vistaVigente, type Filtros } from './modelo'
 import { Segmentado } from './piezas'
 
 export type PropsPendientes = {
@@ -47,7 +47,11 @@ export function Pendientes(p: PropsPendientes) {
   const verSinPunto = tipoFiltro(f) === 'todos' && !f.texto && sinPunto.length > 0
   const fueraVisibles = useMemo(() => filtrarFuera(p.fuera, f, p.fecha), [p.fuera, f, p.fecha])
   const cuantos = (m: FueraDelMapa) => fueraVisibles.filter((x) => x.motivo === m).length
-  const vista = f.vista === 'retiro' || f.vista === 'fuera_de_zona' ? f.vista : 'mapa'
+  const vista = vistaVigente(f, p.fuera, p.fecha)
+  // Si la lista que se miraba quedó vacía (por la fecha de carga), se vuelve a la del mapa también en los filtros.
+  useEffect(() => {
+    if (f.vista !== vista) setFiltros((x) => ({ ...x, vista }))
+  }, [f.vista, vista, setFiltros])
   const verVista = (v: Filtros['vista']) => setFiltros((x) => ({ ...x, vista: x.vista === v ? 'mapa' : v }))
 
   return (
@@ -126,15 +130,15 @@ export function Pendientes(p: PropsPendientes) {
             ]}
           />
         </div>
-        {(cuantos('retiro') > 0 || cuantos('fuera_de_zona') > 0) && (
+        {(cuantos('retiro') > 0 || cuantos('fuera_de_zona') > 0 || vista !== 'mapa') && (
           <div className="flex flex-wrap items-center gap-1.5">
             <span className="text-[11px] text-tenue">Fuera del mapa:</span>
-            {cuantos('retiro') > 0 && (
+            {(cuantos('retiro') > 0 || vista === 'retiro') && (
               <ChipFuera activo={vista === 'retiro'} tono="neutro" alTocar={() => verVista('retiro')} titulo={EXPLICACION_FUERA.retiro.texto}>
                 <Hand className="size-3" /> Retiros · {cuantos('retiro')}
               </ChipFuera>
             )}
-            {cuantos('fuera_de_zona') > 0 && (
+            {(cuantos('fuera_de_zona') > 0 || vista === 'fuera_de_zona') && (
               <ChipFuera activo={vista === 'fuera_de_zona'} tono="naranja" alTocar={() => verVista('fuera_de_zona')} titulo={EXPLICACION_FUERA.fuera_de_zona.texto}>
                 <AlertTriangle className="size-3" /> Fuera de zona · {cuantos('fuera_de_zona')}
               </ChipFuera>

@@ -568,6 +568,23 @@ export function filtrarFuera(lista: DestinoFueraDelMapa[], f: Pick<Filtros, 'tex
   })
 }
 
+/**
+ * Los filtros que quedaron guardados en el navegador, al volver a entrar: la lista que se mira
+ * (retiros o fuera de zona) no se recuerda, se arranca siempre por lo que va al mapa.
+ */
+export function filtrosAlEntrar(f: Filtros): Filtros {
+  return f.vista === 'mapa' ? f : { ...f, vista: 'mapa' }
+}
+
+/**
+ * La lista que se mira de verdad: retiros o fuera de zona sólo si hay alguno con la fecha de carga
+ * elegida (la búsqueda no cuenta: buscar algo que no está no te saca de la lista); si no, lo del mapa.
+ */
+export function vistaVigente(f: Pick<Filtros, 'vista' | 'recientes'>, fuera: DestinoFueraDelMapa[], fecha: string): Filtros['vista'] {
+  if (f.vista === 'mapa') return 'mapa'
+  return filtrarFuera(fuera, { texto: '', recientes: f.recientes }, fecha, f.vista).length ? f.vista : 'mapa'
+}
+
 /** Días corridos desde la carga más vieja hasta la fecha del plan. */
 export function diasEsperando(d: Pick<DestinoPlan, 'cargaMasVieja'>, fecha: string): number | null {
   if (!d.cargaMasVieja) return null

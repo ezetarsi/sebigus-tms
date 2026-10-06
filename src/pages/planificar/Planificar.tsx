@@ -46,7 +46,7 @@ import { EditarJornada } from './EditarJornada'
 import { Hojas } from './Hojas'
 import { LineaTiempo } from './LineaTiempo'
 import { MenuParada, type AccionesMenu, type EstadoMenu } from './MenuParada'
-import { alternarFija, filtrar, FILTROS_INICIALES, iguales, indiceBusqueda, limpia, moverSobre, nuevaVuelta, ordenMasCorto, quitar, reemplazarVueltas, sumar, vaciar, vueltaDesde, type Filtros } from './modelo'
+import { alternarFija, filtrar, FILTROS_INICIALES, filtrosAlEntrar, iguales, indiceBusqueda, limpia, moverSobre, nuevaVuelta, ordenMasCorto, quitar, reemplazarVueltas, sumar, vaciar, vueltaDesde, type Filtros } from './modelo'
 import { PanelPropuesta } from './PanelPropuesta'
 import { Pendientes } from './Pendientes'
 import { Segmentado, Tecla, useEvento, useRecordado } from './piezas'
@@ -100,7 +100,8 @@ function PantallaPlan({ fecha }: { fecha: string }) {
   const [, navegar] = useLocation()
 
   const [tab, setTab] = useRecordado<'pendientes' | 'camiones'>('tms:planificar:tab', 'pendientes')
-  const [filtros, setFiltrosCrudo] = useRecordado<Filtros>('tms:planificar:filtros', FILTROS_INICIALES)
+  // Se recuerdan los filtros, no la lista que se miraba (retiros / fuera de zona): se arranca por la del mapa.
+  const [filtros, setFiltrosCrudo] = useRecordado<Filtros>('tms:planificar:filtros', FILTROS_INICIALES, filtrosAlEntrar)
   const setFiltros = useCallback((fn: (p: Filtros) => Filtros) => setFiltrosCrudo((p) => fn(p)), [setFiltrosCrudo])
   const [sel, setSel] = useState<number | null>(null)
   const [vueltaActiva, setVueltaActiva] = useState<Record<number, number>>({})
