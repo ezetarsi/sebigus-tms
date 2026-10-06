@@ -1,5 +1,5 @@
 {
-  "id": "b9d4359f-77ae-4194-8327-59b673f0f062",
+  "id": "14507f12-59c8-42a2-af71-ded823998360",
   "prevId": "fe80479a-f608-4003-bd88-0115a4fda320",
   "version": "7",
   "dialect": "postgresql",
@@ -2337,6 +2337,27 @@
             }
           ],
           "isUnique": true,
+          "concurrently": false,
+          "method": "btree",
+          "with": {}
+        },
+        "posiciones_jornada_ts_idx": {
+          "name": "posiciones_jornada_ts_idx",
+          "columns": [
+            {
+              "expression": "jornada_id",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            },
+            {
+              "expression": "ts",
+              "isExpression": false,
+              "asc": true,
+              "nulls": "last"
+            }
+          ],
+          "isUnique": false,
           "concurrently": false,
           "method": "btree",
           "with": {}

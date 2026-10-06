@@ -442,8 +442,10 @@ export const posiciones = pgTable(
     dispositivo: text('dispositivo').notNull().default(''),
   },
   // Única: el mismo punto mandado dos veces por el mismo celular (reintentos sin señal, la app y el
-  // servicio nativo) entra una sola vez; el de otro celular en el mismo segundo, también.
-  (t) => [uniqueIndex('posiciones_jornada_disp_ts_idx').on(t.jornadaId, t.dispositivo, t.ts)],
+  // servicio nativo) entra una sola vez; el de otro celular en el mismo segundo, también. La otra (no
+  // única) es para leer por jornada y hora sin el celular: la última posición, la última hora, el
+  // recorrido del día.
+  (t) => [uniqueIndex('posiciones_jornada_disp_ts_idx').on(t.jornadaId, t.dispositivo, t.ts), index('posiciones_jornada_ts_idx').on(t.jornadaId, t.ts)],
 )
 
 export type TipoGasto = 'peaje' | 'combustible' | 'uber' | 'estacionamiento' | 'otro'

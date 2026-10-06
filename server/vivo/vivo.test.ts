@@ -1,3 +1,4 @@
+import { sql } from 'drizzle-orm'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { crearUsuario } from '../auth'
 import { a, crearEntorno, fotoJpeg, ingresar, nuevoId, sembrarJornada, FECHA, type Entorno } from '../chofer/prueba'
@@ -22,6 +23,14 @@ async function cookieMonitor() {
 }
 
 describe('En vivo', () => {
+  it('posiciones se lee por jornada y hora sin el celular: tiene su índice además del único con el celular', async () => {
+    const r = (await e.db.execute(sql`select indexname, indexdef from pg_indexes where tablename = 'posiciones'`)) as unknown as { rows: { indexname: string; indexdef: string }[] }
+    const def = (n: string) => r.rows.find((x) => x.indexname === n)?.indexdef ?? ''
+    expect(def('posiciones_jornada_disp_ts_idx')).toMatch(/UNIQUE INDEX .*(jornada_id, dispositivo, ts)/)
+    expect(def('posiciones_jornada_ts_idx')).toMatch(/INDEX .*(jornada_id, ts)/)
+    expect(def('posiciones_jornada_ts_idx')).not.toMatch(/UNIQUE/)
+  })
+
   it('estado del día: avance, posición, atraso contra el plan y alertas', async () => {
     const yo = await ingresar(e)
     await yo.post('/api/chofer/iniciar', { id: nuevoId(), ts: a(425) })
