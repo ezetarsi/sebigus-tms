@@ -156,7 +156,8 @@ export function Vivo() {
       </Mapa>
 
       {/* Arriba: capas, repetir y pantalla de control (en la de control no se mete debajo del panel de la derecha: baja de línea). */}
-      <div className={cn('absolute top-3 z-20 flex items-center gap-2', control ? 'left-4 flex-wrap' : 'left-[404px]')} style={control ? { right: margenDer + 8 } : undefined}>
+      {/* data-tapa-mapa: lo que está encima del mapa (los temporizadores de los camiones no van debajo). */}
+      <div data-tapa-mapa className={cn('absolute top-3 z-20 flex items-center gap-2', control ? 'left-4 flex-wrap' : 'left-[404px]')} style={control ? { right: margenDer + 8 } : undefined}>
         {control && <RelojControl fecha={fecha} conectado={v.conectado} />}
         <BotonCapas capas={capas} cambiar={cambiarCapas} />
         <button
@@ -188,7 +189,7 @@ export function Vivo() {
 
       {/* Izquierda: el día, los filtros y los camiones */}
       {!control && (
-        <Panel className="absolute top-3 bottom-3 left-3 z-10 flex w-[388px] flex-col overflow-hidden">
+        <Panel data-tapa-mapa className="absolute top-3 bottom-3 left-3 z-10 flex w-[388px] flex-col overflow-hidden">
           <div className="border-b border-borde px-4 pt-3.5 pb-3">
             <div className="flex items-center gap-2">
               <Radio className="size-5 shrink-0 text-magenta" />
@@ -242,7 +243,7 @@ export function Vivo() {
       )}
 
       {/* Derecha: alertas (y en la pantalla de control, los camiones en grande) */}
-      <Panel className={cn('absolute top-3 right-14 z-10 flex flex-col overflow-hidden', control ? 'bottom-3 w-[450px]' : 'max-h-[calc(100%-1.5rem)] w-[330px]', !control && sel && 'max-h-[calc(100%-25rem)]')}>
+      <Panel data-tapa-mapa className={cn('absolute top-3 right-14 z-10 flex flex-col overflow-hidden', control ? 'bottom-3 w-[450px]' : 'max-h-[calc(100%-1.5rem)] w-[330px]', !control && sel && 'max-h-[calc(100%-25rem)]')}>
         {control ? (
           <div className="flex h-full min-h-0 flex-col">
             {/* Los camiones del día enteros (tarjetas compactas); las alertas, con lo que queda. */}
@@ -271,7 +272,7 @@ export function Vivo() {
       {/* Abajo: repetir el día, o el camión elegido */}
       <AnimatePresence>
         {repetir && rango && (
-          <motion.div key="repetir" initial={{ opacity: 0, y: 20 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: 20 }} className="absolute right-16 z-20" style={{ left: margenIzq - 8, bottom: sel ? 340 : 12 }}>
+          <motion.div key="repetir" data-tapa-mapa initial={{ opacity: 0, y: 20 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: 20 }} className="absolute right-16 z-20" style={{ left: margenIzq - 8, bottom: sel ? 340 : 12 }}>
             <BarraRepetir
               desde={rango.desde}
               hasta={rango.hasta}
@@ -286,7 +287,7 @@ export function Vivo() {
           </motion.div>
         )}
         {sel && (
-          <motion.div key={`sel-${sel.id}`} initial={{ opacity: 0, y: 24 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: 24 }} className="absolute bottom-3 z-10 h-[320px]" style={{ left: margenIzq - 8, right: control ? margenDer : 56 }}>
+          <motion.div key={`sel-${sel.id}`} data-tapa-mapa initial={{ opacity: 0, y: 24 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: 24 }} className="absolute bottom-3 z-10 h-[320px]" style={{ left: margenIzq - 8, right: control ? margenDer : 56 }}>
             <Panel solido className="h-full overflow-hidden">
               <PanelCamion j={sel} d={v.detalles.get(sel.id)} repetir={repetir?.t ?? null} seguir={seguir} alSeguir={() => setSeguir((s) => !s)} alCerrar={() => elegir(null)} />
             </Panel>

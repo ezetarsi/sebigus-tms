@@ -6,7 +6,8 @@
  *  - lo planificado: atenuado (se puede apagar);
  *  - paradas por estado, alertas del día en el lugar donde pasaron;
  *  - los camiones moviéndose suave (interpolado con requestAnimationFrame), agrupados con zoom lejano,
- *    cada uno con su temporizador flotante (cuenta regresiva a su próximo destino).
+ *    cada uno con su temporizador flotante (cuenta regresiva a su próximo destino); los temporizadores
+ *    no se pisan entre ellos ni quedan cortados debajo de los paneles (chips.ts).
  *  - Modo "seguir": la cámara acompaña al camión elegido. Modo "repetir el día": todo a la hora t.
  */
 import type { FeatureCollection, LineString, Point } from 'geojson'
@@ -20,7 +21,8 @@ import type { Objetivo } from './datos'
 import type { Capas } from './filtros'
 import { colorGrupo, grupoDe } from './filtros'
 import { ChipCamion } from './ChipCamion'
-import { estadoParadaEn } from './repetir'
+import { ubicarChips, type Rect } from './chips'
+import { estadoParadaEn, fotoEn } from './repetir'
 
 type Movimiento = { desde: Objetivo; hasta: Objetivo; t0: number; dur: number }
 
@@ -360,6 +362,47 @@ export function CapasVivo({
     if (!mapa) return
     let raf = 0
     let ultimoSeguir = 0
+    let ultimoAcomodo = 0
+    // Lo que tapa el mapa (paneles, botones) y lo que mide cada chip: se mide cada medio segundo.
+    let medido = -Infinity
+    let tapas: Rect[] = []
+    const tamanos = new Map<number, { w: number; h: number }>()
+    const previas = new Map<number, number>()
+    const acomodar = (ids: number[], sel: number | null, t: number) => {
+      const caja = mapa.getContainer().getBoundingClientRect()
+      if (t - medido > 500) {
+        medido = t
+        tapas = [...document.querySelectorAll('[data-tapa-mapa], .maplibregl-ctrl-group')]
+          .map((e) => e.getBoundingClientRect())
+          .filter((r) => r.width && r.height)
+          .map((r) => ({ left: r.left - caja.left, top: r.top - caja.top, right: r.right - caja.left, bottom: r.bottom - caja.top }))
+        for (const id of ids) {
+          const b = marcadores.current.get(id)?.getElement().firstElementChild as HTMLElement | null
+          if (b?.offsetWidth) tamanos.set(id, { w: b.offsetWidth, h: b.offsetHeight })
+        }
+      }
+      const orden = [...ids].sort((a, b) => (a === sel ? -1 : b === sel ? 1 : a - b))
+      const chips = orden.flatMap((id) => {
+        const p = actual.current.get(id)
+        const tam = tamanos.get(id)
+        if (!p || !tam) return []
+        const pt = mapa.project([p.lng, p.lat])
+        return [{ id, x: pt.x, y: pt.y, ...tam }]
+      })
+      const ubicados = ubicarChips(chips, { left: 0, top: 0, right: caja.width, bottom: caja.height }, tapas, previas)
+      for (const [id, u] of ubicados) {
+        const m = marcadores.current.get(id)
+        if (!m) continue
+        previas.set(id, u.opcion)
+        const el = m.getElement()
+        const o = m.getOffset()
+        if (o.x !== u.dx || o.y !== u.dy) m.setOffset([u.dx, u.dy])
+        if (el.dataset.lado !== u.lado) el.dataset.lado = u.lado
+        el.style.setProperty('--tallo', `${u.tallo}px`)
+        el.style.setProperty('--flecha-x', `${-u.dx}px`)
+        el.style.visibility = u.oculto ? 'hidden' : ''
+      }
+    }
     const cuadro = () => {
       const fuente = mapa.getSource('vv-camiones') as maplibregl.GeoJSONSource | undefined
       const { porId: js, seleccion: sel, seguir: seg, repetir: rep, detalles: ds, visibles: vis } = meta.current
@@ -380,15 +423,18 @@ export function CapasVivo({
           continue
         }
         actual.current.set(id, p)
+        // Repitiendo, el color del estado de esa hora.
+        const grupo = rep != null ? fotoEn(j, ds.get(id), rep).grupo : grupoDe(j)
         features.push({
           type: 'Feature' as const,
-          properties: { j: id, color: j.color, halo: colorGrupo(grupoDe(j)), rumbo: p.rumbo ?? 0, conRumbo: p.rumbo != null },
+          properties: { j: id, color: j.color, halo: colorGrupo(grupo), rumbo: p.rumbo ?? 0, conRumbo: p.rumbo != null },
           geometry: { type: 'Point' as const, coordinates: [p.lng, p.lat] },
         })
       }
       fuente?.setData({ type: 'FeatureCollection', features })
       // Temporizadores: pegados al camión; con zoom lejano (camiones agrupados) se esconden.
       const lejos = mapa.getZoom() < 10.6
+      const visiblesAhora: number[] = []
       for (const [id, m] of marcadores.current) {
         const p = actual.current.get(id)
         const el = m.getElement()
@@ -399,6 +445,12 @@ export function CapasVivo({
         if (el.style.display === 'none') el.style.display = ''
         m.setLngLat([p.lng, p.lat])
         el.style.zIndex = id === sel ? '5' : '1'
+        visiblesAhora.push(id)
+      }
+      // Que no se pisen entre ellos ni queden debajo de un panel (unas 8 veces por segundo alcanza).
+      if (t - ultimoAcomodo > 120) {
+        ultimoAcomodo = t
+        acomodar(visiblesAhora, sel, t)
       }
       // Seguir al elegido con la cámara.
       if (seg && sel != null && t - ultimoSeguir > 900) {

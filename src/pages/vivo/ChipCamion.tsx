@@ -121,7 +121,16 @@ export function ChipCamion({
         )}
       </span>
       <span className="mt-0.5 text-[11px] leading-tight text-white/90">{linea}</span>
-      <span className={cn('absolute -bottom-1.5 left-1/2 size-3 -translate-x-1/2 rotate-45 border-r border-b', rojo ? 'border-rojo bg-rojo/90' : 'border-white/10 bg-[#14161d]/85')} />
+      {/* La flecha apunta al camión (abajo, o arriba si el chip quedó debajo; corrida si el chip se corrió
+          de costado) y, si quedó escalonado para no pisar a otro, un palito hasta el camión. */}
+      <span
+        className={cn(
+          'absolute -bottom-1.5 size-3 -translate-x-1/2 rotate-45 border-r border-b in-data-[lado=abajo]:-top-1.5 in-data-[lado=abajo]:bottom-auto in-data-[lado=abajo]:border-t in-data-[lado=abajo]:border-r-0 in-data-[lado=abajo]:border-b-0 in-data-[lado=abajo]:border-l',
+          rojo ? 'border-rojo bg-rojo/90' : 'border-white/10 bg-[#14161d]/85',
+        )}
+        style={{ left: 'calc(50% + var(--flecha-x, 0px))' }}
+      />
+      <span className="pointer-events-none absolute top-full w-0.5 -translate-x-1/2 rounded-full bg-white/45 in-data-[lado=abajo]:top-auto in-data-[lado=abajo]:bottom-full" style={{ left: 'calc(50% + var(--flecha-x, 0px))', height: 'var(--tallo, 0px)' }} />
     </button>
   )
 }
