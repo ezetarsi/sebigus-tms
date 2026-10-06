@@ -22,7 +22,7 @@ Sólo deja de pasar a Odoo. Cada intento queda en el log y en la bitácora (`eve
 
 | Modelo | Para qué | Campos |
 |---|---|---|
-| `tms.stock.picking` (remito TMS) | Lo que hay que entregar: los de los últimos 45 días | `name`, `fecha_entrega`, `partner_id`, `partner_address_id`, `cantidad_bultos`, `cantidad_lineas`, `carrier_id`, `direccion_entrega`, `estado_despacho`, `delivery_state`, `estado_digip`, `codigo_wms`, `sale_id`, `amount_totals`, `tms_roadmap_line_id`/`tms_roadmap_id`/`tms_citation_id`… |
+| `tms.stock.picking` (remito TMS) | Lo que hay que entregar: los de los últimos 45 días, y por id los más viejos que en el TMS siguen abiertos (pendientes, planificados, no entregados) | `name`, `fecha_entrega`, `partner_id`, `partner_address_id`, `cantidad_bultos`, `cantidad_lineas`, `carrier_id`, `direccion_entrega`, `estado_despacho`, `delivery_state`, `estado_digip`, `codigo_wms`, `sale_id`, `amount_totals`, `tms_roadmap_line_id`/`tms_roadmap_id`/`tms_citation_id`… |
 | `res.partner` | Cliente y dirección de entrega de esos remitos; el contacto de cada transportista | `name`, `complete_name`, `street`, `zip`, `city`, `state_id`, `partner_latitude/longitude`, `phone`, `vat`, `transportista_id` |
 | `tms.transportista` | Empresas de transporte (y los expresos) | `partner_id` |
 | `tms.transport` | Vehículos | `name`, patentes, `transport_type_id`, `transportista_id`, capacidades, `active` |
@@ -30,8 +30,21 @@ Sólo deja de pasar a Odoo. Cada intento queda en el log y en la bitácora (`eve
 | `tms.citation` | Citaciones de los últimos 45 días (para costos) | fecha, empresa, vehículo, horas, importes, estado |
 
 Un remito que en Odoo ya tiene hoja de ruta se ve en el TMS como **planificado** (lo armaron a mano
-en Odoo); uno anulado (`estado_despacho = void`) desaparece; uno entregado (`delivery_state`) queda
-entregado.
+en Odoo), salvo que esa hoja sea de una citación que escribió el propio TMS: si el TMS lo soltó (se
+sacó la parada o el camión con el plan en borrador), sigue **pendiente** hasta que la próxima
+confirmación borre su renglón. Uno anulado (`estado_despacho = void`) o entregado (`delivery_state`)
+queda así y, si el camión todavía no salió hacia su parada, **sale de la parada**: no vuelve a
+planificado, no se carga y no va en la hoja de ruta. Si Odoo le cambia la dirección a un remito
+planificado: con el plan en borrador se suelta (se ofrece en el destino nuevo); con el camión
+confirmado o en la calle sigue en su parada.
+
+El destino es el contacto de entrega: los remitos del mismo contacto en el mismo número de calle son
+un solo destino aunque la dirección venga escrita distinto. Los expresos se juntan por dirección.
+
+**Traer citaciones** (Planificar) trae como jornadas sólo las de reparto (área `pg`) que siguen vivas
+(borrador o pendiente). Las canceladas, las despachadas (son historia: las importa Costos) y las de
+Grandes Cadenas o Millán se informan como omitidas. Copiar los camiones de otro día sí parte de las
+despachadas.
 
 ## Qué escribe (sólo con `ODOO_ESCRITURA=1`)
 
@@ -45,7 +58,11 @@ dejan su mensaje en el chatter.
 
 Por cada **jornada** (un vehículo citado ese día):
 
-**`tms.citation`** (una por jornada; si la jornada ya tiene `odooCitacionId`, se actualiza esa)
+**`tms.citation`** (una por jornada; si la jornada ya tiene `odooCitacionId`, se actualiza esa. Si
+no tiene, o la suya se canceló, antes de crear se busca una citación viva —borrador o pendiente— de
+ese camión, ese día y esa área: la de un intento anterior que falló a mitad de camino o una que cargó
+una persona. Se usa esa, así el camión no queda citado dos veces. A una citación que ya existe no se
+le tocan el servicio ni el área)
 
 | Campo | Valor |
 |---|---|
@@ -94,8 +111,9 @@ un remito que el plan también lleva en esa citación: el TMS lo adopta en vez d
 
 Avisos que vuelven al planificador (no frenan la escritura):
 
-- un remito que en Odoo ya está en **otra citación** que no es del plan (queda en las dos: que lo
-  mire una persona);
+- un remito que en Odoo ya está en **otra citación** viva (borrador o pendiente) que no es del plan
+  (queda en las dos: que lo mire una persona). Un remito que vuelve a salir después de no
+  entregarse no avisa: sigue apuntando a la citación de la vuelta anterior, que ya pasó;
 - un remito que no existe en Odoo, o un pedido que no vino de Odoo;
 - una citación que alguien canceló en Odoo (se crea una nueva) o que ya no existe.
 
@@ -104,9 +122,13 @@ citación ya **Despachada** (no se modifica), falta el servicio `PG`, más de 6 
 del 1 al 6).
 
 Una jornada **cancelada** en el TMS que ya tenía citación: se borran sus renglones (los remitos
-quedan libres) y se cancela la citación (`action_cancel`). Una vez confirmado un plan, el
-planificador tiene que **cancelar** las jornadas en vez de borrarlas: si la borra, el TMS pierde el
-número de citación y la de Odoo queda viva.
+quedan libres) y se cancela la citación (`action_cancel`). En el planificador, **sacar un camión que
+ya tiene citación** (se confirmó antes, o vino de "Traer citaciones") no lo borra: lo deja cancelado
+(el plan, la validación y Costos lo ignoran) y la citación se cancela en Odoo al confirmar. Si se lo
+vuelve a sumar antes de confirmar, vuelve con su misma citación.
+
+Mientras se escribe un plan en Odoo, el plan no puede volver a borrador: lo que se cambiara en el
+medio no le llegaría a Odoo.
 
 ### 2. Cuando el chofer marca una parada → `registrarParadaEnOdoo(parada)`
 
