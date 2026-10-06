@@ -19,6 +19,32 @@ export const entero = (n: number | null | undefined) => (n == null || !Number.is
 export const km = (metros: number) => `${numFmt.format(metros / 1000)} km`
 export const pct = (x: number) => `${enteroFmt.format(x * 100)} %`
 
+/**
+ * Lo que escribe la persona en un campo numérico, como se escribe en Argentina: la coma es el
+ * decimal y el punto separa los miles ("1.000" = mil, "9,5" = nueve y medio). El teclado numérico
+ * del celular pone punto en vez de coma, así que un punto que NO puede ser de miles ("9.5", "0.32",
+ * "1500.5") se toma como decimal. null si no es un número.
+ */
+export function leerNumero(texto: string): number | null {
+  const s = texto.replace(/[\s $%]/g, '')
+  if (!s) return null
+  let limpio: string
+  if (s.includes(',')) {
+    if (s.indexOf(',') !== s.lastIndexOf(',')) return null
+    limpio = s.replace(/\./g, '').replace(',', '.')
+  } else if (/^-?[1-9]\d{0,2}(\.\d{3})+$/.test(s)) {
+    limpio = s.replace(/\./g, '')
+  } else {
+    limpio = s
+  }
+  if (!/^-?(\d+\.?\d*|\.\d+)$/.test(limpio)) return null
+  const n = Number(limpio)
+  return Number.isFinite(n) ? n : null
+}
+
+/** Un número para ponerlo en un campo editable: con coma decimal y sin separador de miles (9.5 → "9,5"). */
+export const textoNumero = (n: number | null | undefined) => (n == null || !Number.isFinite(n) ? '' : String(n).replace('.', ','))
+
 /** "lun 6/10" */
 export function fechaCorta(iso: string): string {
   const [y, m, d] = iso.split('-').map(Number)

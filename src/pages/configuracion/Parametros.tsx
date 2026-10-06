@@ -13,9 +13,9 @@ import { duracion, hhmm, pesos } from '@/lib/formato'
 import { useDatos } from '@/lib/useDatos'
 import { Boton } from '@/ui/Boton'
 import { Cargando, MensajeError } from '@/ui/Estados'
-import { deHhmm } from '@shared/tiempo'
 import type { FranjaTrafico, RedondeoExtra } from '@shared/optimizador/tipos'
 import { redondearExtra } from '@shared/optimizador/evaluar'
+import { aTexto, deTexto, type Tipo } from './campos'
 import { Bloque } from './Configuracion'
 
 export type ParametrosNegocio = {
@@ -38,7 +38,6 @@ export type ParametrosNegocio = {
   optimizarMs: number
 }
 
-type Tipo = 'hora' | 'horas' | 'min' | 'pesos' | 'pct' | 'num' | 'seg'
 type Def = { clave: Exclude<keyof ParametrosNegocio, 'redondeoExtra' | 'trafico'>; etiqueta: string; ayuda: string; tipo: Tipo; unidad?: string }
 
 const GRUPOS: { titulo: string; bajada: string; campos: Def[] }[] = [
@@ -80,23 +79,6 @@ const GRUPOS: { titulo: string; bajada: string; campos: Def[] }[] = [
     campos: [{ clave: 'optimizarMs', etiqueta: 'Tiempo para sugerir', tipo: 'seg', unidad: 'segundos', ayuda: 'Más tiempo = rutas un poco mejores, pero esperás más. Entre 2 y 5 segundos anda bien.' }],
   },
 ]
-
-/** Del valor guardado al texto del campo, y de vuelta. */
-function aTexto(v: number, t: Tipo): string {
-  if (t === 'hora') return hhmm(v)
-  if (t === 'horas') return String(v / 60).replace('.', ',')
-  if (t === 'seg') return String(v / 1000).replace('.', ',')
-  return String(v).replace('.', ',')
-}
-function deTexto(s: string, t: Tipo): number | null {
-  if (t === 'hora') return deHhmm(s)
-  const n = Number(s.trim().replace(/\./g, t === 'pesos' ? '' : '.').replace(',', '.'))
-  if (!Number.isFinite(n) || s.trim() === '') return null
-  if (t === 'horas') return Math.round(n * 60)
-  if (t === 'seg') return Math.round(n * 1000)
-  if (t === 'min') return Math.round(n)
-  return n
-}
 
 export function Parametros() {
   const { puedeEditar } = useSesion()
