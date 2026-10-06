@@ -33,3 +33,15 @@ describe('tokens del tema', () => {
     expect(alfa).toBeLessThan(0.3)
   })
 })
+
+describe('el mapa (MapLibre)', () => {
+  it('su CSS va en una capa debajo de las utilidades: si va suelto, las clases de Tailwind no lo pueden pisar', () => {
+    // Planificar corre los controles del mapa arriba de la línea de tiempo con [&_.maplibregl-ctrl-bottom-right]:bottom-…
+    expect(css).toMatch(/@import 'maplibre-gl\/dist\/maplibre-gl\.css' layer\(components\);/)
+    expect(css).not.toMatch(/@import 'maplibre-gl\/dist\/maplibre-gl\.css';/)
+  })
+
+  it('los créditos (texto y enlaces) van del color del tema, no del negro de MapLibre', () => {
+    expect(bloque('.maplibregl-ctrl.maplibregl-ctrl-attrib,')).toContain('color: var(--t-suave);')
+  })
+})
