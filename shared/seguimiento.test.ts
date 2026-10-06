@@ -475,6 +475,18 @@ describe('sin señal, GPS apagado y app cerrada', () => {
     expect(conLatido.estado).toBe('gps_apagado')
   })
 
+  it('vuelve a prender el GPS: hasta que llega el primer punto sigue siendo "GPS apagado" (no un "sin señal" de unos segundos)', () => {
+    const ultimo = puntos.at(-1)!.ts
+    const lat = (s: number, gps: boolean): LatidoGps => ({ ts: ultimo + s * 1000, gps, primerPlano: true, bateria: 40, red: '4g', app: 'android' })
+    // Apaga el GPS después del último punto y a los 3 min lo prende: el latido llega antes que el primer punto.
+    const latidos = [lat(5, false), lat(65, false), lat(125, false), lat(185, true)]
+    const recien = analizarRecorrido(entrada(puntos, { ahora: ultimo + 187_000, deposito: null, latidos }))
+    expect(recien.estado).toBe('gps_apagado')
+    expect(recien.hitos.find((h) => h.clave === `hueco:${ultimo}`)?.tipo).toBe('gps_apagado')
+    // Si con el GPS prendido sigue sin conseguir posición un buen rato, ahí sí es sin señal.
+    expect(analizarRecorrido(entrada(puntos, { ahora: ultimo + 275_000, deposito: null, latidos })).estado).toBe('sin_senal')
+  })
+
   it('bajo techo con fijos imprecisos y el latido diciendo GPS prendido: sigue en el cliente, no "GPS apagado"', () => {
     // Llega a A y entra a una playa techada: un punto cada 30 s con precisión 80 m y latidos con GPS prendido.
     const v = new Viaje(T(600), DEP).ir(A).quieto(2)

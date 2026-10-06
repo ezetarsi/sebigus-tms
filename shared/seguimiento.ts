@@ -372,6 +372,8 @@ const VELOCIDAD_PASO_MS = 15 / 3.6
 const TOLERANCIA_SENAL_MS = 30_000
 /** Con el latido diciendo que el GPS está apagado, un hueco más largo que esto ya es "GPS apagado". */
 export const HUECO_GPS_APAGADO_MS = 20_000
+/** Lo que puede tardar el primer punto después de volver a prender el GPS: mientras tanto sigue siendo "GPS apagado". */
+export const PRIMER_PUNTO_GPS_MS = 60_000
 /** Margen para decir que un botón del chofer cae en una estadía del GPS. */
 const MARGEN_BOTON_MS = 5 * 60_000
 const minutos = (ms: number) => ms / 60_000
@@ -952,11 +954,15 @@ export function analizarRecorrido(e: EntradaAnalisis): ResultadoAnalisis {
   const ultimaSenal = senal.at(-1) ?? null
   if (!e.finReal) {
     const desde = ultimaSenal ?? Math.max(citacion, latidos[0]?.ts ?? citacion)
-    // En curso: lo dice el último latido (si es reciente).
-    const reciente = latidos.filter((l) => l.ts > desde && e.ahora - l.ts <= aj.huecoSeg * 1000).at(-1)
-    const apagado = reciente?.gps === false && e.ahora - desde > HUECO_GPS_APAGADO_MS
+    // En curso: lo dice el último latido (si es reciente). Si en este hueco el GPS estuvo apagado y el
+    // último latido dice que se prendió hace muy poco, todavía es el GPS apagado: el primer punto tarda
+    // unos segundos en llegar (no es un "sin señal" que dura lo que tarda ese punto).
+    const enElHueco = latidos.filter((l) => l.ts > desde)
+    const reciente = enElHueco.filter((l) => e.ahora - l.ts <= aj.huecoSeg * 1000).at(-1)
+    const recienPrendido = reciente != null && reciente.gps !== false && e.ahora - reciente.ts < PRIMER_PUNTO_GPS_MS && enElHueco.some((l) => l.gps === false)
+    const apagado = (reciente?.gps === false || recienPrendido) && e.ahora - desde > HUECO_GPS_APAGADO_MS
     if ((e.ahora - desde > aj.huecoSeg * 1000 || apagado) && (ultimaSenal != null || latidos.length)) {
-      huecos.push({ desde, hasta: e.ahora, estado: clasificar(reciente ? [reciente] : [], 'sin_senal'), enCurso: true })
+      huecos.push({ desde, hasta: e.ahora, estado: recienPrendido ? 'gps_apagado' : clasificar(reciente ? [reciente] : [], 'sin_senal'), enCurso: true })
     }
   }
   for (const h of huecos) {
