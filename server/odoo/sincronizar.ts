@@ -93,7 +93,11 @@ export async function aplicarLectura(db: Db, l: LecturaOdoo): Promise<ResumenSyn
       .onConflictDoUpdate({
         target: transportistas.odooId,
         // Lo que se tocó a mano en Flota manda sobre lo que dice Odoo.
-        set: { ...valores, reparte: sql`case when ${transportistas.manuales} ? 'reparte' then ${transportistas.reparte} else ${valores.reparte} end` },
+        set: {
+          ...valores,
+          telefono: sql`case when ${transportistas.manuales} ? 'telefono' then ${transportistas.telefono} else ${valores.telefono} end`,
+          reparte: sql`case when ${transportistas.manuales} ? 'reparte' then ${transportistas.reparte} else ${valores.reparte} end`,
+        },
       })
       .returning({ id: transportistas.id })
     idTransportista.set(t.id, fila.id)
@@ -124,6 +128,7 @@ export async function aplicarLectura(db: Db, l: LecturaOdoo): Promise<ResumenSyn
         set: {
           ...valores,
           nombre: sql`case when ${vehiculos.manuales} ? 'nombre' then ${vehiculos.nombre} else ${valores.nombre} end`,
+          tipo: sql`case when ${vehiculos.manuales} ? 'tipo' then ${vehiculos.tipo} else ${valores.tipo} end`,
           activo: sql`case when ${vehiculos.manuales} ? 'activo' then ${vehiculos.activo} else ${valores.activo} end`,
           esRetiro: sql`case when ${vehiculos.manuales} ? 'esRetiro' then ${vehiculos.esRetiro} else ${valores.esRetiro} end`,
         },

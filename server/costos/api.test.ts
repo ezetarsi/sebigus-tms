@@ -11,7 +11,7 @@ import { Bus } from '../bus'
 import { loadConfig } from '../config'
 import type { AppEnv, Contexto } from '../contexto'
 import type { Database } from '../db/client'
-import { depositos, jornadas, vehiculos } from '../db/schema'
+import { depositos, jornadas, transportistas, vehiculos } from '../db/schema'
 import { MotorDistancia } from '../geo/motores'
 import type { Geocodificador } from '../geo/tipos'
 import { silentLogger } from '../log'
@@ -195,6 +195,19 @@ describe('flota', () => {
     await aplicarLectura(base.db, lecturaChica())
     const [despues] = await base.db.select().from(vehiculos).where(eq(vehiculos.id, v.id))
     expect(despues).toMatchObject({ capacidadBultos: 380, costoServicio: 700_000, habilidades: ['entra_caba', 'semi'], activo: false })
+  })
+
+  it('el tipo del vehículo y el teléfono del transportista editados en Flota tampoco los pisa', async () => {
+    const [v] = await base.db.select().from(vehiculos).where(eq(vehiculos.odooId, 2))
+    // Guardar sin cambiar el tipo (la pantalla lo manda siempre) no lo marca como propio.
+    await pedir(`/api/flota/vehiculos/${v.id}`, { metodo: 'PATCH', body: { tipo: v.tipo, color: '#00a8e2' } })
+    expect((await base.db.select().from(vehiculos).where(eq(vehiculos.id, v.id)))[0].manuales).not.toContain('tipo')
+    expect((await pedir(`/api/flota/vehiculos/${v.id}`, { metodo: 'PATCH', body: { tipo: 'Semi' } })).status).toBe(200)
+    const [t] = await base.db.select().from(transportistas).where(eq(transportistas.odooId, 9))
+    expect((await pedir(`/api/flota/transportistas/${t.id}`, { metodo: 'PATCH', body: { telefono: '11-5555-0000', email: null, notas: null, activo: true } })).status).toBe(200)
+    await aplicarLectura(base.db, lecturaChica())
+    expect((await base.db.select().from(vehiculos).where(eq(vehiculos.id, v.id)))[0].tipo).toBe('Semi')
+    expect((await base.db.select().from(transportistas).where(eq(transportistas.id, t.id)))[0].telefono).toBe('11-5555-0000')
   })
 })
 

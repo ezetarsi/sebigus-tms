@@ -6,7 +6,7 @@
  *   GET   /api/flota                       transportistas con sus vehículos y la historia resumida
  *   GET   /api/flota/vehiculos/:id         la historia de un vehículo (jornadas, extra, costo por bulto)
  *   PATCH /api/flota/vehiculos/:id         capacidad, costos, habilidades, color, activo, retiro
- *   PATCH /api/flota/transportistas/:id    contacto, notas, activo, reparte
+ *   PATCH /api/flota/transportistas/:id    contacto, notas, activo, reparte (teléfono y reparte no los pisa Odoo)
  */
 import { asc, eq, inArray, isNotNull, or, sql } from 'drizzle-orm'
 import type { Hono } from 'hono'
@@ -157,9 +157,10 @@ export function registrarFlota(app: Hono<AppEnv>, ctx: Contexto): void {
     if (!v) return c.json({ error: 'No existe ese vehículo' }, 404)
     const cambios: Partial<typeof vehiculos.$inferInsert> = { ...body.data }
     if (body.data.habilidades) cambios.habilidades = [...new Set(body.data.habilidades.map(slugHabilidad).filter(Boolean))]
-    // Lo que viene de Odoo y se tocó a mano: que la sincronización no lo pise.
+    // Lo que viene de Odoo y se cambió a mano: que la sincronización no lo pise. Volver a guardar lo
+    // mismo (la pantalla manda el tipo siempre) no lo marca.
     const manuales = new Set(v.manuales)
-    for (const k of ['nombre', 'activo', 'esRetiro'] as const) if (body.data[k] !== undefined) manuales.add(k)
+    for (const k of ['nombre', 'tipo', 'activo', 'esRetiro'] as const) if (body.data[k] !== undefined && (body.data[k] ?? null) !== (v[k] ?? null)) manuales.add(k)
     cambios.manuales = [...manuales]
     const [nuevo] = await db.update(vehiculos).set(cambios).where(eq(vehiculos.id, id)).returning()
     await db.insert(eventos).values({ usuarioId: c.get('usuario')!.id, tipo: 'vehiculo.editado', entidad: 'vehiculo', entidadId: String(id), datos: body.data })
@@ -172,8 +173,9 @@ export function registrarFlota(app: Hono<AppEnv>, ctx: Contexto): void {
     if (!body.success) return c.json({ error: 'Datos inválidos', detalle: body.error.issues }, 400)
     const [t] = await db.select().from(transportistas).where(eq(transportistas.id, id))
     if (!t) return c.json({ error: 'No existe ese transportista' }, 404)
+    // Lo que viene de Odoo y se cambió a mano (el teléfono, si reparte): que la sincronización no lo pise.
     const manuales = new Set(t.manuales)
-    if (body.data.reparte !== undefined) manuales.add('reparte')
+    for (const k of ['telefono', 'reparte'] as const) if (body.data[k] !== undefined && (body.data[k] ?? null) !== (t[k] ?? null)) manuales.add(k)
     const [nuevo] = await db
       .update(transportistas)
       .set({ ...body.data, manuales: [...manuales] })

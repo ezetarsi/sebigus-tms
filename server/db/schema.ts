@@ -113,7 +113,7 @@ export const transportistas = pgTable('transportistas', {
   /** Hace repartos para nosotros (tiene vehículos). Los expresos de destino no. */
   reparte: boolean('reparte').notNull().default(false),
   notas: text('notas'),
-  /** Campos que se cambiaron a mano en Flota ('activo', 'reparte'): la sincronización con Odoo no los pisa. */
+  /** Campos que se cambiaron a mano en Flota ('telefono', 'reparte'): la sincronización con Odoo no los pisa. */
   manuales: jsonb('manuales').$type<string[]>().notNull().default(sql`'[]'::jsonb`),
 })
 
@@ -137,7 +137,7 @@ export const vehiculos = pgTable('vehiculos', {
   /** Retiros, Cabify, Mercado Libre…: no rutea, sólo se registra. */
   esRetiro: boolean('es_retiro').notNull().default(false),
   activo: boolean('activo').notNull().default(true),
-  /** Campos que se cambiaron a mano en Flota ('activo', 'esRetiro', 'nombre'): la sincronización con Odoo no los pisa. */
+  /** Campos que se cambiaron a mano en Flota ('activo', 'esRetiro', 'nombre', 'tipo'): la sincronización con Odoo no los pisa. */
   manuales: jsonb('manuales').$type<string[]>().notNull().default(sql`'[]'::jsonb`),
 })
 
