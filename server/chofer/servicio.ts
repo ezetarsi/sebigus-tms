@@ -152,9 +152,19 @@ type Efectos = {
   odooAnotado?: boolean
 }
 
-/** Hora del dispositivo, salvo que venga del futuro (reloj corrido): ahí manda la del servidor. */
-export function horaDispositivo(ts: number, ahora = Date.now()): Date {
-  return new Date(ts > ahora + 5 * 60_000 ? ahora : ts)
+/** Desfase del reloj del teléfono que se corrige: menos que esto es el ruido de la red. */
+const DESFASE_MINIMO_MS = 2 * 60_000
+/** Más que esto no es un reloj corrido (es otra fecha, otra zona): no se usa. */
+const DESFASE_MAXIMO_MS = 12 * 3600_000
+
+/**
+ * Hora del dispositivo. Si se sabe cuánto atrasa o adelanta su reloj (por sus latidos), se corrige; y si igual viene
+ * del futuro (reloj adelantado que todavía no se midió), manda la del servidor.
+ */
+export function horaDispositivo(ts: number, ahora = Date.now(), desfaseMs: number | null = null): Date {
+  const d = desfaseMs ?? 0
+  const corregida = Math.abs(d) >= DESFASE_MINIMO_MS && Math.abs(d) <= DESFASE_MAXIMO_MS ? ts + d : ts
+  return new Date(corregida > ahora + 5 * 60_000 ? ahora : corregida)
 }
 
 type FilaJornada = typeof jornadas.$inferSelect
@@ -313,7 +323,7 @@ async function cerrarPlanSiTerminaron(tx: Tx, planId: number) {
 
 /**
  * Aplica una operación del chofer una sola vez. `foto` es opcional (entregada, no entregada, gasto). `sesion` es la
- * del teléfono que la manda (si su token quedó revocado al cerrar la jornada).
+ * del teléfono que la manda (si su token quedó revocado al cerrar la jornada, y cuánto atrasa su reloj).
  *
  * La hora del teléfono se valida contra el día del plan: nada antes de 3 h de la citación (una jornada de mañana no
  * se puede empezar hoy) ni después de que cerró su día (las 4 de la mañana siguiente). Un "Terminé" de otro día
@@ -324,10 +334,10 @@ export async function procesarOperacion(
   jornadaId: number,
   op: OpServidor,
   foto?: File | null,
-  sesion: Pick<ChoferSesion, 'revocado'> = {},
+  sesion: Pick<ChoferSesion, 'revocado' | 'desfaseMs'> = {},
 ): Promise<ResultadoOp> {
   const db = ctx.database.db
-  const ts = horaDispositivo(op.ts)
+  const ts = horaDispositivo(op.ts, Date.now(), sesion.desfaseMs ?? null)
   const paradaId = 'paradaId' in op ? op.paradaId : null
   const ef: Efectos = { paradas: [], odooParadas: [], cerrarOdoo: false }
 
@@ -617,6 +627,8 @@ const MARGEN_FIN_GPS_MS = 5 * 60_000
 /**
  * Guarda un lote de posiciones (las repetidas se ignoran) y avisa la más nueva al mapa en vivo.
  *
+ * - Reloj adelantado: si el punto más nuevo viene del futuro, se corre TODO el lote lo mismo (no se aplastan todos en
+ *   la misma hora, que el índice único dejaría en uno solo).
  * - Jornada terminada (token revocado): sólo entra lo de antes del fin (la cola sin señal); lo de después no se guarda
  *   (el teléfono del acompañante que sigue prendido no rastrea a nadie fuera de su jornada) y `despues` dice cuántos.
  */
@@ -628,10 +640,11 @@ export async function guardarPosiciones(
 ): Promise<{ recibidas: number; nuevas: number; despues: number }> {
   const db = ctx.database.db
   const ahora = Date.now()
-  let validas = lote
-    .filter((p) => Number.isFinite(p.lat) && Number.isFinite(p.lng) && Math.abs(p.lat) <= 90 && Math.abs(p.lng) <= 180 && !(p.lat === 0 && p.lng === 0))
-    .map((p) => ({ ...p, ts: horaDispositivo(p.ts, ahora).getTime() }))
+  let validas = lote.filter((p) => Number.isFinite(p.lat) && Number.isFinite(p.lng) && Math.abs(p.lat) <= 90 && Math.abs(p.lng) <= 180 && !(p.lat === 0 && p.lng === 0))
   if (!validas.length) return { recibidas: lote.length, nuevas: 0, despues: 0 }
+  const mayor = Math.max(...validas.map((p) => p.ts))
+  const corrimiento = mayor > ahora + 5 * 60_000 ? mayor - ahora : 0
+  if (corrimiento) validas = validas.map((p) => ({ ...p, ts: p.ts - corrimiento }))
   let despues = 0
   if (sesion.revocado) {
     const [j] = await db.select({ finReal: jornadas.finReal }).from(jornadas).where(eq(jornadas.id, jornadaId))
@@ -671,15 +684,41 @@ export async function guardarPosiciones(
   return { recibidas: lote.length, nuevas: filas.length, despues }
 }
 
-/** El latido del teléfono (cada ~60 s, aunque esté quieto): batería, red, GPS y si la app está adelante. Con la jornada terminada no se guarda (410). */
+/** Una medición de desfase vale media hora: después se toma la próxima aunque sea peor (el reloj pudo cambiar). */
+const DESFASE_VIGENCIA_MS = 30 * 60_000
+
+/**
+ * Cuánto atrasa (+) o adelanta (−) el reloj del teléfono, con su latido: el latido sale en el momento (no pasa por la
+ * cola), así que hora del servidor − hora del teléfono es el desfase más la demora de la red. Se queda con la menor
+ * (la de menos demora) mientras sea reciente. Devuelve el desfase vigente.
+ */
+async function medirDesfase(db: Executor, tokenHash: string, tsTelefono: number, ahora: number): Promise<number | null> {
+  const muestra = Math.round(ahora - tsTelefono)
+  const [d] = await db.select({ desfaseMs: dispositivos.desfaseMs, desfaseEn: dispositivos.desfaseEn }).from(dispositivos).where(eq(dispositivos.tokenHash, tokenHash))
+  if (!d) return null
+  const vencida = !d.desfaseEn || ahora - d.desfaseEn.getTime() > DESFASE_VIGENCIA_MS
+  if (d.desfaseMs == null || vencida || muestra < d.desfaseMs) {
+    await db.update(dispositivos).set({ desfaseMs: muestra, desfaseEn: new Date(ahora) }).where(eq(dispositivos.tokenHash, tokenHash))
+    return muestra
+  }
+  return d.desfaseMs
+}
+
+/**
+ * El latido del teléfono (cada ~60 s, aunque esté quieto): batería, red, GPS y si la app está adelante. También mide
+ * el desfase de su reloj (con eso se corrigen las horas de sus marcas: un reloj atrasado no achica la extra). Con la
+ * jornada terminada no se guarda (410).
+ */
 export async function guardarLatido(
   ctx: Contexto,
   jornadaId: number,
   l: { ts: number; bateria?: number | null; cargando?: boolean | null; red?: string | null; gps?: boolean | null; primerPlano?: boolean | null; app?: string | null; version?: string | null },
-  sesion: Pick<ChoferSesion, 'revocado'> = {},
+  sesion: Partial<Pick<ChoferSesion, 'revocado' | 'tokenHash'>> = {},
 ) {
   if (sesion.revocado) throw new ErrorChofer(410, 'Tu jornada terminó: el teléfono ya no la sigue.')
-  const ts = horaDispositivo(l.ts)
+  const ahora = Date.now()
+  const desfase = sesion.tokenHash ? await medirDesfase(ctx.database.db, sesion.tokenHash, l.ts, ahora) : null
+  const ts = horaDispositivo(l.ts, ahora, desfase)
   await ctx.database.db.insert(latidos).values({ jornadaId, ts, bateria: l.bateria ?? null, cargando: l.cargando ?? null, red: l.red ?? null, gps: l.gps ?? null, primerPlano: l.primerPlano ?? null, app: l.app ?? null, version: l.version ?? null })
   const datos = { jornadaId, ts: ts.toISOString(), bateria: l.bateria ?? null, cargando: l.cargando ?? null, red: l.red ?? null, gps: l.gps ?? null, primerPlano: l.primerPlano ?? null, app: l.app ?? null }
   ctx.bus.publicar({ canal: 'vivo', tipo: 'latido', datos })

@@ -89,7 +89,7 @@ export function cargarIdentidad(ctx: Contexto): MiddlewareHandler<AppEnv> {
     if (auth?.startsWith('Chofer ')) {
       const tokenHash = hashToken(auth.slice(7).trim())
       const [d] = await db
-        .select({ jornadaId: dispositivos.jornadaId, creado: dispositivos.creado, revocado: dispositivos.revocado, estado: jornadas.estado })
+        .select({ jornadaId: dispositivos.jornadaId, creado: dispositivos.creado, revocado: dispositivos.revocado, desfaseMs: dispositivos.desfaseMs, estado: jornadas.estado })
         .from(dispositivos)
         .innerJoin(jornadas, eq(jornadas.id, dispositivos.jornadaId))
         .where(eq(dispositivos.tokenHash, tokenHash))
@@ -167,11 +167,11 @@ export const requiereUsuario = requiereRol()
  *  - en borrador o cancelada, o revocado y la jornada se volvió a confirmar: nada (401). La app guarda lo que tiene
  *    en la cola y pide el código otra vez: cuando logística vuelve a confirmar, entra y lo manda.
  */
-export function sesionDeChofer(d: { jornadaId: number; revocado: Date | null; estado: string }): Omit<ChoferSesion, 'tokenHash'> | null {
-  if (d.estado === 'terminada') return { jornadaId: d.jornadaId, revocado: d.revocado ?? new Date() }
+export function sesionDeChofer(d: { jornadaId: number; revocado: Date | null; desfaseMs?: number | null; estado: string }): Omit<ChoferSesion, 'tokenHash'> | null {
+  if (d.estado === 'terminada') return { jornadaId: d.jornadaId, revocado: d.revocado ?? new Date(), desfaseMs: d.desfaseMs ?? null }
   if (d.estado !== 'confirmada' && d.estado !== 'en_curso') return null
   if (d.revocado) return null
-  return { jornadaId: d.jornadaId, revocado: null }
+  return { jornadaId: d.jornadaId, revocado: null, desfaseMs: d.desfaseMs ?? null }
 }
 
 /** Revoca los tokens de los teléfonos de esas jornadas (al terminar, al cerrarse solas, al cancelar o volver a borrador). */
