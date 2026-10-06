@@ -63,7 +63,7 @@ export function Lista({
             </p>
           </div>
           {puedeEditar && sinUbicar > 0 && (
-            <Pista texto="Buscar en el mapa los que todavía no tienen punto">
+            <Pista texto={`Volver a buscar en el mapa ${sinUbicar === 1 ? 'el que no tiene' : `los ${sinUbicar} que no tienen`} punto (tengan o no remitos)`}>
               <Boton tamano="sm" variante="secundario" icono={<RefreshCw className={cn('size-3.5', ubicando && 'animate-spin')} />} onClick={alUbicarFaltantes} disabled={ubicando}>
                 Ubicar {sinUbicar}
               </Boton>

@@ -106,8 +106,11 @@ export function Destinos() {
   const ubicarFaltantes = async () => {
     setUbicando(true)
     try {
-      const r = await post<{ ubicados: number }>('/api/destinos/ubicar')
-      toast.success(r.ubicados ? `Se ubicaron ${r.ubicados} destinos` : 'No se encontró ninguno nuevo: quedan para marcar a mano')
+      const r = await post<{ ubicados: number; intentados: number }>('/api/destinos/ubicar')
+      if (!r.intentados) toast.info('Ya tienen punto todos')
+      else if (r.ubicados === r.intentados) toast.success(r.ubicados === 1 ? 'Se ubicó el que faltaba' : `Se ubicaron los ${r.ubicados} que faltaban`)
+      else if (r.ubicados) toast.success(`Se ubicaron ${r.ubicados} de ${r.intentados}`, { description: 'Los otros no aparecen en el mapa: buscá la dirección o marcalos a mano.' })
+      else toast.warning(r.intentados === 1 ? 'Se buscó de nuevo y no se encontró' : `Se buscaron de nuevo los ${r.intentados} y no se encontró ninguno`, { description: 'Buscá la dirección escrita de otra forma o hacé clic en el mapa para marcar el punto.' })
       void recargar()
     } catch (err) {
       toast.error((err as Error).message)

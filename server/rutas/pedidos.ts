@@ -1,13 +1,14 @@
 /**
  * Pedidos (remitos de Odoo) y destinos: lo que hay para entregar, agrupado por punto de entrega.
  */
-import { asc, eq, inArray, sql } from 'drizzle-orm'
+import { and, asc, eq, inArray, isNull, ne, or, sql } from 'drizzle-orm'
 import type { Hono } from 'hono'
 import { z } from 'zod'
 import { requiereRol, requiereUsuario } from '../auth'
 import type { AppEnv, Contexto } from '../contexto'
 import { destinos, eventos, pedidos, type EstadoPedido } from '../db/schema'
-import { reubicarDestino, ubicarPendientes } from '../geo/ubicar'
+import { reubicarDestino } from '../geo/ubicar'
+import { seEstaCerrando } from '../trabajos'
 import { fueraDeLaZona } from '../zona'
 import { normalizarRequisitos } from '../../shared/requisitos'
 
@@ -101,14 +102,37 @@ export function registrarPedidos(app: Hono<AppEnv>, ctx: Contexto): void {
     return c.json(d)
   })
 
-  /** Vuelve a geocodificar un destino (sin caché; un pin manual no se toca) o ubica todos los que faltan. */
+  /**
+   * Vuelve a geocodificar un destino (sin caché; un pin manual no se toca) o, sin `id`, el "Ubicar N"
+   * de la pantalla Destinos: TODOS los que no tienen punto (los N que cuenta el botón, tengan o no
+   * remitos), preguntando de nuevo a los proveedores (sin el caché del "no encontrado"). Uno por vez
+   * (los proveedores limitan la velocidad); un segundo pedido mientras corre espera al mismo.
+   */
+  let ubicandoTodos: Promise<{ ubicados: number; intentados: number }> | null = null
   app.post('/api/destinos/ubicar', requiereRol('analista'), async (c) => {
     const body = z.object({ id: z.number().int().optional() }).safeParse(await c.req.json().catch(() => ({})))
     if (body.success && body.data.id) {
       const d = await reubicarDestino(ctx, body.data.id)
       return c.json({ ubicados: d?.lat != null ? 1 : 0, destino: d })
     }
-    const n = await ubicarPendientes(ctx)
-    return c.json({ ubicados: n })
+    ubicandoTodos ??= (async () => {
+      try {
+        const lista = await db
+          .select({ id: destinos.id })
+          .from(destinos)
+          .where(and(isNull(destinos.lat), or(isNull(destinos.geoFuente), ne(destinos.geoFuente, 'manual'))))
+          .orderBy(asc(destinos.id))
+        let ubicados = 0
+        for (const { id } of lista) {
+          if (seEstaCerrando(ctx)) break
+          const d = await reubicarDestino(ctx, id)
+          if (d?.lat != null) ubicados++
+        }
+        return { ubicados, intentados: lista.length }
+      } finally {
+        ubicandoTodos = null
+      }
+    })()
+    return c.json(await ubicandoTodos)
   })
 }

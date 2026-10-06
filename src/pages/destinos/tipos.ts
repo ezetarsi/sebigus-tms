@@ -111,7 +111,7 @@ export function plano(s: string): string {
 }
 
 /** "Origen" legible de un punto. */
-export function fuenteLegible(d: Destino): string {
+export function fuenteLegible(d: Pick<Destino, 'geoFuente' | 'geoMotivo' | 'geoRevisar' | 'lat'>): string {
   switch (d.geoFuente) {
     case 'georef':
       return 'Georef (mapa oficial)'
@@ -122,6 +122,8 @@ export function fuenteLegible(d: Destino): string {
     case 'odoo':
       return 'Odoo'
     default:
+      // Sin fuente pero con el aviso del geocodificador: se buscó y no se encontró (no es que falte buscarlo).
+      if (d.lat == null && (d.geoMotivo || d.geoRevisar)) return 'Se buscó y no se encontró'
       return 'Todavía no se buscó'
   }
 }

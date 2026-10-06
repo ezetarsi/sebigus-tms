@@ -9,7 +9,8 @@ import { Bus } from '../bus'
 import { loadConfig } from '../config'
 import type { AppEnv, Contexto } from '../contexto'
 import { openDatabase, type Database } from '../db/client'
-import { destinos } from '../db/schema'
+import { destinos, pedidos } from '../db/schema'
+import type { DireccionGeo } from '../geo/tipos'
 import { MotorDistancia } from '../geo/motores'
 import { silentLogger } from '../log'
 import { OdooApagado } from '../odoo/snapshot'
@@ -17,6 +18,9 @@ import { OdooApagado } from '../odoo/snapshot'
 let database: Database
 let app: Hono<AppEnv>
 let cookie = ''
+/** Lo que el geocodificador de prueba encuentra (por texto) y a quién le preguntaron, con qué opciones. */
+const encontrables = new Map<string, { lat: number; lng: number }>()
+const preguntas: { texto: string; sinCache: boolean }[] = []
 
 beforeAll(async () => {
   database = await openDatabase({ pgliteDir: null })
@@ -26,7 +30,13 @@ beforeAll(async () => {
     log: silentLogger,
     bus: new Bus(),
     odoo: new OdooApagado(),
-    geocodificador: { geocodificar: async () => null },
+    geocodificador: {
+      geocodificar: async (d: DireccionGeo, o?: { sinCache?: boolean }) => {
+        preguntas.push({ texto: d.texto, sinCache: o?.sinCache === true })
+        const p = encontrables.get(d.texto)
+        return p ? { ...p, fuente: 'georef' as const, precision: 'exacta' as const, dudosa: false, normalizada: d.texto } : null
+      },
+    },
     motor: new MotorDistancia(),
   }
   app = crearApp(ctx)
@@ -47,5 +57,32 @@ describe('PATCH /api/destinos/:id', () => {
     expect(r.status).toBe(200)
     // "Entra a Once" es la habilidad 'once' de Flota (no una 'entra_once' aparte que ningún vehículo tiene).
     expect(((await r.json()) as { requiere: string[] }).requiere).toEqual(['once', 'hidrogrua'])
+  })
+})
+
+const pedir = (ruta: string, init: RequestInit = {}) => app.request(ruta, { ...init, headers: { cookie, 'content-type': 'application/json', ...init.headers } })
+
+describe('POST /api/destinos/ubicar ("Ubicar N" de la pantalla)', () => {
+  it('vuelve a buscar TODOS los que no tienen punto (tengan o no remitos), sin el caché, y dice cuántos intentó', async () => {
+    const [conRemitos] = await database.db.insert(destinos).values({ clave: 'dir:a', nombre: 'Con remitos', direccion: 'Pergamino 3751, CABA' }).returning()
+    const [sinRemitos] = await database.db.insert(destinos).values({ clave: 'dir:b', nombre: 'Sin remitos', direccion: 'Larrea 410, CABA' }).returning()
+    const [perdido] = await database.db
+      .insert(destinos)
+      .values({ clave: 'dir:c', nombre: 'Perdido', direccion: 'Calle 844 2439, San Francisco Solano', geoRevisar: true, geoMotivo: 'No se encontró la dirección' })
+      .returning()
+    await database.db.insert(pedidos).values({ nombre: 'RI/9', destinoId: conRemitos.id, bultos: 3, estado: 'pendiente', tipoEntrega: 'reparto_propio' })
+    encontrables.set('Pergamino 3751, CABA', { lat: -34.66, lng: -58.43 })
+    encontrables.set('Larrea 410, CABA', { lat: -34.6, lng: -58.4 })
+    const sinPunto = (await database.db.select().from(destinos)).filter((d) => d.lat == null).length
+    preguntas.length = 0
+    const r = await pedir('/api/destinos/ubicar', { method: 'POST', body: '{}' })
+    expect(r.status).toBe(200)
+    expect(await r.json()).toEqual({ ubicados: 2, intentados: sinPunto })
+    expect(preguntas.map((p) => p.texto)).toEqual(expect.arrayContaining(['Pergamino 3751, CABA', 'Larrea 410, CABA', 'Calle 844 2439, San Francisco Solano']))
+    expect(preguntas.every((p) => p.sinCache)).toBe(true)
+    const ahora = await database.db.select().from(destinos)
+    expect(ahora.find((d) => d.id === sinRemitos.id)).toMatchObject({ lat: -34.6, geoFuente: 'georef' })
+    // El que no aparece queda sin punto, con el motivo (y la ficha dice que se buscó).
+    expect(ahora.find((d) => d.id === perdido.id)).toMatchObject({ lat: null, geoRevisar: true })
   })
 })
