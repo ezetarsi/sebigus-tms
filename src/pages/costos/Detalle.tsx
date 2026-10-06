@@ -5,7 +5,7 @@
  */
 import * as D from '@radix-ui/react-dialog'
 import type { FeatureCollection } from 'geojson'
-import { Banknote, MapPin, Package, Plus, Trash2, Truck, X } from 'lucide-react'
+import { Banknote, MapPin, Package, Plus, Trash2, TriangleAlert, Truck, X } from 'lucide-react'
 import { motion } from 'motion/react'
 import { useEffect, useMemo, useState, type ReactNode } from 'react'
 import { toast } from 'sonner'
@@ -74,6 +74,7 @@ const horaOdoo = (h: number | null) => {
 const TIPOS_GASTO = { peaje: 'Peaje', combustible: 'Combustible', uber: 'Uber del operario', estacionamiento: 'Estacionamiento', otro: 'Otro' } as const
 const TIPO_LINEA: Record<string, string> = { delivery: 'Entrega', pickup: 'Retiro', samples: 'Muestras' }
 const COLOR_VUELTA = ['#df1484', '#00a8e2', '#f08a01', '#41ab34', '#8b5cf6']
+const COLOR_DUDOSO = '#f08a01'
 
 export function PanelJornada({ id, alCerrar, alCambiar }: { id: number | null; alCerrar: () => void; alCambiar: () => void }) {
   return (
@@ -314,13 +315,20 @@ function Plata({ f }: { f: FilaCosto }) {
   )
 }
 
-function CapasMapa({ puntos, deposito }: { puntos: { lng: number; lat: number; vuelta: number; orden?: number; nombre: string }[]; deposito: { lat: number; lng: number } | null }) {
+type PuntoMapa = { lng: number; lat: number; vuelta: number; orden?: number; nombre: string; dudoso?: boolean }
+
+function CapasMapa({ puntos, deposito }: { puntos: PuntoMapa[]; deposito: { lat: number; lng: number } | null }) {
   const { mapa } = useMapa()
   const fc = useMemo<FeatureCollection>(
     () => ({
       type: 'FeatureCollection',
       features: [
-        ...puntos.map((p) => ({ type: 'Feature' as const, geometry: { type: 'Point' as const, coordinates: [p.lng, p.lat] }, properties: { color: COLOR_VUELTA[(p.vuelta - 1) % COLOR_VUELTA.length], nombre: p.nombre, deposito: false } })),
+        ...puntos.map((p) => ({
+          type: 'Feature' as const,
+          geometry: { type: 'Point' as const, coordinates: [p.lng, p.lat] },
+          // Una parada que parece mal ubicada va hueca y en naranja: se ve dónde cayó, sin confundirla con las demás.
+          properties: { color: p.dudoso ? COLOR_DUDOSO : COLOR_VUELTA[(p.vuelta - 1) % COLOR_VUELTA.length], nombre: p.nombre, deposito: false, dudoso: !!p.dudoso },
+        })),
         ...(deposito ? [{ type: 'Feature' as const, geometry: { type: 'Point' as const, coordinates: [deposito.lng, deposito.lat] }, properties: { color: '#ffffff', nombre: 'Depósito', deposito: true } }] : []),
       ],
     }),
@@ -333,10 +341,10 @@ function CapasMapa({ puntos, deposito }: { puntos: { lng: number; lat: number; v
     type: 'circle',
     source: 'jornada-puntos',
     paint: {
-      'circle-radius': ['case', ['get', 'deposito'], 8, 6],
-      'circle-color': ['case', ['get', 'deposito'], '#14161d', ['get', 'color']],
-      'circle-stroke-color': ['case', ['get', 'deposito'], '#df1484', '#ffffff'],
-      'circle-stroke-width': ['case', ['get', 'deposito'], 3, 1.5],
+      'circle-radius': ['case', ['get', 'deposito'], 8, ['get', 'dudoso'], 7, 6],
+      'circle-color': ['case', ['any', ['get', 'deposito'], ['get', 'dudoso']], '#14161d', ['get', 'color']],
+      'circle-stroke-color': ['case', ['get', 'deposito'], '#df1484', ['get', 'dudoso'], COLOR_DUDOSO, '#ffffff'],
+      'circle-stroke-width': ['case', ['get', 'deposito'], 3, ['get', 'dudoso'], 2.5, 1.5],
     },
   })
   useEffect(() => {
@@ -348,12 +356,13 @@ function CapasMapa({ puntos, deposito }: { puntos: { lng: number; lat: number; v
 }
 
 function MapaJornada({ d }: { d: DetalleJornada }) {
-  const puntos = useMemo(() => {
+  const puntos = useMemo<PuntoMapa[]>(() => {
     if (d.paradas.length)
       return d.paradas.filter((p) => p.destino.lat != null).map((p) => ({ lat: p.destino.lat!, lng: p.destino.lng!, vuelta: p.vuelta, orden: p.orden, nombre: p.destino.nombre }))
     return (d.odoo?.regreso?.paradas ?? []).map((p) => ({ ...p, nombre: p.direccion }))
   }, [d])
   const vueltas = [...new Set(puntos.map((p) => p.vuelta))].sort()
+  const dudosas = puntos.filter((p) => p.dudoso)
   const total = d.paradas.length || new Set(d.hojas.flatMap((h) => h.lineas.map((l) => `${l.vuelta}|${(l.direccion ?? '').toLowerCase()}`))).size
   return (
     <Seccion
@@ -369,6 +378,11 @@ function MapaJornada({ d }: { d: DetalleJornada }) {
           <span className="inline-flex items-center gap-1">
             <span className="size-2 rounded-full border-2 border-magenta" /> Depósito
           </span>
+          {dudosas.length > 0 && (
+            <span className="inline-flex items-center gap-1">
+              <span className="size-2 rounded-full border-2 border-naranja" /> Ubicación dudosa
+            </span>
+          )}
         </div>
       }
     >
@@ -382,6 +396,16 @@ function MapaJornada({ d }: { d: DetalleJornada }) {
         <div className="rounded-xl bg-superficie-2/70 px-3 py-6 text-center text-xs text-suave">Todavía no están ubicadas en el mapa las paradas de esta jornada.</div>
       )}
       {puntos.length > 0 && puntos.length < total && <p className="mt-2 text-[11px] text-tenue">Ubicadas {puntos.length} de {total} paradas.</p>}
+      {dudosas.length > 0 && (
+        <div className="mt-2 flex items-start gap-2 rounded-xl border border-naranja/30 bg-naranja/10 px-3 py-2 text-[11px] text-suave">
+          <TriangleAlert className="mt-px size-3.5 shrink-0 text-naranja" />
+          <span>
+            {dudosas.length === 1 ? 'Parece mal ubicada' : 'Parecen mal ubicadas'} <b className="text-texto">{dudosas.map((p) => p.nombre).join(', ')}</b>: {dudosas.length === 1 ? 'queda' : 'quedan'} muy
+            lejos del recorrido de su vuelta (pasa con las calles del mismo nombre en otro barrio). No {dudosas.length === 1 ? 'cuenta' : 'cuentan'} para el regreso estimado. Si
+            {dudosas.length === 1 ? ' la corregís (o la confirmás)' : ' las corregís (o las confirmás)'} a mano en Destinos, se recalcula.
+          </span>
+        </div>
+      )}
     </Seccion>
   )
 }

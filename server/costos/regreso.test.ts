@@ -19,7 +19,7 @@ import { guardarParametros, PARAMETROS_POR_DEFECTO } from '../parametros'
 import { factorTrafico } from '../../shared/optimizador/evaluar'
 import type { RegresoEstimado } from '../../shared/costos'
 import { importarHistoriaOdoo } from './importar'
-import { estimarRegresos } from './regreso'
+import { estimarRegresos, fueraDelRecorrido } from './regreso'
 import { baseDePrueba, lecturaChica } from './prueba-base'
 
 /** Todo cae en el Obelisco + 0,01° al sur por número de calle. */
@@ -118,5 +118,35 @@ describe('si OSRM no responde', () => {
     } finally {
       ctx.motor = new MotorDistancia()
     }
+  })
+})
+
+describe('paradas que parecen mal ubicadas (calles homónimas)', () => {
+  // CT/00028: repartió en Balvanera saliendo de Dock Sud. "PERON 2278, CABA" cayó en la Av. Eva Perón (Flores); LUJAN
+  // 2968 (Barracas) queda lejos del centro pero en el camino.
+  const deposito = { lat: -34.6383, lng: -58.3547 }
+  const vuelta: [string, number, number][] = [
+    ['CONSTITUCION 2574', -34.6263, -58.4012],
+    ['CONSTITUCION 2510', -34.6262, -58.4003],
+    ['URIBURU 663', -34.6015, -58.3985],
+    ['SARMIENTO 2339', -34.6061, -58.3999],
+    ['SARMIENTO 2468', -34.6062, -58.4016],
+    ['PERON 2278', -34.6385, -58.4533],
+    ['PASTEUR 142', -34.608, -58.3992],
+    ['HIPOLITO YRIGOYEN 2575', -34.6111, -58.4029],
+    ['CONSTITUCION 2538', -34.6263, -58.4007],
+    ['LUJAN 2968', -34.6569, -58.388],
+    ['LAVALLE 2540', -34.6034, -58.4028],
+  ]
+  const puntos = vuelta.map(([, lat, lng]) => ({ lat, lng }))
+
+  it('una muy lejos del recorrido de la vuelta se marca; una en el camino, no', () => {
+    const r = fueraDelRecorrido(deposito, puntos)
+    expect(vuelta.filter((_, i) => r[i]).map((x) => x[0])).toEqual(['PERON 2278'])
+  })
+
+  it('un pin marcado a mano no se discute, y con pocas paradas no se marca nada', () => {
+    expect(fueraDelRecorrido(deposito, puntos.map((p, i) => (vuelta[i][0] === 'PERON 2278' ? { ...p, manual: true } : p))).some(Boolean)).toBe(false)
+    expect(fueraDelRecorrido(deposito, puntos.slice(4, 7)).some(Boolean)).toBe(false)
   })
 })

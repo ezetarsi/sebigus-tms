@@ -32,34 +32,71 @@ export async function depositoPrincipal(db: Executor) {
   return d ?? null
 }
 
-const punto5 = (p: LatLng | null | undefined) => (p ? `${p.lat.toFixed(5)},${p.lng.toFixed(5)}` : '?')
+/** Para la firma: el punto y si lo marcó el analista (un pin confirmado a mano deja de ser dudoso). */
+const punto5 = (p: (LatLng & { manual?: boolean }) | null | undefined) => (p ? `${p.lat.toFixed(5)},${p.lng.toFixed(5)}${p.manual ? 'm' : ''}` : '?')
+
+/** Un punto conocido; `manual`: lo marcó el analista en Destinos (no se discute). */
+type Punto = LatLng & { manual?: boolean }
+
+const deDestino = (d: { lat: number | null; lng: number | null; geoFuente: string | null } | undefined): Punto | null =>
+  d?.lat != null && d.lng != null ? { lat: d.lat, lng: d.lng, ...(d.geoFuente === 'manual' ? { manual: true } : {}) } : null
 
 /** Busca el punto de una dirección sin salir a internet: destinos y caché de geocodificación. */
-async function puntoConocido(db: Executor, l: { remitoOdooId: number | null; direccion: string | null; partnerOdooId: number | null }): Promise<LatLng | null> {
+async function puntoConocido(db: Executor, l: { remitoOdooId: number | null; direccion: string | null; partnerOdooId: number | null }): Promise<Punto | null> {
+  const columnas = { lat: destinos.lat, lng: destinos.lng, geoFuente: destinos.geoFuente }
   if (l.remitoOdooId) {
-    const [d] = await db
-      .select({ lat: destinos.lat, lng: destinos.lng })
-      .from(pedidos)
-      .innerJoin(destinos, eq(destinos.id, pedidos.destinoId))
-      .where(eq(pedidos.odooId, l.remitoOdooId))
-    if (d?.lat != null && d.lng != null) return { lat: d.lat, lng: d.lng }
+    const [d] = await db.select(columnas).from(pedidos).innerJoin(destinos, eq(destinos.id, pedidos.destinoId)).where(eq(pedidos.odooId, l.remitoOdooId))
+    if (deDestino(d)) return deDestino(d)
   }
   if (l.direccion) {
     const clave = normalizarClave(l.direccion)
-    const [d] = await db.select({ lat: destinos.lat, lng: destinos.lng }).from(destinos).where(eq(destinos.clave, `dir:${clave}`))
-    if (d?.lat != null && d.lng != null) return { lat: d.lat, lng: d.lng }
+    const [d] = await db.select(columnas).from(destinos).where(eq(destinos.clave, `dir:${clave}`))
+    if (deDestino(d)) return deDestino(d)
     const [g] = await db.select({ lat: geocache.lat, lng: geocache.lng }).from(geocache).where(eq(geocache.clave, clave))
     if (g?.lat != null && g.lng != null) return { lat: g.lat, lng: g.lng }
   }
   if (l.partnerOdooId) {
     const [d] = await db
-      .select({ lat: destinos.lat, lng: destinos.lng })
+      .select(columnas)
       .from(destinos)
       .where(and(eq(destinos.odooPartnerId, l.partnerOdooId), eq(destinos.esExpreso, false), sql`${destinos.lat} is not null`))
       .limit(1)
-    if (d?.lat != null && d.lng != null) return { lat: d.lat, lng: d.lng }
+    if (deDestino(d)) return deDestino(d)
   }
   return null
+}
+
+/** Más que esto fuera del recorrido de la jornada (y mucho más que las demás), una parada parece mal ubicada. */
+export const KM_FUERA_DEL_RECORRIDO = 4.5
+
+const mediana = (xs: number[]) => {
+  const s = [...xs].sort((a, b) => a - b)
+  const m = s.length >> 1
+  return s.length % 2 ? s[m] : (s[m - 1] + s[m]) / 2
+}
+
+/** Km de un punto al tramo a–b (plano local: alcanza para distancias de una ciudad). */
+function kmAlTramo(p: LatLng, a: LatLng, b: LatLng): number {
+  const kx = 111.32 * Math.cos((a.lat * Math.PI) / 180)
+  const ky = 110.57
+  const [px, py, bx, by] = [(p.lng - a.lng) * kx, (p.lat - a.lat) * ky, (b.lng - a.lng) * kx, (b.lat - a.lat) * ky]
+  const l2 = bx * bx + by * by
+  const t = l2 > 0 ? Math.max(0, Math.min(1, (px * bx + py * by) / l2)) : 0
+  return Math.hypot(px - t * bx, py - t * by)
+}
+
+/**
+ * Las paradas de una vuelta que parecen mal ubicadas: muy lejos de su recorrido (el tramo del depósito al centro de sus
+ * paradas), mucho más que las demás. Pasa con las calles homónimas: "PERON 2278, CABA" cae en la Av. Eva Perón, en
+ * Flores, cuando la jornada repartió en Balvanera. Una parada en el camino (Barracas, saliendo de Dock Sud) no lo es,
+ * aunque quede lejos del centro. Un pin marcado a mano no se discute.
+ */
+export function fueraDelRecorrido(deposito: LatLng, puntos: Punto[]): boolean[] {
+  if (puntos.length < 4) return puntos.map(() => false)
+  const centro = { lat: mediana(puntos.map((p) => p.lat)), lng: mediana(puntos.map((p) => p.lng)) }
+  const km = puntos.map((p) => kmAlTramo(p, deposito, centro))
+  const tope = Math.max(KM_FUERA_DEL_RECORRIDO, 3 * mediana(km))
+  return puntos.map((p, i) => !p.manual && km[i] > tope)
 }
 
 /** Estima (o recalcula) el regreso de las jornadas de Odoo que no lo tienen al día. Devuelve cuántas calculó. */
@@ -94,7 +131,7 @@ async function estimar(ctx: Contexto, geocodificar: boolean): Promise<number> {
   for (const { jornadaId, l } of lineas) deJornada.set(jornadaId!, [...(deJornada.get(jornadaId!) ?? []), l])
 
   const dep = { lat: deposito.lat, lng: deposito.lng }
-  const cache = new Map<string, LatLng | null>()
+  const cache = new Map<string, Punto | null>()
   const geocodificadas = new Set<string>()
   let calculadas = 0
   let avisoGeo = false
@@ -135,18 +172,33 @@ async function estimar(ctx: Contexto, geocodificar: boolean): Promise<number> {
     }
     // La firma es todo lo que cambia el resultado: el motor, el depósito, el tráfico de la hora en que
     // volvía y dónde está cada parada. Si cambia algo (se corrige un pin, se cambian las franjas), se recalcula.
-    const datos = [dep.lat.toFixed(5), dep.lng.toFixed(5), `x${factor.toFixed(3)}`, ...[...unicas.entries()].map(([k, l]) => `${k}@${punto5(cache.get(claveDe(l)))}`).sort()].join(';')
+    // (v2: las paradas que parecen mal ubicadas no cuentan para el regreso.)
+    const datos = ['v2', dep.lat.toFixed(5), dep.lng.toFixed(5), `x${factor.toFixed(3)}`, ...[...unicas.entries()].map(([k, l]) => `${k}@${punto5(cache.get(claveDe(l)))}`).sort()].join(';')
     const firma = (motor: string) => `${motor};${datos}`
     const previo = j.odoo.regreso as RegresoEstimado | undefined
     if (previo?.firma === firma(ctx.motor.nombre)) continue
 
     const puntos: PuntoParada[] = []
+    const conocidos: Punto[] = []
     for (const l of paradas) {
       const punto = cache.get(claveDe(l))
-      if (punto && dentroDeAmba(punto.lat, punto.lng)) puntos.push({ vuelta: l.vuelta, direccion: l.direccion ?? '', lat: punto.lat, lng: punto.lng })
+      if (punto && dentroDeAmba(punto.lat, punto.lng)) {
+        puntos.push({ vuelta: l.vuelta, direccion: l.direccion ?? '', lat: punto.lat, lng: punto.lng })
+        conocidos.push(punto)
+      }
+    }
+    // Cada vuelta es un viaje: se mira contra su propio recorrido.
+    for (const v of new Set(puntos.map((x) => x.vuelta))) {
+      const idx = puntos.flatMap((x, i) => (x.vuelta === v ? [i] : []))
+      fueraDelRecorrido(dep, idx.map((i) => conocidos[i])).forEach((dudoso, k) => {
+        if (dudoso) puntos[idx[k]].dudoso = true
+      })
     }
 
-    const ultimas = puntos.filter((x) => x.vuelta === ultimaVuelta)
+    // Las que parecen mal ubicadas no cuentan para el regreso (salvo que no quede otra en la última vuelta).
+    const deLaUltima = puntos.filter((x) => x.vuelta === ultimaVuelta)
+    const ultimas = deLaUltima.some((x) => !x.dudoso) ? deLaUltima.filter((x) => !x.dudoso) : deLaUltima
+    const dudosas = deLaUltima.length - ultimas.length
     const totalUltima = paradas.filter((l) => l.vuelta === ultimaVuelta).length
     const calculado = new Date().toISOString()
     let regreso: RegresoEstimado
@@ -168,6 +220,7 @@ async function estimar(ctx: Contexto, geocodificar: boolean): Promise<number> {
         minMin: Math.round(Math.min(...mins)),
         maxMin: Math.round(Math.max(...mins)),
         conPunto: ultimas.length,
+        ...(dudosas ? { dudosas } : {}),
         total: totalUltima,
         motor: usado,
         deposito: dep,

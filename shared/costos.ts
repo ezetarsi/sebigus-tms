@@ -23,7 +23,14 @@ export type NivelAviso = 'dudoso' | 'estimado' | 'info'
 export type AvisoDato = { nivel: NivelAviso; codigo: string; texto: string }
 
 /** Una parada de una jornada de Odoo ubicada en el mapa (para el detalle). */
-export type PuntoParada = { vuelta: number; direccion: string; lat: number; lng: number }
+export type PuntoParada = {
+  vuelta: number
+  direccion: string
+  lat: number
+  lng: number
+  /** Parece mal ubicada: queda lejos del recorrido de la jornada (una calle homónima, por ejemplo). No cuenta para el regreso. */
+  dudoso?: boolean
+}
 
 /** El regreso al depósito estimado con la matriz (las citaciones de Odoo no tienen el orden de las paradas). */
 export type RegresoEstimado = {
@@ -40,8 +47,10 @@ export type RegresoEstimado = {
       medioMin: number
       minMin: number
       maxMin: number
-      /** Paradas de la última vuelta con punto en el mapa / total. */
+      /** Paradas de la última vuelta con punto en el mapa (sin las que parecen mal ubicadas) / total. */
       conPunto: number
+      /** Paradas de la última vuelta que se dejaron afuera porque parecen mal ubicadas. */
+      dudosas?: number
       total: number
       motor: string
     }
