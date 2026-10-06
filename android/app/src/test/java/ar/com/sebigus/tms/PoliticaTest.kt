@@ -1,0 +1,59 @@
+package ar.com.sebigus.tms
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+/** Cuándo el servicio de GPS se apaga solo (sin que nadie toque Terminé). */
+class PoliticaTest {
+    private val ahora = 1_791_230_000_000L
+
+    @Test
+    fun conElTokenVencidoSeApagaEnVezDeReintentarCadaCincoSegundos() {
+        assertEquals(Reaccion.CODIGO_VENCIDO, Politica.trasEnviar(ResultadoVaciado.TOKEN_VENCIDO))
+        assertEquals(Reaccion.CODIGO_VENCIDO, Politica.trasLatir(Respuesta(Envio.TOKEN_VENCIDO, null)))
+        // Sin señal no: lo guardado sale cuando vuelve.
+        assertEquals(Reaccion.SEGUIR, Politica.trasEnviar(ResultadoVaciado.SIN_CONEXION))
+        assertEquals(Reaccion.SEGUIR, Politica.trasLatir(Respuesta(Envio.SIN_CONEXION, null)))
+    }
+
+    @Test
+    fun conElTokenVencidoNoVuelveAMandarElMismoLote() {
+        val cola = ColaEnMemoria().apply { agregar(7, 900) }
+        var pedidos = 0
+        val r = Vaciar.jornada(cola, 7, Credencial("https://tms.sebigus.com.ar", "viejo"), { _, _ -> pedidos++; Envio.TOKEN_VENCIDO })
+        assertEquals(ResultadoVaciado.TOKEN_VENCIDO, r)
+        assertEquals(1, pedidos)
+        assertEquals("lo guardado queda para cuando vuelva a ingresar el código", 900, cola.cuantos(7))
+    }
+
+    @Test
+    fun seApagaSiElServidorDiceQueLaJornadaTermino() {
+        assertEquals(Reaccion.JORNADA_CERRADA, Politica.trasLatir(Respuesta(Envio.OK, "{\"ok\":true,\"servidor\":1791230000000,\"estado\":\"terminada\"}")))
+        assertEquals(Reaccion.JORNADA_CERRADA, Politica.trasLatir(Respuesta(Envio.OK, "{\"ok\":true,\"estado\": \"cancelada\"}")))
+        assertEquals(Reaccion.SEGUIR, Politica.trasLatir(Respuesta(Envio.OK, "{\"ok\":true,\"servidor\":1,\"estado\":\"en_curso\"}")))
+        // El "iniciar" puede estar todavía en la cola sin señal: 'confirmada' no apaga nada.
+        assertEquals(Reaccion.SEGUIR, Politica.trasLatir(Respuesta(Envio.OK, "{\"ok\":true,\"estado\":\"confirmada\"}")))
+        // Un servidor viejo que no contesta el estado tampoco.
+        assertEquals(Reaccion.SEGUIR, Politica.trasLatir(Respuesta(Envio.OK, "{\"ok\":true,\"servidor\":1}")))
+        assertEquals(Reaccion.SEGUIR, Politica.trasLatir(Respuesta(Envio.OK, null)))
+    }
+
+    @Test
+    fun siNadieTocaTermineSeApagaAlCerrarElDia() {
+        val finDelDia = ahora + 3_600_000
+        assertFalse(Politica.vencioElDia(finDelDia, ahora))
+        assertTrue(Politica.vencioElDia(finDelDia, finDelDia))
+        assertTrue(Politica.vencioElDia(finDelDia, finDelDia + 1))
+    }
+
+    @Test
+    fun sinFechaDeLaJornadaHayUnTopeIgual() {
+        val hasta = Politica.hasta(null, ahora)
+        assertEquals(ahora + Politica.TOPE_SIN_HASTA_MS, hasta)
+        assertTrue(Politica.vencioElDia(hasta, ahora + 17L * 3_600_000))
+        assertEquals(ahora + 5, Politica.hasta(ahora + 5, ahora))
+        assertEquals(ahora + Politica.TOPE_SIN_HASTA_MS, Politica.hasta(0, ahora))
+    }
+}

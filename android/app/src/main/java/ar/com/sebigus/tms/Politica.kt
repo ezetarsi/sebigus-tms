@@ -1,0 +1,59 @@
+package ar.com.sebigus.tms
+
+/** Por qué dejó de registrar el recorrido (la web lo muestra; lo lee de Rastreo.estado()). */
+object Fin {
+    /** El chofer tocó Terminé (o entró con otro código). */
+    const val TERMINADA = "terminada"
+
+    /** El token del dispositivo ya no vale (401): hay que volver a ingresar el código. */
+    const val CODIGO_VENCIDO = "codigo_vencido"
+
+    /** Pasó el día de la jornada y nadie tocó Terminé. */
+    const val FIN_DEL_DIA = "fin_del_dia"
+
+    /** El servidor dice que la jornada ya terminó (p. ej. la terminaron desde otro teléfono). */
+    const val CERRADA = "cerrada"
+}
+
+/** Qué hace el servicio después de mandar puntos o de latir. */
+enum class Reaccion {
+    /** Todo bien (o sin señal: queda guardado y se reintenta). */
+    SEGUIR,
+
+    /** El token no vale más: se deja de medir y se avisa (reintentar sólo gasta datos y batería). */
+    CODIGO_VENCIDO,
+
+    /** La jornada ya terminó en el servidor: se deja de medir, se manda lo que quedó y se apaga. */
+    JORNADA_CERRADA,
+}
+
+/**
+ * Cuándo el GPS deja de registrar solo, sin que nadie toque Terminé, y qué hacer con los permisos.
+ * Sin nada de Android para poder probarlo en la JVM.
+ */
+object Politica {
+    /** Si la web no dice hasta cuándo (no debería pasar), un tope para que nunca quede prendido días. */
+    const val TOPE_SIN_HASTA_MS = 16L * 60 * 60 * 1000
+
+    /** Hasta cuándo se registra: lo que manda la web (el cierre del día de la jornada) o el tope. */
+    fun hasta(pedido: Long?, ahora: Long): Long = pedido?.takeIf { it > 0 } ?: (ahora + TOPE_SIN_HASTA_MS)
+
+    fun vencioElDia(hasta: Long, ahora: Long): Boolean = hasta > 0 && ahora >= hasta
+
+    private val ESTADO = Regex("\"estado\"\\s*:\\s*\"([a-z_]+)\"")
+
+    fun trasEnviar(r: ResultadoVaciado): Reaccion = if (r == ResultadoVaciado.TOKEN_VENCIDO) Reaccion.CODIGO_VENCIDO else Reaccion.SEGUIR
+
+    fun trasLatir(r: Respuesta): Reaccion = when {
+        r.envio == Envio.TOKEN_VENCIDO -> Reaccion.CODIGO_VENCIDO
+        jornadaCerrada(r.cuerpo) -> Reaccion.JORNADA_CERRADA
+        else -> Reaccion.SEGUIR
+    }
+
+    /** La respuesta del latido ({ ok, servidor, estado }) dice que la jornada ya no está en curso. */
+    fun jornadaCerrada(respuestaLatido: String?): Boolean {
+        val estado = respuestaLatido?.let { ESTADO.find(it)?.groupValues?.get(1) } ?: return false
+        // 'confirmada' no: puede llegar antes que el "iniciar" que quedó en la cola sin señal.
+        return estado == "terminada" || estado == "cancelada"
+    }
+}

@@ -20,9 +20,10 @@ import com.getcapacitor.annotation.PermissionCallback
  * Puente con la web (src/pages/chofer/nativo.ts → registerPlugin('Rastreo')).
  *
  *   pedirPermisos()                         ubicación (y notificaciones en Android 13+)
- *   iniciar({ api, token, jornadaId })      prende el servicio de GPS en segundo plano
+ *   iniciar({ api, token, jornadaId, hasta }) prende el servicio de GPS en segundo plano hasta `hasta` (ms)
  *   detener()                               deja de medir (al tocar Terminé); manda lo que quedó y se apaga
- *   estado()                                activo, puntos pendientes, último envío, última posición
+ *   estado()                                activo, puntos pendientes, último envío, última posición y
+ *                                           por qué dejó de registrar (fin: terminada, codigo_vencido, fin_del_dia, cerrada)
  *   enviarAhora()                           manda ya lo pendiente (también lo de jornadas anteriores)
  *   evento 'posicion'                       cada punto nuevo, para dibujarlo en el mapa
  */
@@ -111,9 +112,20 @@ class RastreoPlugin : Plugin() {
             return
         }
         val intervalo = (call.getInt("intervaloSeg") ?: 4).coerceIn(3, 120)
-        ConfigRastreo.guardar(context, ConfigRastreo.Datos(api, token, jornadaId, intervalo, activo = true))
+        val ahora = System.currentTimeMillis()
+        // Hasta cuándo: el cierre del día de la jornada (lo calcula la web con la fecha del plan).
+        val hasta = Politica.hasta((call.data.opt("hasta") as? Number)?.toLong(), ahora)
+        val vencio = Politica.vencioElDia(hasta, ahora)
+        ConfigRastreo.guardar(context, ConfigRastreo.Datos(api, token, jornadaId, intervalo, activo = !vencio, hasta = hasta))
         // El token queda con lo de esta jornada: si el chofer vuelve a ingresar el código, lo guardado sale con el nuevo.
         runCatching { PosicionesDb(context).use { it.guardarCredencial(jornadaId, api, token) } }
+        if (vencio) {
+            // Ya cerró el día de la jornada: no se vuelve a prender (la web le pide que toque Terminé).
+            ConfigRastreo.anotarFin(context, Fin.FIN_DEL_DIA)
+            if (hayPendientes()) VaciadoJob.programar(context)
+            call.resolve(estado())
+            return
+        }
         if (getPermissionState("ubicacion") == PermissionState.GRANTED) {
             try {
                 ContextCompat.startForegroundService(context, Intent(context, RastreoServicio::class.java))
@@ -132,7 +144,7 @@ class RastreoPlugin : Plugin() {
      */
     @PluginMethod
     fun detener(call: PluginCall) {
-        ConfigRastreo.desactivar(context)
+        ConfigRastreo.anotarFin(context, Fin.TERMINADA)
         if (RastreoServicio.corriendo) {
             val terminar = Intent(context, RastreoServicio::class.java).setAction(RastreoServicio.ACCION_TERMINAR)
             if (runCatching { context.startService(terminar) }.isFailure) {
@@ -170,6 +182,7 @@ class RastreoPlugin : Plugin() {
         r.put("pendientes", runCatching { PosicionesDb(context).use { it.contarTodo() } }.getOrDefault(0))
         r.put("ultimoEnvio", ConfigRastreo.ultimoEnvio(context))
         r.put("permiso", permisoUbicacion())
+        r.put("fin", ConfigRastreo.fin(context) ?: org.json.JSONObject.NULL)
         val u = ConfigRastreo.ultimaPosicion(context)
         if (u != null) r.put("ultimaPosicion", JSObject().put("ts", u.first).put("lat", u.second).put("lng", u.third))
         else r.put("ultimaPosicion", org.json.JSONObject.NULL)

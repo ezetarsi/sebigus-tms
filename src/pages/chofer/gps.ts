@@ -10,9 +10,10 @@
 import { useEffect, useRef, useState } from 'react'
 import type { PosicionChofer } from '@shared/chofer'
 import { metrosEntre } from '@shared/chofer'
+import { instanteBA } from '@shared/tiempo'
 import { cola } from './cola'
 import { baseApi, pedir } from './conexion'
-import { esNativo, Rastreo } from './nativo'
+import { esNativo, Rastreo, type EstadoRastreo } from './nativo'
 
 export type EstadoGps = { posicion: PosicionChofer | null; error: string | null; nativo: boolean }
 
@@ -27,7 +28,26 @@ const LATIDO_MS = 60_000
 
 type Bateria = { level: number; charging: boolean }
 
-export function useGps(activo: boolean, sesion: { token: string; jornadaId: number } | null): EstadoGps {
+/** Margen después de la medianoche por si la última vuelta se estira. */
+export const MARGEN_FIN_DEL_DIA_MIN = 120
+
+/**
+ * Hasta cuándo registra el GPS de la app Android: el cierre del día de la jornada (el código vence con
+ * el día) más un margen. Si nadie toca Terminé, el servicio se apaga solo y no sigue días mandando.
+ */
+export function hastaDeJornada(fecha: string): number {
+  return instanteBA(fecha, 24 * 60 + MARGEN_FIN_DEL_DIA_MIN).getTime()
+}
+
+/** Lo que hay que decirle al chofer según el estado del GPS nativo (null = nada). */
+export function avisoDelRastreo(est: Pick<EstadoRastreo, 'permiso' | 'fin'>): string | null {
+  if (est.fin === 'fin_del_dia') return 'Ya cerró el día de esta jornada y el GPS dejó de registrar. Si terminaste, tocá Terminé.'
+  if (est.fin === 'codigo_vencido') return 'Tu código venció: volvé a ingresarlo para que logística vea por dónde vas.'
+  if (est.permiso !== 'concedido') return 'Activá la ubicación de la app (permitir "siempre" o "mientras se usa").'
+  return null
+}
+
+export function useGps(activo: boolean, sesion: { token: string; jornadaId: number } | null, fecha?: string | null): EstadoGps {
   const [estado, setEstado] = useState<EstadoGps>({ posicion: null, error: null, nativo: esNativo() })
   const buffer = useRef<PosicionChofer[]>([])
   const ultimo = useRef<PosicionChofer | null>(null)
@@ -39,6 +59,7 @@ export function useGps(activo: boolean, sesion: { token: string; jornadaId: numb
   /** Si el permiso estaba denegado, se vuelve a intentar cada tanto (el chofer puede prenderlo después). */
   const [intento, setIntento] = useState(0)
   const jornadaId = sesion?.jornadaId ?? null
+  const hasta = fecha ? hastaDeJornada(fecha) : undefined
 
   // ── App Android: el servicio nativo
   useEffect(() => {
@@ -48,13 +69,15 @@ export function useGps(activo: boolean, sesion: { token: string; jornadaId: numb
     void (async () => {
       try {
         if (activo) {
-          const permiso = await Rastreo.pedirPermisos()
-          if (permiso.ubicacion !== 'concedido') setEstado((e) => ({ ...e, error: 'Activá la ubicación de la app (permitir "siempre" o "mientras se usa").' }))
-          const est = await Rastreo.iniciar({ api: baseApi(), token, jornadaId, intervaloSeg: 4 })
+          await Rastreo.pedirPermisos()
+          const est = await Rastreo.iniciar({ api: baseApi(), token, jornadaId, intervaloSeg: 4, hasta })
+          const aviso = avisoDelRastreo(est)
+          if (aviso && vivo) setEstado((e) => ({ ...e, error: aviso }))
           if (est.ultimaPosicion && vivo) setEstado((e) => ({ ...e, posicion: est.ultimaPosicion }))
           const h = await Rastreo.addListener('posicion', (p) => vivo && setEstado((e) => ({ ...e, posicion: p, error: null })))
           quitar = () => void h.remove()
         } else {
+          // Deja de medir; lo que quedó en el teléfono se manda igual (ya, o cuando vuelva la señal).
           await Rastreo.detener()
         }
       } catch (err) {
@@ -65,7 +88,7 @@ export function useGps(activo: boolean, sesion: { token: string; jornadaId: numb
       vivo = false
       quitar?.()
     }
-  }, [activo, token, jornadaId])
+  }, [activo, token, jornadaId, hasta])
 
   // ── Navegador: watchPosition + envío directo
   useEffect(() => {

@@ -18,19 +18,28 @@ export function esNativo(): boolean {
   }
 }
 
+/**
+ * Por qué el GPS nativo dejó de registrar: Terminé, el token del dispositivo venció (401), cerró el día
+ * de la jornada sin que nadie tocara Terminé, o el servidor dice que la jornada ya terminó.
+ */
+export type FinRastreo = 'terminada' | 'codigo_vencido' | 'fin_del_dia' | 'cerrada'
+
 export type EstadoRastreo = {
   activo: boolean
-  /** Posiciones guardadas en el teléfono que todavía no se mandaron. */
+  /** Posiciones guardadas en el teléfono que todavía no se mandaron (de esta jornada o de una anterior). */
   pendientes: number
   ultimoEnvio: number | null
   ultimaPosicion: PosicionChofer | null
   permiso: 'concedido' | 'denegado' | 'preguntar'
+  fin: FinRastreo | null
 }
 
 export interface RastreoPlugin {
   /** Pide permiso de ubicación (y de notificaciones, para el aviso fijo del servicio). */
   pedirPermisos(): Promise<{ ubicacion: 'concedido' | 'denegado' | 'preguntar' }>
-  iniciar(opciones: { api: string; token: string; jornadaId: number; intervaloSeg?: number }): Promise<EstadoRastreo>
+  /** `hasta`: ms en que deja de registrar solo (el cierre del día de la jornada). */
+  iniciar(opciones: { api: string; token: string; jornadaId: number; intervaloSeg?: number; hasta?: number }): Promise<EstadoRastreo>
+  /** Deja de medir; lo que quedó en el teléfono se manda igual (ya, o cuando vuelva la señal). */
   detener(): Promise<EstadoRastreo>
   estado(): Promise<EstadoRastreo>
   /** Manda ya lo pendiente (al recuperar señal). */

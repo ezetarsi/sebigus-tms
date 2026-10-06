@@ -45,6 +45,8 @@ import java.util.concurrent.atomic.AtomicBoolean
  *  - Latido cada 60 s aunque esté quieto: batería, red, GPS prendido y app adelante o atrás.
  *  - Al terminar (Terminé, otro código) deja de medir pero sigue en primer plano hasta mandar lo que
  *    quedó; si no hay señal, lo deja agendado (VaciadoJob) y recién ahí se apaga. Nada se pierde.
+ *  - Se apaga solo: si el token venció (401: avisa que hay que volver a ingresar el código), si el
+ *    servidor dice que la jornada terminó (lo contesta el latido) o si pasó el día de la jornada.
  *
  * Anda con la pantalla apagada y con el WebView dormido; si Android lo mata, vuelve solo
  * (START_STICKY) con la configuración guardada.
@@ -80,6 +82,10 @@ class RastreoServicio : Service() {
     private lateinit var aviso: ControlAviso
     private val enviando = AtomicBoolean(false)
     private val terminando = AtomicBoolean(false)
+
+    /** Llegó otra jornada mientras se vaciaba la anterior ("Entrar con otro código"): al terminar sigue con ésa. */
+    @Volatile
+    private var revivir = false
     private var config: ConfigRastreo.Datos? = null
 
     /** Modo de muestreo actual: rápido (en movimiento) o lento (quieto). */
@@ -105,20 +111,28 @@ class RastreoServicio : Service() {
         db = PosicionesDb(this)
         fused = LocationServices.getFusedLocationProviderClient(this)
         ejecutor = Executors.newSingleThreadScheduledExecutor()
-        ejecutor.scheduleWithFixedDelay({ enviar() }, BARRIDO_SEG, BARRIDO_SEG, TimeUnit.SECONDS)
+        ejecutor.scheduleWithFixedDelay({ barrer() }, BARRIDO_SEG, BARRIDO_SEG, TimeUnit.SECONDS)
         ejecutor.scheduleWithFixedDelay({ latir() }, 2, LATIDO_SEG, TimeUnit.SECONDS)
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACCION_TERMINAR) {
-            terminar()
+            terminar(Fin.TERMINADA)
             return START_NOT_STICKY
         }
-        if (terminando.get()) return START_NOT_STICKY
         val c = ConfigRastreo.leer(this)
+        if (terminando.get()) {
+            // Todavía está mandando lo de la jornada que terminó: si ya arrancó otra, sigue con ésa al terminar.
+            if (intent?.action == null && c?.activo == true) revivir = true
+            return START_NOT_STICKY
+        }
         if (c == null || !c.activo) {
             // No hay jornada registrándose (p. ej. Android lo revivió después de Terminé): manda lo que haya y se apaga.
-            terminar()
+            terminar(null)
+            return START_NOT_STICKY
+        }
+        if (Politica.vencioElDia(c.hasta, System.currentTimeMillis())) {
+            terminar(Fin.FIN_DEL_DIA)
             return START_NOT_STICKY
         }
         when (intent?.action) {
@@ -131,6 +145,12 @@ class RastreoServicio : Service() {
                 return START_STICKY
             }
         }
+        registrar(c)
+        return START_STICKY
+    }
+
+    /** Toma la jornada guardada por el plugin: su token y, si cambió, vuelve a pedir el GPS. */
+    private fun registrar(c: ConfigRastreo.Datos) {
         val cambio = config?.let { it.jornadaId != c.jornadaId || it.intervaloSeg != c.intervaloSeg } ?: true
         val tokenNuevo = config?.token != c.token
         config = c
@@ -142,7 +162,6 @@ class RastreoServicio : Service() {
             // Lo de jornadas anteriores no se borra: sale con su propio token (en segundo plano).
             if (db.jornadasConPendientes().any { it != c.jornadaId }) VaciadoJob.programar(this)
         }
-        return START_STICKY
     }
 
     private fun pedirUbicaciones() {
@@ -213,6 +232,12 @@ class RastreoServicio : Service() {
 
     private fun mandar(cred: Credencial, lote: List<Posicion>): Envio = ApiRastreo.mandar(cred.api, cred.token, lote)
 
+    /** Cada 5 s: ¿se pasó el día de la jornada? Si no, reintenta lo pendiente. */
+    private fun barrer() {
+        val c = config ?: return
+        if (Politica.vencioElDia(c.hasta, System.currentTimeMillis())) terminar(Fin.FIN_DEL_DIA) else enviar()
+    }
+
     /** Manda lo pendiente de la jornada en curso de a lotes. Si no hay señal, queda para el próximo intento. */
     private fun enviar() {
         if (terminando.get()) return
@@ -220,11 +245,9 @@ class RastreoServicio : Service() {
         if (!enviando.compareAndSet(false, true)) return
         try {
             val r = Vaciar.jornada(db, c.jornadaId, Credencial(c.api, c.token), ::mandar) { ConfigRastreo.anotarEnvio(this, System.currentTimeMillis()) }
-            when (r) {
-                ResultadoVaciado.VACIO -> if (System.currentTimeMillis() - aviso.ultimo > 60_000) actualizarAviso(0)
-                // Sin señal o el token venció (la web arranca de nuevo con el nuevo): queda guardado.
-                ResultadoVaciado.SIN_CONEXION, ResultadoVaciado.TOKEN_VENCIDO -> actualizarAviso(db.contar(c.jornadaId))
-            }
+            if (Politica.trasEnviar(r) == Reaccion.CODIGO_VENCIDO) codigoVencido()
+            else if (r == ResultadoVaciado.SIN_CONEXION) actualizarAviso(db.contar(c.jornadaId))
+            else if (System.currentTimeMillis() - aviso.ultimo > 60_000) actualizarAviso(0)
         } catch (e: Exception) {
             // Nunca tirar el servicio por un envío.
         } finally {
@@ -237,11 +260,14 @@ class RastreoServicio : Service() {
      * el envío a la mitad). Lo que no sale por falta de señal queda agendado en VaciadoJob, que lo
      * manda cuando vuelva la red aunque la app esté cerrada. Recién ahí se apaga, sin dejar el aviso.
      */
-    private fun terminar() {
+    private fun terminar(fin: String?) {
         if (!terminando.compareAndSet(false, true)) return
+        // Terminé ya lo anotó el plugin; lo demás lo decide el servicio (si no se cargó otra jornada mientras tanto).
+        if (fin != null && fin != Fin.TERMINADA) ConfigRastreo.anotarFin(this, fin, config?.token)
         runCatching { fused.removeLocationUpdates(callback) }
+        if (fin == Fin.FIN_DEL_DIA) Avisos.finDelDia(this)
         val pendientes = runCatching { db.contarTodo() }.getOrDefault(0)
-        if (pendientes > 0) aviso.mostrar("Terminaste: mandando $pendientes puntos que quedaron en el teléfono…")
+        if (pendientes > 0) aviso.mostrar("Mandando $pendientes puntos que quedaron en el teléfono…")
         ejecutor.execute {
             val quedo = try {
                 VaciadoJob.vaciar(this)
@@ -249,8 +275,30 @@ class RastreoServicio : Service() {
                 true
             }
             if (quedo) VaciadoJob.programar(this, deNuevo = true)
-            apagar()
+            val otra = ConfigRastreo.leer(this)
+            if (revivir && otra != null && otra.activo && !Politica.vencioElDia(otra.hasta, System.currentTimeMillis())) {
+                revivir = false
+                terminando.set(false)
+                config = null
+                aviso.mostrar("Registrando tu recorrido")
+                registrar(otra)
+            } else {
+                apagar()
+            }
         }
+    }
+
+    /**
+     * El token del dispositivo ya no vale (401, p. ej. pasaron las 36 h): reintentar no sirve de nada y
+     * sólo gasta datos y batería. Deja de medir, avisa que hay que volver a ingresar el código y se
+     * apaga. Lo guardado queda: al ingresar el código de nuevo sale con el token nuevo.
+     */
+    private fun codigoVencido() {
+        if (!terminando.compareAndSet(false, true)) return
+        ConfigRastreo.anotarFin(this, Fin.CODIGO_VENCIDO, config?.token)
+        runCatching { fused.removeLocationUpdates(callback) }
+        Avisos.codigoVencido(this, runCatching { db.contarTodo() }.getOrDefault(0))
+        apagar()
     }
 
     private fun apagar() {
@@ -264,7 +312,12 @@ class RastreoServicio : Service() {
         val c = config ?: return
         try {
             val (nivel, cargando) = bateria()
-            ApiRastreo.latir(c.api, c.token, Latido(System.currentTimeMillis(), nivel, cargando, red(), gpsPrendido(), primerPlano, version()))
+            val r = ApiRastreo.latir(c.api, c.token, Latido(System.currentTimeMillis(), nivel, cargando, red(), gpsPrendido(), primerPlano, version()))
+            when (Politica.trasLatir(r)) {
+                Reaccion.CODIGO_VENCIDO -> codigoVencido()
+                Reaccion.JORNADA_CERRADA -> terminar(Fin.CERRADA)
+                Reaccion.SEGUIR -> Unit
+            }
         } catch (e: Exception) {
         }
     }

@@ -31,15 +31,18 @@ data class Posicion(
 object ConfigRastreo {
     private const val PREFS = "rastreo"
 
-    data class Datos(val api: String, val token: String, val jornadaId: Int, val intervaloSeg: Int, val activo: Boolean)
+    /** `hasta`: milisegundos en que se deja de registrar solo (el cierre del día de la jornada; 0 = sin tope). */
+    data class Datos(val api: String, val token: String, val jornadaId: Int, val intervaloSeg: Int, val activo: Boolean, val hasta: Long = 0L)
 
     fun leer(ctx: Context): Datos? {
         val p = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         val api = p.getString("api", null) ?: return null
         val token = p.getString("token", null) ?: return null
-        return Datos(api, token, p.getInt("jornadaId", 0), p.getInt("intervaloSeg", 15), p.getBoolean("activo", false))
+        return Datos(api, token, p.getInt("jornadaId", 0), p.getInt("intervaloSeg", 15), p.getBoolean("activo", false), p.getLong("hasta", 0L))
     }
 
+    /** Guarda la jornada que se registra (y borra el motivo del último fin). */
+    @Synchronized
     fun guardar(ctx: Context, d: Datos) {
         ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
             .putString("api", d.api)
@@ -47,12 +50,27 @@ object ConfigRastreo {
             .putInt("jornadaId", d.jornadaId)
             .putInt("intervaloSeg", d.intervaloSeg)
             .putBoolean("activo", d.activo)
-            .apply()
+            .putLong("hasta", d.hasta)
+            .remove("fin")
+            .commit()
     }
 
     fun desactivar(ctx: Context) {
-        ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean("activo", false).apply()
+        ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean("activo", false).commit()
     }
+
+    /**
+     * Deja de registrar y anota por qué (ver Fin). Con `token`, sólo si la jornada cargada sigue siendo la
+     * de ese token: si mientras tanto el chofer ingresó otro código, ésa sigue.
+     */
+    @Synchronized
+    fun anotarFin(ctx: Context, fin: String, token: String? = null) {
+        val p = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        if (token != null && p.getString("token", null) != token) return
+        p.edit().putBoolean("activo", false).putString("fin", fin).commit()
+    }
+
+    fun fin(ctx: Context): String? = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString("fin", null)
 
     fun anotarEnvio(ctx: Context, ms: Long) {
         ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putLong("ultimoEnvio", ms).apply()
@@ -232,6 +250,9 @@ object LoteJson {
 /** Resultado de mandar un lote. */
 enum class Envio { OK, SIN_CONEXION, TOKEN_VENCIDO, RECHAZADO }
 
+/** El resultado y lo que contestó el servidor (si fue 2xx). */
+data class Respuesta(val envio: Envio, val cuerpo: String?)
+
 /** El latido que espera POST /api/chofer/latido (cada ~60 s, aunque esté quieto). */
 data class Latido(
     val ts: Long,
@@ -259,11 +280,12 @@ data class Latido(
  * demora la pone el intervalo, no el pedido, así que no hace falta una conexión persistente.
  */
 object ApiRastreo {
-    fun mandar(api: String, token: String, ps: List<Posicion>): Envio = post("$api/api/chofer/posiciones", token, LoteJson.armar(ps))
+    fun mandar(api: String, token: String, ps: List<Posicion>): Envio = post("$api/api/chofer/posiciones", token, LoteJson.armar(ps)).envio
 
-    fun latir(api: String, token: String, l: Latido): Envio = post("$api/api/chofer/latido", token, l.json())
+    /** El latido contesta el estado de la jornada: { ok, servidor, estado }. */
+    fun latir(api: String, token: String, l: Latido): Respuesta = post("$api/api/chofer/latido", token, l.json())
 
-    private fun post(url: String, token: String, cuerpo: String): Envio {
+    private fun post(url: String, token: String, cuerpo: String): Respuesta {
         return try {
             val con = (URL(url).openConnection() as HttpURLConnection).apply {
                 requestMethod = "POST"
@@ -276,16 +298,17 @@ object ApiRastreo {
             con.outputStream.use { it.write(cuerpo.toByteArray(Charsets.UTF_8)) }
             val code = con.responseCode
             // Leer y cerrar la respuesta deja la conexión lista para el próximo envío.
-            runCatching { (if (code < 400) con.inputStream else con.errorStream)?.use { it.readBytes() } }
-            when (code) {
+            val leido = runCatching { (if (code < 400) con.inputStream else con.errorStream)?.use { it.readBytes() } }.getOrNull()
+            val envio = when (code) {
                 in 200..299 -> Envio.OK
                 401 -> Envio.TOKEN_VENCIDO
                 408, 429 -> Envio.SIN_CONEXION
                 in 400..499 -> Envio.RECHAZADO
                 else -> if (code >= 500) Envio.SIN_CONEXION else Envio.RECHAZADO
             }
+            Respuesta(envio, if (envio == Envio.OK) leido?.toString(Charsets.UTF_8) else null)
         } catch (e: IOException) {
-            Envio.SIN_CONEXION
+            Respuesta(Envio.SIN_CONEXION, null)
         }
     }
 }
