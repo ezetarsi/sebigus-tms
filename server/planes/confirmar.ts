@@ -4,17 +4,18 @@
  * confirmado, y mandarlo a Odoo (escribirPlanEnOdoo). Mientras ninguna jornada haya arrancado se
  * puede volver a borrador (los códigos se conservan).
  */
-import { eq, inArray } from 'drizzle-orm'
+import { and, eq, inArray, isNotNull } from 'drizzle-orm'
 import type { JornadaPlan } from '../../shared/optimizador/tipos'
 import { duracion, hhmm } from '../../shared/tiempo'
 import type { AsignacionJornada, PlanDia, ResultadoConfirmar, Validacion } from '../../shared/planes/tipos'
 import { nuevoCodigoJornada } from '../auth'
 import type { Contexto } from '../contexto'
-import { jornadas, paradas, pedidos, planes } from '../db/schema'
-import { escribirPlanEnOdoo } from '../odoo/escribir'
+import { jornadas, paradas, pedidos, planes, vehiculos } from '../db/schema'
+import { citacionCanceladaPorElTms, escribeEnOdoo, escribiendoEnOdoo, escribirPlanEnOdoo } from '../odoo/escribir'
+import { ultimaLectura } from '../odoo/sincronizar'
 import { escribirAsignacion, prepararAsignacion } from './asignacion'
 import { evaluar, matrizDelPlan } from './calculo'
-import { anotar, publicarPlan, subirVersion, type Autor } from './comun'
+import { anotar, ESTADOS_MOVIBLES, publicarPlan, subirVersion, type Autor } from './comun'
 import { asignacionGuardada, cargarDia, ErrorPlan, jornadaOpt } from './dia'
 
 const pesos = new Intl.NumberFormat('es-AR', { style: 'currency', currency: 'ARS', maximumFractionDigits: 0 })
@@ -63,7 +64,35 @@ export async function validar(ctx: Contexto, fecha: string): Promise<Validacion>
   const v = validarPlan(dto, asignacion, evaluar(dto, matriz, asignacion))
   const sinAsignar = dto.destinos.filter((d) => d.lat != null && d.remitos > 0 && !dto.paradas.some((p) => p.destinoId === d.id)).length
   if (sinAsignar && dto.plan.estado === 'borrador') v.avisos.push(`Quedan ${sinAsignar} destinos pendientes sin asignar (siguen para otro día).`)
+  if (dto.plan.estado === 'borrador') v.avisos.push(...(await avisosDeSacados(ctx, dto.plan.id)))
   return v
+}
+
+/**
+ * Los camiones que se sacaron del plan y cuya citación sigue viva en Odoo (la pantalla no los muestra): que el analista
+ * sepa que se cancela al confirmar o, con la escritura apagada, que la tiene que cancelar él en Odoo.
+ */
+export async function avisosDeSacados(ctx: Contexto, planId: number): Promise<string[]> {
+  const db = ctx.database.db
+  const sacados = await db
+    .select({ id: jornadas.id, citacionId: jornadas.odooCitacionId, vehiculo: vehiculos.nombre })
+    .from(jornadas)
+    .innerJoin(vehiculos, eq(vehiculos.id, jornadas.vehiculoId))
+    .where(and(eq(jornadas.planId, planId), eq(jornadas.origen, 'tms'), eq(jornadas.estado, 'cancelada'), isNotNull(jornadas.odooCitacionId)))
+  const lectura = ultimaLectura.get(ctx.odoo)
+  const avisos: string[] = []
+  for (const s of sacados) {
+    const enOdoo = lectura?.citaciones.find((c) => c.id === s.citacionId)
+    if (enOdoo && enOdoo.state !== 'draft' && enOdoo.state !== 'pending') continue
+    if (await citacionCanceladaPorElTms(db, s.id, s.citacionId!)) continue
+    const cual = `la citación ${enOdoo?.name ?? s.citacionId} de ${s.vehiculo}`
+    avisos.push(
+      escribeEnOdoo(ctx)
+        ? `Sacaste ${s.vehiculo} del plan: al confirmar se cancela en Odoo ${cual}.`
+        : `Sacaste ${s.vehiculo} del plan, pero la escritura en Odoo está apagada: ${cual} sigue viva allá. Cancelala en Odoo si no va.`,
+    )
+  }
+  return avisos
 }
 
 export async function confirmarPlan(ctx: Contexto, fecha: string, version: number, autor: Autor): Promise<ResultadoConfirmar> {
@@ -97,14 +126,18 @@ export async function confirmarPlan(ctx: Contexto, fecha: string, version: numbe
           filas.map((j) => j.id),
         ),
       )
+    // Lo que Odoo anuló o ya se entregó no vuelve a planificado (no va en la hoja de ruta ni se carga).
     if (ps.length)
       await tx
         .update(pedidos)
         .set({ estado: 'planificado', actualizado: new Date() })
         .where(
-          inArray(
-            pedidos.paradaId,
-            ps.map((p) => p.id),
+          and(
+            inArray(
+              pedidos.paradaId,
+              ps.map((p) => p.id),
+            ),
+            inArray(pedidos.estado, [...ESTADOS_MOVIBLES]),
           ),
         )
     await tx.update(planes).set({ estado: 'confirmado', confirmado: new Date(), confirmadoPor: autor.usuario.id }).where(eq(planes.id, plan.id))
@@ -128,6 +161,7 @@ export async function volverABorrador(ctx: Contexto, fecha: string, autor: Autor
   const { dto, plan, jornadas: filas } = await cargarDia(db, fecha, autor.usuario.id)
   if (plan.estado === 'borrador') return plan.version
   if (dto.arranco || plan.estado !== 'confirmado') throw new ErrorPlan(409, 'Ya arrancó alguna jornada: el plan no puede volver a borrador.')
+  if (escribiendoEnOdoo(plan.id)) throw new ErrorPlan(409, 'Todavía se está escribiendo este plan en Odoo: esperá unos segundos y volvé a intentar.')
   const asignacion = prepararAsignacion(dto, asignacionGuardada(dto)).asignacion
   // En borrador, las jornadas que no vinieron de una citación vuelven a costar sólo si se usan.
   const matriz = await matrizDelPlan(ctx, dto)
@@ -137,6 +171,13 @@ export async function volverABorrador(ctx: Contexto, fecha: string, autor: Autor
   })
   const planesJ = evaluar(dto, matriz, asignacion, enBorrador)
   const nueva = await db.transaction(async (tx) => {
+    // Con el plan tomado, de nuevo: un chofer pudo arrancar (o alguien volvió a borrador) mientras se calculaba.
+    const [ahora] = await tx.select({ estado: planes.estado }).from(planes).where(eq(planes.id, plan.id)).for('update')
+    const arrancadas = await tx
+      .select({ id: jornadas.id })
+      .from(jornadas)
+      .where(and(eq(jornadas.planId, plan.id), eq(jornadas.origen, 'tms'), inArray(jornadas.estado, ['en_curso', 'terminada'])))
+    if (ahora?.estado !== 'confirmado' || arrancadas.length) throw new ErrorPlan(409, 'Ya arrancó alguna jornada: el plan no puede volver a borrador.')
     const nv = await subirVersion(tx, plan.id)
     for (const j of filas) await tx.update(jornadas).set({ estado: 'borrador' }).where(eq(jornadas.id, j.id))
     await tx.update(planes).set({ estado: 'borrador', confirmado: null, confirmadoPor: null }).where(eq(planes.id, plan.id))

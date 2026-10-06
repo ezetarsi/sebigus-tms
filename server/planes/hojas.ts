@@ -2,7 +2,7 @@
  * Hoja de ruta (paradas en orden, para el chofer) y hoja de carga (orden inverso por vuelta: lo
  * último que se entrega entra primero al camión; también la usa el WMS) de una jornada.
  */
-import { asc, eq, inArray } from 'drizzle-orm'
+import { and, asc, eq, inArray, ne } from 'drizzle-orm'
 import type { JornadaPlan } from '../../shared/optimizador/tipos'
 import type { HojaJornada, ParadaHoja } from '../../shared/planes/tipos'
 import type { Executor } from '../db/client'
@@ -17,7 +17,7 @@ export async function hojaJornada(db: Executor, fecha: string, jornadaId: number
     .innerJoin(vehiculos, eq(vehiculos.id, jornadas.vehiculoId))
     .leftJoin(transportistas, eq(transportistas.id, vehiculos.transportistaId))
     .where(eq(jornadas.id, jornadaId))
-  if (!fila || fila.p.fecha !== fecha || fila.j.origen !== 'tms') throw new ErrorPlan(404, 'Ese camión no está en el plan de este día.')
+  if (!fila || fila.p.fecha !== fecha || fila.j.origen !== 'tms' || fila.j.estado === 'cancelada') throw new ErrorPlan(404, 'Ese camión no está en el plan de este día.')
   const { j, p, v, t } = fila
   const [dep] = p.depositoId ? await db.select().from(depositos).where(eq(depositos.id, p.depositoId)) : await db.select().from(depositos).limit(1)
 
@@ -31,19 +31,25 @@ export async function hojaJornada(db: Executor, fecha: string, jornadaId: number
     ? await db
         .select()
         .from(pedidos)
+        // Lo que Odoo anuló no se carga ni se entrega (igual que la salida para el WMS).
         .where(
-          inArray(
-            pedidos.paradaId,
-            ps.map((x) => x.parada.id),
+          and(
+            inArray(
+              pedidos.paradaId,
+              ps.map((x) => x.parada.id),
+            ),
+            ne(pedidos.estado, 'anulado'),
           ),
         )
         .orderBy(asc(pedidos.nombre))
     : []
 
   const plan = j.plan as JornadaPlan | null
-  const numeros = [...new Set(ps.map((x) => x.parada.vuelta))].sort((a, b) => a - b)
+  // Una parada sin nada vigente (todo lo anuló Odoo) no se imprime: el chofer no tiene que ir.
+  const conRemitos = ps.filter((x) => remitos.some((r) => r.paradaId === x.parada.id))
+  const numeros = [...new Set(conRemitos.map((x) => x.parada.vuelta))].sort((a, b) => a - b)
   const vueltas = numeros.map((n, i) => {
-    const lista: ParadaHoja[] = ps
+    const lista: ParadaHoja[] = conRemitos
       .filter((x) => x.parada.vuelta === n)
       .map((x, k) => {
         const rs = remitos.filter((r) => r.paradaId === x.parada.id)
@@ -74,7 +80,7 @@ export async function hojaJornada(db: Executor, fecha: string, jornadaId: number
           etaSalida: x.parada.etaSalida,
         }
       })
-    const vp = plan?.vueltas[i]
+    const vp = plan?.vueltas.find((v) => v.numero === n) ?? plan?.vueltas[i]
     return {
       numero: i + 1,
       salida: vp?.salida ?? null,

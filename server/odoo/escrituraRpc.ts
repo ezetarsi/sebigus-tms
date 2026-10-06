@@ -33,6 +33,24 @@ export const MODELOS = {
 /** Etiqueta (`name`) de los renglones que escribe el TMS. */
 export const MARCA_RENGLON = 'TMS'
 
+/**
+ * Un error de Odoo al escribir una jornada cuando la citación ya existía o se llegó a crear: lleva su id para que el
+ * TMS la guarde (si no, un camión que después se saca del plan dejaría esa citación viva en Odoo).
+ */
+export class ErrorConCitacion extends Error {
+  constructor(
+    causa: unknown,
+    readonly citacionId: number,
+  ) {
+    super(String((causa as Error)?.message ?? causa))
+  }
+}
+
+/** El id de la citación que quedó en Odoo según el error de una escritura (null si no se sabe de ninguna). */
+export function citacionDelError(err: unknown): number | null {
+  return err instanceof ErrorConCitacion ? err.citacionId : null
+}
+
 /** Id de un many2one tal como lo devuelve Odoo ([id, nombre] o false). */
 export const idDe = (v: unknown): number | null => (Array.isArray(v) ? (v[0] as number) : typeof v === 'number' ? v : null)
 const texto = (v: unknown): string | null => (typeof v === 'string' && v.trim() ? v : null)
@@ -112,7 +130,37 @@ export class EscritorOdoo {
     return s.id
   }
 
+  /**
+   * Crea o actualiza la citación de una jornada y su hoja de ruta. Si algo falla con la citación ya creada (o
+   * adoptada), el error es un ErrorConCitacion con su id: el TMS la guarda igual, así un camión que después se saca
+   * del plan cancela esa citación en vez de dejarla viva en Odoo.
+   */
   async escribirJornada(j: JornadaParaOdoo): Promise<ResultadoJornada> {
+    const conocida: { citacionId: number | null } = { citacionId: null }
+    try {
+      return await this.escribirJornadaEn(j, conocida)
+    } catch (err) {
+      throw conocida.citacionId != null && !(err instanceof ErrorConCitacion) ? new ErrorConCitacion(err, conocida.citacionId) : err
+    }
+  }
+
+  /** La citación viva (borrador o pendiente) de ese camión, ese día y esa área, si hay. */
+  private async citacionViva(j: JornadaParaOdoo, campos: string[]): Promise<Rec | undefined> {
+    const [viva] = await this.buscar(
+      MODELOS.citacion,
+      [
+        ['date', '=', j.fecha],
+        ['transport_id', '=', j.vehiculoOdooId],
+        ['area', '=', j.area],
+        ['state', 'in', ['draft', 'pending']],
+      ],
+      campos,
+      { order: 'id', limit: 1 },
+    )
+    return viva
+  }
+
+  private async escribirJornadaEn(j: JornadaParaOdoo, conocida: { citacionId: number | null }): Promise<ResultadoJornada> {
     const avisos: string[] = []
     const servicio = j.servicioOdooId ?? (await this.servicioPG())
     const vehiculo = await this.uno(MODELOS.vehiculo, j.vehiculoOdooId, ['name', 'patente_trc', 'patente_semi', 'transport_type_id', 'transportista_id'])
@@ -137,18 +185,42 @@ export class EscritorOdoo {
     if (j.observaciones !== undefined) valoresCitacion.observations = j.observaciones || false
     const camposCitacion = ['name', 'state', ...Object.keys(valoresCitacion)]
     let citacion: Rec | null = null
+    let reemplaza: string | null = null
     if (j.citacionId) {
       const c = await this.uno(MODELOS.citacion, j.citacionId, camposCitacion)
       if (c?.state === 'completed') throw new Error(`La citación ${c.name} ya está despachada en Odoo: no se modifica.`)
-      if (c?.state === 'canceled') avisos.push(`La citación ${c.name} estaba cancelada en Odoo: se creó una nueva.`)
+      if (c?.state === 'canceled') reemplaza = `La citación ${c.name} estaba cancelada en Odoo`
       else if (c) citacion = c
-      else avisos.push(`La citación ${j.citacionId} ya no existe en Odoo: se creó una nueva.`)
+      else reemplaza = `La citación ${j.citacionId} ya no existe en Odoo`
+    }
+    if (!citacion) {
+      // Antes de crear: ¿ya hay una citación viva de reparto para ese camión ese día? Puede ser la que creó un
+      // intento anterior que falló a mitad de camino (o cuya respuesta no llegó), o una que cargó una persona. Se usa
+      // esa: el mismo camión no queda citado (y pago) dos veces.
+      const viva = await this.citacionViva(j, camposCitacion)
+      if (viva) {
+        citacion = viva
+        avisos.push(`${reemplaza ? `${reemplaza}: se` : 'Se'} usó la citación ${viva.name} que ya estaba en Odoo para ese camión ese día.`)
+      } else if (reemplaza) avisos.push(`${reemplaza}: se creó una nueva.`)
     }
     if (citacion) {
-      const cambios = diferencias(citacion, valoresCitacion)
+      conocida.citacionId = citacion.id
+      // El servicio y el área de una citación que ya existe no se tocan (si la cargó una persona, son suyos).
+      const { service_id: _servicio, area: _area, ...aActualizar } = valoresCitacion
+      const cambios = diferencias(citacion, aActualizar)
       if (Object.keys(cambios).length) await this.escribir(MODELOS.citacion, [citacion.id], cambios)
     } else {
-      const id = await this.crear(MODELOS.citacion, valoresCitacion)
+      let id: number
+      try {
+        id = await this.crear(MODELOS.citacion, valoresCitacion)
+      } catch (err) {
+        // La respuesta pudo perderse con la citación ya creada (un corte, un timeout). Antes de crear no había ninguna
+        // viva de ese camión ese día: si ahora aparece una, es la que se acaba de crear.
+        const creada = await this.citacionViva(j, ['id']).catch(() => undefined)
+        if (creada) conocida.citacionId = creada.id
+        throw err
+      }
+      conocida.citacionId = id
       citacion = await this.uno(MODELOS.citacion, id, ['name', 'state'])
       if (!citacion) throw new Error('Odoo creó la citación pero no la devuelve.')
     }
@@ -233,6 +305,9 @@ export class EscritorOdoo {
       }
     }
 
+    // Lo que ya viajó (entregado, o anulado con el camión ya en la calle) no se agrega, pero su renglón tampoco se borra:
+    // es lo que llevó el camión.
+    const conservar = new Set(j.conservar ?? [])
     const borrar: number[] = []
     const actualizar: { id: number; cambios: Record<string, unknown> }[] = []
     const yaEstan = new Set<number>()
@@ -245,7 +320,7 @@ export class EscritorOdoo {
         const cambios = diferencias(r, deseado.valores)
         delete cambios.tms_stock_picking_id
         if (Object.keys(cambios).length) actualizar.push({ id: r.id, cambios })
-      } else if (r.name === MARCA_RENGLON) {
+      } else if (r.name === MARCA_RENGLON && !(remito != null && conservar.has(remito))) {
         borrar.push(r.id)
       }
     }
@@ -255,16 +330,26 @@ export class EscritorOdoo {
     const enOtraCitacion: RemitoEnOtraCitacion[] = []
     let aCrear = nuevos
     if (nuevos.length) {
-      const remitos = await this.buscar(MODELOS.remito, [['id', 'in', nuevos.map((n) => n.remitoOdooId)]], ['name', 'tms_citation_id'])
+      const remitos = await this.buscar(MODELOS.remito, [['id', 'in', nuevos.map((n) => n.remitoOdooId)]], ['name', 'tms_citation_id', 'delivery_state'])
       const porId = new Map(remitos.map((r) => [r.id, r]))
       aCrear = nuevos.filter((n) => {
         if (!porId.has(n.remitoOdooId)) avisos.push(`El remito ${n.remitoOdooId} no existe en Odoo: quedó afuera de la hoja de ruta.`)
         return porId.has(n.remitoOdooId)
       })
+      // Un remito que vuelve a salir después de no entregarse sigue apuntando a la citación de la vuelta anterior
+      // (su renglón queda cancelado, la citación suele estar despachada): eso no es "estar en otra citación".
+      const otras = aCrear
+        .map((n) => porId.get(n.remitoOdooId)!)
+        .filter((r) => r.delivery_state !== 'returned')
+        .map((r) => idDe(r.tms_citation_id))
+        .filter((x): x is number => x != null && x !== citacionId)
+      const vivas = otras.length
+        ? new Set((await this.buscar(MODELOS.citacion, [['id', 'in', [...new Set(otras)]], ['state', 'in', ['draft', 'pending']]], ['id'])).map((c) => c.id))
+        : new Set<number>()
       for (const n of aCrear) {
         const r = porId.get(n.remitoOdooId)!
         const otra = idDe(r.tms_citation_id)
-        if (otra && otra !== citacionId) {
+        if (otra && otra !== citacionId && r.delivery_state !== 'returned' && vivas.has(otra)) {
           const nombre = Array.isArray(r.tms_citation_id) ? String(r.tms_citation_id[1]) : String(otra)
           enOtraCitacion.push({ remitoOdooId: r.id, remito: String(r.name), citacionId: otra, citacion: nombre })
         }
@@ -277,11 +362,13 @@ export class EscritorOdoo {
     if (aCrear.length) await this.x<number[]>(MODELOS.renglon, 'create', [aCrear.map((n) => n.valores)])
 
     // Hojas que quedaron de más (menos vueltas que antes): se borran sólo si tenían únicamente
-    // renglones del TMS (que ya se borraron). Una hoja armada a mano no se toca.
+    // renglones del TMS (que ya se borraron). Una hoja armada a mano, o con algo que ya viajó, no se toca.
     for (const h of hojas) {
       if (usadas.has(h.id)) continue
       const suyos = deLaHoja(h.id)
-      if (suyos.length && suyos.every((r) => r.name === MARCA_RENGLON)) await this.x<boolean>(MODELOS.hoja, 'unlink', [[h.id]])
+      if (suyos.length && suyos.every((r) => r.name === MARCA_RENGLON && !conservar.has(idDe(r.tms_stock_picking_id) ?? -1))) {
+        await this.x<boolean>(MODELOS.hoja, 'unlink', [[h.id]])
+      }
     }
 
     // ── Confirmada: como el botón Confirmar (citación y hojas en "Pendiente").

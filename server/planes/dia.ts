@@ -4,7 +4,7 @@
  * Los retiros y los destinos fuera de la zona de reparto no entran al mapa: van en `fueraDelMapa`.
  * Si el plan de esa fecha no existe, se crea en borrador.
  */
-import { and, asc, eq, inArray, isNotNull, isNull, lt, or } from 'drizzle-orm'
+import { and, asc, eq, inArray, isNotNull, isNull, lt, ne, or } from 'drizzle-orm'
 import type { JornadaOpt, JornadaPlan } from '../../shared/optimizador/tipos'
 import { asignacionDeParadas } from '../../shared/planes/armar'
 import type { DestinoFueraDelMapa, DestinoPlan, JornadaDia, ParadaDia, PedidoPlan, PlanDia } from '../../shared/planes/tipos'
@@ -12,7 +12,7 @@ import { motivoFueraDelMapa, TIPOS_ENTREGA, type FueraDelMapa } from '../../shar
 import type { Executor } from '../db/client'
 import { depositos, destinos, jornadas, paradas, pedidos, planes, transportistas, usuarios, vehiculos } from '../db/schema'
 import { atencionEstimada, leerParametros, type Parametros } from '../parametros'
-import { instanteBA } from '../../shared/tiempo'
+import { fechaBA, instanteBA } from '../../shared/tiempo'
 
 export class ErrorPlan extends Error {
   constructor(
@@ -60,9 +60,14 @@ export function estaCitada(j: Pick<FilaJornada, 'odooCitacionId' | 'estado'>): b
   return j.odooCitacionId != null || j.estado !== 'borrador'
 }
 
-/** Días corridos entre dos fechas ISO (yyyy-mm-dd). */
+/** El día de Buenos Aires de una fecha (yyyy-mm-dd) o de un instante ISO (un remito cargado a las 22:30 es de ese día, no del siguiente en UTC). */
+function diaBA(f: string): string {
+  return f.length > 10 ? fechaBA(new Date(f)) : f
+}
+
+/** Días corridos entre dos fechas (o instantes ISO), contados en días de Buenos Aires como la pantalla. */
 function dias(desde: string, hasta: string): number {
-  return Math.round((Date.parse(hasta.slice(0, 10)) - Date.parse(desde.slice(0, 10))) / 86_400_000)
+  return Math.round((Date.parse(diaBA(hasta)) - Date.parse(diaBA(desde))) / 86_400_000)
 }
 
 /** Prioridad de un destino: la de sus remitos, subida por lo que hace que espera. */
@@ -103,7 +108,7 @@ export type DiaInterno = {
   dto: PlanDia
   /** El plan, con el estado efectivo para el TMS (un día que sólo tenía historia de Odoo es borrador). */
   plan: FilaPlan
-  /** Jornadas del TMS (las de Odoo son sólo referencia y no se tocan). */
+  /** Jornadas del TMS (las de Odoo son sólo referencia y no se tocan; las canceladas no cuentan). */
   jornadas: FilaJornada[]
   parametros: Parametros
   /** El plan lo creó la importación de la historia de Odoo y todavía no tiene jornadas del TMS. */
@@ -133,7 +138,7 @@ export async function cargarDia(db: Executor, fecha: string, usuarioId: number |
     .from(jornadas)
     .innerJoin(vehiculos, eq(vehiculos.id, jornadas.vehiculoId))
     .leftJoin(transportistas, eq(transportistas.id, vehiculos.transportistaId))
-    .where(and(eq(jornadas.planId, filaPlan.id), eq(jornadas.origen, 'tms')))
+    .where(and(eq(jornadas.planId, filaPlan.id), eq(jornadas.origen, 'tms'), ne(jornadas.estado, 'cancelada')))
     .orderBy(asc(jornadas.id))
   const jornadaIds = filasJ.map((f) => f.j.id)
 
@@ -162,7 +167,8 @@ export async function cargarDia(db: Executor, fecha: string, usuarioId: number |
     .from(pedidos)
     .where(
       or(
-        paradaIds.length ? inArray(pedidos.paradaId, paradaIds) : undefined,
+        // Un remito que Odoo anuló no viaja aunque siga colgado de la parada (la sincronización lo suelta).
+        paradaIds.length ? and(inArray(pedidos.paradaId, paradaIds), ne(pedidos.estado, 'anulado')) : undefined,
         and(isNull(pedidos.paradaId), eq(pedidos.estado, 'pendiente'), isNotNull(pedidos.destinoId)),
         // Lo que salió otro día antes y no se entregó vuelve a ofrecerse.
         and(eq(pedidos.estado, 'no_entregado'), isNotNull(pedidos.destinoId), or(isNull(pedidos.paradaId), inArray(pedidos.paradaId, paradasAnteriores(db, fecha)))),

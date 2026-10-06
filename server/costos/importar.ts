@@ -177,7 +177,15 @@ export async function importarHistoriaOdoo(db: Db, l: LecturaOdoo, p: Parametros
     const planDe = new Map(filasPlan.map((f) => [f.fecha, f.id]))
 
     const existentes = await tx
-      .select({ id: jornadas.id, origen: jornadas.origen, odooCitacionId: jornadas.odooCitacionId, costoRealServicio: jornadas.costoRealServicio, costoRealExtra: jornadas.costoRealExtra, peajes: jornadas.peajes })
+      .select({
+        id: jornadas.id,
+        origen: jornadas.origen,
+        estado: jornadas.estado,
+        odooCitacionId: jornadas.odooCitacionId,
+        costoRealServicio: jornadas.costoRealServicio,
+        costoRealExtra: jornadas.costoRealExtra,
+        peajes: jornadas.peajes,
+      })
       .from(jornadas)
       .where(inArray(jornadas.odooCitacionId, despachadas.map((c) => c.id)))
     const yaEsta = new Map(existentes.map((j) => [j.odooCitacionId!, j]))
@@ -214,7 +222,9 @@ export async function importarHistoriaOdoo(db: Db, l: LecturaOdoo, p: Parametros
 
       const previa = yaEsta.get(c.id)
       let jornadaId: number
-      if (previa && previa.origen === 'tms') {
+      // Una jornada del TMS cancelada (el analista sacó el camión) cuya citación igual se despachó en Odoo: el camión
+      // salió y se pagó. Pasa a ser la historia de Odoo de ese día (abajo); si no, no figuraría en Costos.
+      if (previa && previa.origen === 'tms' && previa.estado !== 'cancelada') {
         // Ya la planificó el TMS: sólo se completa lo que se pagó (sin pisar lo que cargó el analista).
         await tx
           .update(jornadas)

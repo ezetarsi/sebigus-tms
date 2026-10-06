@@ -3,7 +3,7 @@
  * está, la web dibuja líneas rectas punteadas. Cuando termina un lote se guarda en
  * jornadas.geometria (si la jornada no cambió en el medio) y se avisa por el bus (`plan-geometria`).
  */
-import { and, asc, eq, inArray } from 'drizzle-orm'
+import { and, asc, eq, inArray, ne } from 'drizzle-orm'
 import { claveVuelta, vuelveAlDeposito } from '../../shared/planes/armar'
 import type { GeometriaVuelta, PedidoGeometria } from '../../shared/planes/tipos'
 import type { Contexto } from '../contexto'
@@ -84,7 +84,7 @@ async function vueltasGuardadas(ctx: Contexto, planId: number): Promise<{ deposi
   const js = await db
     .select({ id: jornadas.id, finModo: jornadas.finModo })
     .from(jornadas)
-    .where(and(eq(jornadas.planId, planId), eq(jornadas.origen, 'tms')))
+    .where(and(eq(jornadas.planId, planId), eq(jornadas.origen, 'tms'), ne(jornadas.estado, 'cancelada')))
     .orderBy(asc(jornadas.id))
   if (!js.length) return { deposito: dep, jornadas: [] }
   const ps = await db

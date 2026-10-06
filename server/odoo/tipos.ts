@@ -127,6 +127,8 @@ export type LineaHojaRutaOdoo = {
   bulk_defendant: number | null
   bulk_picking: number | null
   is_canceled: boolean | null
+  /** Etiqueta del renglón: los que escribe el TMS dicen "TMS" (escrituraRpc.ts, MARCA_RENGLON). */
+  name?: string | null
 }
 
 export type LecturaOdoo = {
@@ -175,6 +177,11 @@ export type JornadaParaOdoo = {
   /** Hora de citación en minutos del día (420 = 7:00). En Odoo va como 7.0. */
   horaCitacion: number
   vueltas: { numero: number; remitos: RemitoParaOdoo[] }[]
+  /**
+   * Remitos (tms.stock.picking) que ya viajaron en esta jornada (entregados, o anulados con el camión en la calle): no
+   * se agregan a la hoja de ruta, pero si ya tienen renglón del TMS en la citación, se deja como está.
+   */
+  conservar?: number[]
   observaciones?: string | null
   /** Ayudantes (acompañantes del chofer): `assistants` de la hoja de ruta. */
   ayudantes?: number
@@ -224,12 +231,20 @@ export type CierreParaOdoo = {
   completar?: boolean
 }
 
+export type OpcionesLectura = {
+  /**
+   * Remitos (tms.stock.picking) que hay que releer aunque sean más viejos que la ventana de la lectura: los que en
+   * el TMS siguen abiertos (pendientes, planificados, no entregados). Si no, un remito viejo queda congelado.
+   */
+  remitos?: number[]
+}
+
 export interface OdooTms {
   readonly modo: 'apagado' | 'snapshot' | 'jsonrpc'
   /** Puede escribir (la escritura está prendida y el modo lo permite). */
   readonly escribe: boolean
   /** Remitos pendientes de entrega y todo lo que hace falta para rutearlos. */
-  leer(): Promise<LecturaOdoo>
+  leer(opciones?: OpcionesLectura): Promise<LecturaOdoo>
   /** Crea o actualiza la citación y sus hojas de ruta. Idempotente. */
   escribirJornada(j: JornadaParaOdoo): Promise<ResultadoEscritura>
   /** Marca la entrega de un remito (delivery_state) y deja la constancia en su chatter. */

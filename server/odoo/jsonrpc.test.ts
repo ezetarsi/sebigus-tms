@@ -5,7 +5,7 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { loadConfig } from '../config'
 import { silentLogger } from '../log'
-import { MARCA_RENGLON } from './escrituraRpc'
+import { citacionDelError, MARCA_RENGLON } from './escrituraRpc'
 import { OdooJsonRpc } from './jsonrpc'
 import { iniciarOdooFalso, type OdooFalso } from './odooFalso'
 import { OdooSinEscritura, type JornadaParaOdoo } from './tipos'
@@ -263,5 +263,120 @@ describe('entregas y cierre', () => {
     const c = cliente()
     odoo.fallarProxima('create', 'No tiene permiso para crear citaciones')
     await expect(c.escribirJornada(jornada())).rejects.toThrow('No tiene permiso para crear citaciones')
+  })
+})
+
+describe('escribir sin duplicar ni pisar', () => {
+  it('si falla a mitad de camino, el reintento usa la citación que ya se había creado (no cita dos veces)', async () => {
+    const c = cliente()
+    odoo.fallarProxima('action_post')
+    await expect(c.escribirJornada(jornada())).rejects.toThrow()
+    expect(odoo.tabla('tms.citation')).toHaveLength(1)
+    // El TMS no llegó a guardar el id: vuelve a intentar sin citación.
+    const r = await c.escribirJornada(jornada())
+    expect(odoo.tabla('tms.citation')).toHaveLength(1)
+    expect(odoo.registro('tms.citation', r.citacionId)!.state).toBe('pending')
+    expect(odoo.tabla('tms.roadmap')).toHaveLength(1)
+    expect(odoo.tabla('tms.roadmap.line')).toHaveLength(3)
+    expect(r.enOtraCitacion).toEqual([])
+    expect(r.avisos?.join(' ')).toMatch(/usó la citación CT\/00001/)
+  })
+
+  it('no le cambia el servicio ni el área a una citación que ya existe', async () => {
+    odoo.sembrar('tms.service', [{ id: 13, name: 'Grande Cadenas', code: 'GC', active: true }])
+    odoo.sembrar('tms.citation', [
+      { id: 880, name: 'CT/00880', date: '2026-10-06', empresa_id: 209, transport_id: 592, service_id: 13, area: 'gc', hour_citation: 6, state: 'pending' },
+    ])
+    await cliente().escribirJornada(jornada({ citacionId: 880 }))
+    expect(odoo.registro('tms.citation', 880)).toMatchObject({ service_id: 13, area: 'gc', hour_citation: 7 })
+  })
+
+  it('un remito que vuelve a salir después de no entregarse no avisa "está en otra citación"', async () => {
+    const c = cliente()
+    const ayer = await c.escribirJornada(jornada({ fecha: '2026-10-05', vueltas: [{ numero: 1, remitos: [{ remitoOdooId: 13266, partnerOdooId: 312, bultos: 1 }] }] }))
+    await c.marcarEntrega(13266, 'returned', new Date('2026-10-05T18:00:00Z'))
+    await c.cerrarCitacion({ citacionId: ayer.citacionId, horaFin: 900, extraMin: 0 })
+    const hoy = await c.escribirJornada(jornada({ fecha: '2026-10-06', vueltas: [{ numero: 1, remitos: [{ remitoOdooId: 13266, partnerOdooId: 312, bultos: 1 }] }] }))
+    expect(hoy.citacionId).not.toBe(ayer.citacionId)
+    expect(hoy.enOtraCitacion).toEqual([])
+  })
+})
+
+describe('leer', () => {
+  it('relee por id los remitos que el TMS tiene abiertos aunque tengan más de 45 días', async () => {
+    const reciente = new Date().toISOString().slice(0, 19).replace('T', ' ')
+    for (const r of odoo.tabla('tms.stock.picking')) r.create_date = reciente
+    odoo.sembrar('tms.stock.picking', [{ id: 9001, name: 'RI/09001', partner_id: 312, create_date: '2025-12-01 10:00:00', estado_despacho: 'void', delivery_state: 'no', tms_roadmap_line_id: false }])
+    const c = cliente()
+    expect((await c.leer()).remitos.map((r) => r.id)).not.toContain(9001)
+    const l = await c.leer({ remitos: [9001, 13263] })
+    expect(l.remitos.filter((r) => r.id === 9001)).toMatchObject([{ estado_despacho: 'void' }])
+    expect(l.remitos.filter((r) => r.id === 13263)).toHaveLength(1)
+  })
+})
+
+describe('una escritura que falla con la citación ya creada', () => {
+  it('el error trae el id de la citación, para que el TMS la guarde', async () => {
+    odoo.fallarProxima('action_post')
+    const err = await cliente()
+      .escribirJornada(jornada())
+      .catch((e: unknown) => e)
+    expect(odoo.tabla('tms.citation')).toHaveLength(1)
+    expect(citacionDelError(err)).toBe(odoo.tabla('tms.citation')[0].id)
+  })
+
+  it('si se pierde la respuesta al crearla, el error trae la que quedó en Odoo', async () => {
+    let cortar = true
+    const f: typeof fetch = async (url, init) => {
+      const r = await fetch(url, init)
+      if (cortar && String(init?.body).includes('"tms.citation","create"')) {
+        cortar = false
+        throw new Error('Se cortó la conexión')
+      }
+      return r
+    }
+    const config = loadConfig({ ODOO_URL: odoo.url, ODOO_DB: odoo.db, ODOO_USUARIO: odoo.usuario, ODOO_CLAVE: odoo.clave, ODOO_ESCRITURA: '1' })
+    const err = await new OdooJsonRpc(config, silentLogger, f).escribirJornada(jornada()).catch((e: unknown) => e)
+    expect(String((err as Error).message)).toMatch(/cortó/)
+    expect(odoo.tabla('tms.citation')).toHaveLength(1)
+    expect(citacionDelError(err)).toBe(odoo.tabla('tms.citation')[0].id)
+  })
+
+  it('un error antes de tocar la citación no trae ninguna', async () => {
+    odoo.fallarProxima('create')
+    const err = await cliente()
+      .escribirJornada(jornada())
+      .catch((e: unknown) => e)
+    expect(odoo.tabla('tms.citation')).toHaveLength(0)
+    expect(citacionDelError(err)).toBeNull()
+  })
+})
+
+describe('lo que ya viajó', () => {
+  it('no se agrega a la hoja de ruta, pero su renglón no se borra', async () => {
+    const c = cliente()
+    const r = await c.escribirJornada(jornada())
+    // 13264 ya se entregó (sigue en su parada: el camión salió) y 13265 salió del plan.
+    await c.escribirJornada(jornada({ citacionId: r.citacionId, conservar: [13264], vueltas: [{ numero: 1, remitos: [{ remitoOdooId: 13263, partnerOdooId: 312, bultos: 8 }] }] }))
+    const renglones = odoo.tabla('tms.roadmap.line').map((l) => l.tms_stock_picking_id).sort()
+    expect(renglones).toEqual([13263, 13264])
+  })
+})
+
+describe('leer los renglones', () => {
+  it('trae la Etiqueta de cada renglón y el de un remito abierto aunque su citación sea vieja', async () => {
+    const reciente = new Date().toISOString().slice(0, 19).replace('T', ' ')
+    for (const r of odoo.tabla('tms.stock.picking')) r.create_date = reciente
+    const c = cliente()
+    await c.escribirJornada(jornada())
+    // Una citación de hace meses, cargada a mano, con el 13266 en su hoja.
+    const vieja = await c.ejecutar<number>('tms.citation', 'create', [{ date: '2025-12-01', empresa_id: 209, transport_id: 592, service_id: 10, area: 'pg', hour_citation: 7 }])
+    const hoja = await c.ejecutar<number>('tms.roadmap', 'create', [{ date: '2025-12-01', area: 'pg', citation_id: vieja }])
+    const linea = await c.ejecutar<number>('tms.roadmap.line', 'create', [{ roadmap_id: hoja, tms_stock_picking_id: 13266, type_roadmap: 'delivery' }])
+    const l = await c.leer({ remitos: [13266] })
+    const nombres = new Map((l.lineasHojaRuta ?? []).map((x) => [x.tms_stock_picking_id, x.name]))
+    expect(nombres.get(13263)).toBe(MARCA_RENGLON)
+    expect(nombres.get(13266)).toBe('New')
+    expect(l.lineasHojaRuta?.find((x) => x.id === linea)).toBeDefined()
   })
 })
