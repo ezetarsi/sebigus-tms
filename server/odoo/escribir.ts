@@ -14,6 +14,7 @@ import { and, asc, eq, inArray } from 'drizzle-orm'
 import { fechaBA, minutoBA } from '../../shared/tiempo'
 import type { Contexto } from '../contexto'
 import { destinos, eventos, gastos, jornadas, paradas, pedidos, planes, transportistas, vehiculos } from '../db/schema'
+import { citacionDelError } from './escrituraRpc'
 import type { JornadaParaOdoo, RemitoParaOdoo } from './tipos'
 
 export type ResultadoOdoo = { escrito: boolean; motivo?: string; detalle?: unknown }
@@ -170,6 +171,19 @@ async function escribirPlan(ctx: Contexto, planId: number): Promise<ResultadoOdo
     } catch (err) {
       r.error = mensaje(err)
       ctx.log.error(`Odoo: no pude escribir la jornada de ${f.vehiculo.nombre}`, r.error)
+      // Falló con la citación ya creada (o adoptada): se guarda igual. Si después se saca ese camión del plan, la
+      // jornada se cancela (y su citación con ella) en vez de borrarse y dejar la citación viva en Odoo.
+      const citacion = j.estado === 'cancelada' ? null : citacionDelError(err)
+      if (citacion != null) {
+        r.citacionId = citacion
+        if (citacion !== j.odooCitacionId) {
+          await db
+            .update(jornadas)
+            .set({ odooCitacionId: citacion })
+            .where(eq(jornadas.id, j.id))
+            .catch((e) => ctx.log.error(`No pude guardar la citación ${citacion} de ${f.vehiculo.nombre}`, mensaje(e)))
+        }
+      }
     }
   }
 

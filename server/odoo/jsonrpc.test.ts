@@ -5,7 +5,7 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { loadConfig } from '../config'
 import { silentLogger } from '../log'
-import { MARCA_RENGLON } from './escrituraRpc'
+import { citacionDelError, MARCA_RENGLON } from './escrituraRpc'
 import { OdooJsonRpc } from './jsonrpc'
 import { iniciarOdooFalso, type OdooFalso } from './odooFalso'
 import { OdooSinEscritura, type JornadaParaOdoo } from './tipos'
@@ -312,6 +312,43 @@ describe('leer', () => {
     const l = await c.leer({ remitos: [9001, 13263] })
     expect(l.remitos.filter((r) => r.id === 9001)).toMatchObject([{ estado_despacho: 'void' }])
     expect(l.remitos.filter((r) => r.id === 13263)).toHaveLength(1)
+  })
+})
+
+describe('una escritura que falla con la citación ya creada', () => {
+  it('el error trae el id de la citación, para que el TMS la guarde', async () => {
+    odoo.fallarProxima('action_post')
+    const err = await cliente()
+      .escribirJornada(jornada())
+      .catch((e: unknown) => e)
+    expect(odoo.tabla('tms.citation')).toHaveLength(1)
+    expect(citacionDelError(err)).toBe(odoo.tabla('tms.citation')[0].id)
+  })
+
+  it('si se pierde la respuesta al crearla, el error trae la que quedó en Odoo', async () => {
+    let cortar = true
+    const f: typeof fetch = async (url, init) => {
+      const r = await fetch(url, init)
+      if (cortar && String(init?.body).includes('"tms.citation","create"')) {
+        cortar = false
+        throw new Error('Se cortó la conexión')
+      }
+      return r
+    }
+    const config = loadConfig({ ODOO_URL: odoo.url, ODOO_DB: odoo.db, ODOO_USUARIO: odoo.usuario, ODOO_CLAVE: odoo.clave, ODOO_ESCRITURA: '1' })
+    const err = await new OdooJsonRpc(config, silentLogger, f).escribirJornada(jornada()).catch((e: unknown) => e)
+    expect(String((err as Error).message)).toMatch(/cortó/)
+    expect(odoo.tabla('tms.citation')).toHaveLength(1)
+    expect(citacionDelError(err)).toBe(odoo.tabla('tms.citation')[0].id)
+  })
+
+  it('un error antes de tocar la citación no trae ninguna', async () => {
+    odoo.fallarProxima('create')
+    const err = await cliente()
+      .escribirJornada(jornada())
+      .catch((e: unknown) => e)
+    expect(odoo.tabla('tms.citation')).toHaveLength(0)
+    expect(citacionDelError(err)).toBeNull()
   })
 })
 

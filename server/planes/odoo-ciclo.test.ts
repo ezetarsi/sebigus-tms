@@ -8,7 +8,7 @@
  *  - La sincronización no esconde un remito que el TMS soltó y que sigue en un renglón que escribió el propio TMS; lo
  *    que puso una persona sigue planificado.
  *  - Si Odoo cambia la dirección de un remito planificado: en borrador se suelta; confirmado, sigue donde está.
- *  - Mientras se escribe en Odoo el plan no vuelve a borrador.
+ *  - Mientras se escribe en Odoo el plan no vuelve a borrador; una escritura que falla guarda la citación que creó.
  *
  * Las fechas son relativas a hoy (mañana, pasado…): las reglas de "el camión ya salió" dependen del día.
  */
@@ -513,6 +513,42 @@ describe('lo que una persona puso en una hoja de ruta', () => {
     await confirmar(F)
     expect(renglonesDe(cit)).toEqual([7033])
     expect(odoo.registro('tms.stock.picking', 7032)!.tms_citation_id).toBe(cit)
+  })
+})
+
+describe('una escritura en Odoo que falla a mitad de camino', () => {
+  it('guarda la citación que llegó a crear: si después se saca el camión, se cancela en vez de quedar huérfana', async () => {
+    const F = dia(10)
+    await nuevosRemitos([
+      [7035, 334, 6],
+      [7036, 335, 4],
+    ])
+    const [d35, d36] = [await destino(7035), await destino(7036)]
+    for (const vehiculoId of [v.a, v.b]) expect((await api('POST', `/api/planes/${F}/jornadas`, { vehiculoId })).status).toBe(200)
+    await asignar(F, [
+      [v.a, [d35]],
+      [v.b, [d36]],
+    ])
+    odoo.fallarProxima('action_post', 'Odoo no respondió')
+    expect((await confirmar(F)).odoo.escrito).toBe(false)
+    const ja = jornadaDe(await plan(F), v.a)
+    const citacion = (await jornada(ja.id)).odooCitacionId
+    expect(citacion).not.toBeNull()
+    expect(renglonesDe(citacion!)).toEqual([7035])
+
+    expect((await api('POST', `/api/planes/${F}/borrador`, {})).status).toBe(200)
+    expect((await api('DELETE', `/api/planes/${F}/jornadas/${ja.id}`)).status).toBe(200)
+    expect(await jornada(ja.id)).toMatchObject({ estado: 'cancelada', odooCitacionId: citacion })
+    // Sus remitos no se esconden: están en un renglón que escribió el TMS.
+    await sincronizar()
+    expect(await pedido(7035)).toMatchObject({ estado: 'pendiente', paradaId: null })
+    await asignar(F, [[v.b, [d35, d36]]])
+    const conf = await confirmar(F)
+    expect(conf.odoo.escrito).toBe(true)
+    expect(odoo.registro('tms.citation', citacion!)!.state).toBe('canceled')
+    expect(odoo.tabla('tms.citation').filter((c) => c.date === F && c.transport_id === 592 && c.state !== 'canceled')).toHaveLength(0)
+    const avisos = (conf.odoo.detalle as { jornadas: { avisos: string[] }[] }).jornadas.flatMap((j) => j.avisos)
+    expect(avisos.some((a) => a.includes('también está'))).toBe(false)
   })
 })
 
