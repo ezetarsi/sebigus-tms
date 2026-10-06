@@ -9,7 +9,12 @@
  *    se informa aparte como `regresoNoPagoMin` y se suma el costo del Uber del operario).
  *  - finModo 'deposito': al volver al depósito.
  * Las vueltas intermedias siempre vuelven al depósito a cargar.
+ *
+ * Lo que pide una parada (`requiere`) se compara con las habilidades del vehículo con
+ * `cumpleRequisitos` (shared/requisitos.ts): 'hidrogrua' = el vehículo la tiene que tener;
+ * 'no_semi' = el vehículo NO tiene que ser 'semi'.
  */
+import { cumpleRequisitos } from '../requisitos'
 import type { AsignacionManual, FranjaTrafico, JornadaOpt, JornadaPlan, Matriz, ParadaOpt, ParadaPlan, ProblemaRuteo, RedondeoExtra, SolucionRuteo, Ventana, VueltaPlan } from './tipos'
 
 export function factorTrafico(trafico: FranjaTrafico[], minuto: number): number {
@@ -90,7 +95,7 @@ export function evaluarJornada(
       espera += esp
       atencion += p.atencionMin
       if (fuera) avisos.push(`Llega fuera del horario de recepción a la parada ${p.id}`)
-      if (p.requiere.some((h) => !j.habilidades.includes(h))) avisos.push(`El vehículo no puede ir a la parada ${p.id} (${p.requiere.join(', ')})`)
+      if (!cumpleRequisitos(p.requiere, j.habilidades)) avisos.push(`El vehículo no puede ir a la parada ${p.id} (${p.requiere.join(', ')})`)
       planParadas.push({ id: p.id, vuelta: numero, orden: oi + 1, llegada, inicio: ini, salida: sal, esperaMin: esp, manejoMin: mins, metros: mts, fueraDeVentana: fuera })
       t = sal
       nodo = p.nodo
@@ -195,7 +200,7 @@ export function penalidadTarde(penalidad: number, tardeMin: number): number {
 /**
  * Función objetivo: costo + penalidades + desempates. Penalidades: sin asignar (× prioridad), extra
  * por encima del máximo (1 % por minuto), sobrecarga, vueltas de más, llegar fuera de la ventana
- * (1 % por minuto tarde) y mandar un vehículo que no tiene la habilidad que pide la parada.
+ * (1 % por minuto tarde) y mandar un vehículo que no cumple lo que pide la parada.
  */
 export function costoObjetivo(problema: ProblemaRuteo, planes: JornadaPlan[], sinAsignar: ParadaOpt[]): number {
   const o = problema.objetivo
@@ -216,7 +221,7 @@ export function costoObjetivo(problema: ProblemaRuteo, planes: JornadaPlan[], si
           const parada = porId.get(pp.id)
           if (!parada) continue
           if (pp.fueraDeVentana) total += penalidadTarde(P, minutosTarde(pp.llegada, parada.ventanas))
-          if (parada.requiere.some((h) => !j.habilidades.includes(h))) total += P
+          if (!cumpleRequisitos(parada.requiere, j.habilidades)) total += P
         }
       }
     }

@@ -60,7 +60,10 @@ export type JornadaOpt = {
   costoKm: number
   /** Si la jornada ya está citada, su servicio se paga igual: usarla no agrega costo fijo. */
   citada: boolean
-  /** Habilidades del vehículo (ej. 'entra_caba', 'once', 'semi'). Una parada que requiere algo que no tiene, no va. */
+  /**
+   * Habilidades del vehículo (ej. 'entra_caba', 'once', 'semi'). Una parada que requiere algo que no
+   * tiene, no va; una que pide 'no_semi', no va si el vehículo es 'semi' (ver ParadaOpt.requiere).
+   */
   habilidades: string[]
 }
 
@@ -74,6 +77,10 @@ export type ParadaOpt = {
   atencionMin: number
   /** Ventanas de recepción; vacío = cualquier hora. */
   ventanas: Ventana[]
+  /**
+   * Lo que tiene que cumplir el vehículo (shared/requisitos.ts, cumpleRequisitos): 'hidrogrua' = lo
+   * tiene que tener; los 'no_*' al revés: 'no_semi' = no puede ir un vehículo con la habilidad 'semi'.
+   */
   requiere: string[]
   /** 1 = normal, 2 = importante, 3 = urgente (dejarla afuera cuesta más). */
   prioridad: 1 | 2 | 3

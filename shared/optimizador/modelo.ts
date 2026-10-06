@@ -10,6 +10,7 @@
  * Vocabulario interno: una "ruta" es la jornada de un vehículo dentro de una solución; un "slot" es
  * el lugar de una vuelta (hay `vueltasMax` slots; los vacíos no cuentan, igual que en evaluar).
  */
+import { cumpleRequisitos } from '../requisitos'
 import { factorTrafico, penalidadTarde, redondearExtra } from './evaluar'
 import type { JornadaOpt, ProblemaRuteo, Ventana } from './tipos'
 
@@ -165,7 +166,7 @@ export function compilar(problema: ProblemaRuteo): Modelo {
     ventanas.push(p.ventanas)
     maxHasta[x] = p.ventanas.reduce((a, v) => Math.max(a, v.hasta), -Infinity)
     jornadas.forEach((j, r) => {
-      puede[x * J + r] = p.requiere.every((h) => j.habilidades.includes(h)) ? 1 : 0
+      puede[x * J + r] = cumpleRequisitos(p.requiere, j.habilidades) ? 1 : 0
     })
     const r = p.fijaJornada != null ? idxJornada.get(p.fijaJornada) : undefined
     if (r != null) {

@@ -217,6 +217,19 @@ describe('costoObjetivo', () => {
     expect(costoObjetivo(prob, [plan], [])).toBeCloseTo(plan.costo.total + P, 6)
   })
 
+  it('"no_semi" (no entra semi): sólo avisa y penaliza si el vehículo ES semi', () => {
+    const noSemi = { ...C, requiere: ['no_semi'] }
+    const comun = jornada({ habilidades: ['entra_caba'] })
+    const semi = jornada({ habilidades: ['semi', 'entra_caba'] })
+    const prob = problema([A, noSemi], [comun])
+    const bien = evaluarJornada(prob, comun, [[A, noSemi]])
+    expect(bien.avisos).toEqual([])
+    expect(costoObjetivo(prob, [bien], [])).toBeCloseTo(bien.costo.total, 6)
+    const mal = evaluarJornada(prob, semi, [[A, noSemi]])
+    expect(mal.avisos.some((a) => a.startsWith('El vehículo no puede') && a.includes('no_semi'))).toBe(true)
+    expect(costoObjetivo({ ...prob, jornadas: [semi] }, [mal], [])).toBeCloseTo(mal.costo.total + P, 6)
+  })
+
   it('evaluarAsignacion deja afuera lo que no está en ninguna jornada y no repite paradas', () => {
     const j1 = jornada({ id: 'j1' })
     const j2 = jornada({ id: 'j2' })

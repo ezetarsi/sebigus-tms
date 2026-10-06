@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest'
+import { cumpleRequisitos } from '../requisitos'
 import { costoObjetivo, evaluarAsignacion, evaluarJornada } from './evaluar'
 import { factible, optimizar, optimizarOrden } from './optimizar'
 import { jornadaPrueba, matrizDePuntos, problemaPrueba } from './problemas-prueba'
@@ -14,7 +15,7 @@ function greedyInicial(problema: ProblemaRuteo): SolucionRuteo {
   for (const p of libres) {
     let mejor: { j: JornadaOpt; vi: number; pos: number; delta: number; plan: JornadaPlan } | null = null
     for (const j of problema.jornadas) {
-      if (p.requiere.some((h) => !j.habilidades.includes(h))) continue
+      if (!cumpleRequisitos(p.requiere, j.habilidades)) continue
       const r = rutas.get(j.id)!
       const antes = actual.get(j.id)!.costo.total + (actual.get(j.id)!.metros / 1000) * problema.objetivo.pesoKm
       for (let vi = 0; vi < Math.min(j.vueltasMax, r.length + 1); vi++) {
@@ -242,6 +243,29 @@ describe('optimizar', () => {
     const donde = verificar(p, s)
     expect(donde.get('p1')).toBe('j2')
     expect(s.sinAsignar).toEqual([{ id: 'p2', motivo: 'Ningún vehículo tiene lo que pide (once)' }])
+  })
+
+  it('los requisitos "no_*" piden que el vehículo NO tenga eso: "no entra semi" va en cualquiera que no sea semi', () => {
+    const p = problemaPrueba({ paradas: 8, jornadas: 2, semilla: 15, iteracionesMax: 100, tiempoLimiteMs: 20_000 })
+    p.jornadas[0].habilidades = ['semi']
+    p.jornadas[1].habilidades = ['entra_caba']
+    p.paradas[0].requiere = ['no_semi']
+    p.paradas[1].requiere = ['no_semi', 'entra_caba']
+    // Ninguno es semi: cualquiera sirve (antes ninguno, porque nadie "tenía" no_semi).
+    p.paradas[2].requiere = ['no_once']
+    const s = optimizar(p)
+    const donde = verificar(p, s)
+    expect(s.sinAsignar).toEqual([])
+    expect(donde.get('p1')).toBe('j2')
+    expect(donde.get('p2')).toBe('j2')
+    // Si todos son semi, no hay a dónde mandarla.
+    p.jornadas[1].habilidades = ['semi', 'entra_caba']
+    const t = optimizar(p)
+    verificar(p, t)
+    expect(t.sinAsignar).toEqual([
+      { id: 'p1', motivo: 'Ningún vehículo tiene lo que pide (no_semi)' },
+      { id: 'p2', motivo: 'Ningún vehículo tiene lo que pide (no_semi, entra_caba)' },
+    ])
   })
 
   it('explica por qué queda afuera una parada imposible', () => {

@@ -5,8 +5,8 @@
  * 'entra_caba'…). Los que empiezan con `no_` son al revés: "no_semi" = no puede ir un vehículo con
  * la habilidad 'semi' (el depósito no tiene dónde estacionar un semi).
  *
- * El optimizador (shared/optimizador) y la confirmación del plan todavía comparan
- * `requiere ⊆ habilidades` a mano: para que "no_semi" funcione tienen que usar `cumpleRequisitos`.
+ * El optimizador (shared/optimizador: el sugerido, evaluarJornada y su penalidad) y la confirmación
+ * del plan comparan con `cumpleRequisitos`: no lo repitas a mano en otro lado.
  */
 
 /** Las que sugiere Flota (server/flota) y las que tienen sentido en un destino. */
