@@ -3,7 +3,8 @@
  * de otro camión, con otro camión o con un panel, prueba abajo y después escalonado (más arriba o más
  * abajo, con un palito que lo une a su camión). Se corre de costado para no quedar cortado debajo de un
  * panel o del borde, y si el camión mismo está debajo de un panel, el chip no se muestra. Prefiere
- * quedarse donde estaba (no salta de un lado al otro con cada cuadro).
+ * quedarse donde estaba (no salta de un lado al otro con cada cuadro). Si no hay ningún lugar libre
+ * (dos camiones pegados al borde de un panel), va donde menos tapa: encima de otro temporizador, nunca.
  */
 
 export type Rect = { left: number; top: number; right: number; bottom: number }
@@ -40,6 +41,10 @@ const OPCIONES: Opcion[] = [
 ]
 
 const choca = (a: Rect, b: Rect, aire = AIRE) => a.left < b.right + aire && b.left < a.right + aire && a.top < b.bottom + aire && b.top < a.bottom + aire
+/** Cuánto de `a` queda encima de `b` (px²). */
+const solapa = (a: Rect, b: Rect) => Math.max(0, Math.min(a.right, b.right) - Math.max(a.left, b.left)) * Math.max(0, Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top))
+/** Pisar a otro temporizador (o a otro camión) es mucho peor que quedar un poco debajo de un panel. */
+const PESO_PISAR = 1000
 /** Para volver arriba (su lugar) desde otro lado, que sobre lugar: si no, iría y vendría en el borde. */
 const AIRE_VOLVER = 14
 const adentro = (x: number, y: number, r: Rect) => x >= r.left && x <= r.right && y >= r.top && y <= r.bottom
@@ -59,7 +64,8 @@ export function ubicarChips(chips: Chip[], zona: Rect, tapas: Rect[], previas: M
       res.set(c.id, { dx: 0, dy: -SEPARACION, lado: 'arriba', tallo: 0, oculto: true, opcion: 0 })
       continue
     }
-    const otros = [...tapas, ...ocupados, ...camiones.filter((_, i) => i !== k)]
+    const pisables = [...ocupados, ...camiones.filter((_, i) => i !== k)]
+    const otros = [...tapas, ...pisables]
     const probar = (i: number, aire = AIRE) => {
       const o = OPCIONES[i]
       const salto = o.nivel * (c.h + PASO)
@@ -98,8 +104,11 @@ export function ubicarChips(chips: Chip[], zona: Rect, tapas: Rect[], previas: M
         break
       }
     }
-    // Si no entra en ningún lado sin chocar, arriba (o abajo si arriba se sale de la pantalla).
-    elegida ??= [probar(0), probar(1)].find((p) => p.r.top >= libre.top && p.r.bottom <= libre.bottom) ?? probar(0)
+    // Si no entra en ningún lado sin chocar (pegado a un panel, con otro camión al lado), donde menos
+    // tapa: nunca encima de otro temporizador ni de otro camión si se puede evitar; un poco debajo del
+    // panel o del borde, sí (la flecha tiene que seguir apuntando a su camión).
+    const costo = ({ r }: { r: Rect }) => PESO_PISAR * pisables.reduce((s, x) => s + solapa(r, x), 0) + tapas.reduce((s, t) => s + solapa(r, t), 0) + (c.w * c.h - solapa(r, libre))
+    elegida ??= orden.map((i) => probar(i)).reduce((a, b) => (costo(b) < costo(a) ? b : a))
     ocupados.push(elegida.r)
     res.set(c.id, elegida.u)
   }

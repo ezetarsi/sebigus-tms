@@ -35,6 +35,19 @@ describe('los temporizadores de los camiones en el mapa', () => {
     expect(ubicarChips([chip(1, 700, 30)], ZONA, []).get(1)!.lado).toBe('abajo')
   })
 
+  it('dos camiones pegados al borde de un panel: aunque no haya lugar libre, un chip no queda encima del otro', () => {
+    // El segundo está a 8 px del panel: con la flecha apuntándole, algo de su chip queda debajo del panel.
+    const cs = [chip(1, 440, 500), chip(2, 408, 506)]
+    const u = ubicarChips(cs, ZONA, [PANEL_IZQ])
+    const [a, b] = cs.map((c) => rect(c, u.get(c.id)!))
+    expect(chocan(a, b)).toBe(false)
+    expect(u.get(2)!.oculto).toBe(false)
+    // Lo que queda debajo del panel es lo mínimo (la punta del lado del panel, no el chip entero).
+    expect(PANEL_IZQ.right - b.left).toBeLessThanOrEqual(20)
+    // Tampoco tapa al otro camión.
+    expect(chocan(b, { left: 440 - 12, right: 440 + 12, top: 500 - 12, bottom: 500 + 12 })).toBe(false)
+  })
+
   it('no salta de un lado al otro: se queda donde estaba mientras no haya lugar de sobra arriba', () => {
     const previas = new Map<number, number>()
     const cs = [chip(1, 700, 500), chip(2, 700, 470)]
