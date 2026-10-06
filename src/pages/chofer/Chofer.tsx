@@ -164,8 +164,16 @@ function PantallaJornada({ sesion, oscuro, alternarTema, alVencer, alSalir }: { 
     return () => window.removeEventListener('online', online)
   }, [clave, recargar])
 
-  // La ruta del servidor cada minuto; si logística la está cambiando, más seguido (para seguir apenas la confirme).
+  // La cola chocó con la jornada en borrador (o cancelada): se trae la ruta ya, para mostrarlo sin esperar al minuto.
+  const pausada = c.pausa?.jornadaId === sesion.jornadaId ? c.pausa.estado : null
+  useEffect(() => {
+    if (pausada) void recargar()
+  }, [pausada, recargar])
+  // Y apenas logística la vuelve a confirmar, lo que esperaba sale sin esperar el próximo reintento.
   const esperando = base ? enEspera(base) : false
+  useEffect(() => {
+    if (base && !esperando && cola.actual.pausa?.jornadaId === sesion.jornadaId) cola.ahora()
+  }, [base, esperando, sesion.jornadaId])
   useEffect(() => {
     const t = setInterval(() => document.visibilityState === 'visible' && void recargar(), esperando ? 15_000 : 60_000)
     const reloj = setInterval(() => setAhora(Date.now()), 30_000)

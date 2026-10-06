@@ -199,7 +199,7 @@ export function HojaPendientes({ c, j, abierta, alCerrar }: { c: EstadoCola; j: 
               <div className="mt-2 flex gap-2">
                 {!sinFoto && (
                   <button onClick={() => void cola.reintentar(it.seq!)} className="flex h-11 flex-1 items-center justify-center gap-1.5 rounded-xl bg-superficie-2 font-semibold active:scale-95">
-                    <RefreshCw className="size-4" /> Probar de nuevo
+                    <RefreshCw className="size-4" /> Reintentar
                   </button>
                 )}
                 <button
