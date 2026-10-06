@@ -13,11 +13,13 @@ import { hhmm } from '@/lib/formato'
 import { useDatos } from '@/lib/useDatos'
 import { Boton } from '@/ui/Boton'
 import { Cargando, MensajeError } from '@/ui/Estados'
+import { Pista } from '@/ui/Pista'
 import { factorTrafico } from '@shared/optimizador/evaluar'
 import type { FranjaTrafico } from '@shared/optimizador/tipos'
 import { deHhmm } from '@shared/tiempo'
 import { useAncho } from '../costos/Graficos'
 import { Bloque } from './Configuracion'
+import { agregarFranja } from './franjas'
 import type { ParametrosNegocio } from './Parametros'
 
 type Fila = { desde: string; hasta: string; factor: number }
@@ -44,6 +46,8 @@ export function Trafico() {
   const { datos, error, setDatos } = useDatos<ParametrosNegocio>('/api/parametros')
   const [filas, setFilas] = useState<Fila[]>([])
   const [guardando, setGuardando] = useState(false)
+  /** La franja recién agregada (desde, "HH:MM"): se resalta hasta que se toca algo. */
+  const [nueva, setNueva] = useState<string | null>(null)
   useEffect(() => {
     if (datos) setFilas(aFilas(datos.trafico))
   }, [datos])
@@ -53,11 +57,18 @@ export function Trafico() {
   if (!datos) return <Cargando />
   const sucio = JSON.stringify(aFilas(datos.trafico)) !== JSON.stringify(filas)
 
-  const cambiar = (i: number, c: Partial<Fila>) => setFilas(filas.map((f, k) => (k === i ? { ...f, ...c } : f)))
+  const cambiar = (i: number, c: Partial<Fila>) => {
+    setNueva(null)
+    setFilas(filas.map((f, k) => (k === i ? { ...f, ...c } : f)))
+  }
+  // La nueva va en un hueco del día o, si está todo cubierto, partiendo la última (nunca encima de otra).
   const agregar = () => {
-    const ultima = franjas[franjas.length - 1]
-    const desde = ultima ? Math.min(ultima.hasta, 23 * 60) : 0
-    setFilas([...filas, { desde: hhmm(desde), hasta: hhmm(Math.min(1440, desde + 60)), factor: 1.2 }])
+    if (invalido) return toast.error(invalido)
+    const r = agregarFranja(franjas)
+    if (!r) return toast.error('No queda lugar para otra franja: achicá alguna primero.')
+    setFilas(aFilas(r.franjas))
+    setNueva(hhmm(r.nueva.desde))
+    if (r.partida) toast.info(`El día ya estaba cubierto: la franja de ${hhmm(r.partida.desde)} quedó partida en dos a las ${hhmm(r.nueva.desde)}.`, { description: 'Las dos tienen el mismo factor: cambiá el de la nueva.' })
   }
   const guardar = async () => {
     if (invalido) return toast.error(invalido)
@@ -84,9 +95,13 @@ export function Trafico() {
         titulo="Franjas"
         derecha={
           puedeEditar && (
-            <Boton tamano="sm" icono={<Plus className="size-3.5" />} onClick={agregar}>
-              Agregar franja
-            </Boton>
+            <Pista texto={invalido ? 'Corregí las franjas antes de agregar otra' : 'Va en un hueco del día; si está todo cubierto, parte la última en dos'}>
+              <span>
+                <Boton tamano="sm" icono={<Plus className="size-3.5" />} onClick={agregar} disabled={!!invalido}>
+                  Agregar franja
+                </Boton>
+              </span>
+            </Pista>
           )
         }
       >
@@ -99,7 +114,11 @@ export function Trafico() {
             <span />
           </div>
           {filas.map((f, i) => (
-            <motion.div layout key={i} className="grid grid-cols-[90px_90px_1fr_120px_36px] items-center gap-3 rounded-xl bg-superficie-2/50 px-1 py-1.5">
+            <motion.div
+              layout
+              key={i}
+              className={cn('grid grid-cols-[90px_90px_1fr_120px_36px] items-center gap-3 rounded-xl bg-superficie-2/50 px-1 py-1.5 transition-shadow', nueva === f.desde && 'bg-magenta/8 ring-1 ring-magenta/40')}
+            >
               <input disabled={!puedeEditar} aria-label={`Franja ${i + 1} desde`} value={f.desde} onChange={(e) => cambiar(i, { desde: e.target.value })} className="h-9 rounded-lg border border-borde bg-superficie px-2 text-sm numeros outline-none focus:border-celeste/60" />
               <input disabled={!puedeEditar} aria-label={`Franja ${i + 1} hasta`} value={f.hasta} onChange={(e) => cambiar(i, { hasta: e.target.value })} className="h-9 rounded-lg border border-borde bg-superficie px-2 text-sm numeros outline-none focus:border-celeste/60" />
               <div className="flex items-center gap-3">
@@ -118,7 +137,10 @@ export function Trafico() {
               </div>
               <span className="text-sm text-suave numeros">{Math.round(20 * f.factor)} min</span>
               {puedeEditar ? (
-                <button type="button" aria-label={`Borrar franja ${i + 1}`} onClick={() => setFilas(filas.filter((_, k) => k !== i))} className="rounded-lg p-2 text-tenue hover:bg-rojo/10 hover:text-rojo">
+                <button type="button" aria-label={`Borrar franja ${i + 1}`} onClick={() => {
+                    setNueva(null)
+                    setFilas(filas.filter((_, k) => k !== i))
+                  }} className="rounded-lg p-2 text-tenue hover:bg-rojo/10 hover:text-rojo">
                   <Trash2 className="size-4" />
                 </button>
               ) : (
@@ -130,7 +152,14 @@ export function Trafico() {
         {invalido && <p className="mt-3 text-sm text-rojo">{invalido}</p>}
         {sucio && puedeEditar && (
           <div className="mt-4 flex justify-end gap-2">
-            <Boton variante="fantasma" icono={<RotateCcw className="size-4" />} onClick={() => setFilas(aFilas(datos.trafico))}>
+            <Boton
+              variante="fantasma"
+              icono={<RotateCcw className="size-4" />}
+              onClick={() => {
+                setNueva(null)
+                setFilas(aFilas(datos.trafico))
+              }}
+            >
               Descartar
             </Boton>
             <Boton variante="primario" icono={<Save className="size-4" />} cargando={guardando} disabled={!!invalido} onClick={() => void guardar()}>
