@@ -34,6 +34,7 @@ import {
   motivoLegible,
   nuevaVuelta,
   numeroDeVuelta,
+  lugarTarjeta,
   ordenMasCorto,
   paradasAntesDeCadaVuelta,
   planConIdsDeParada,
@@ -530,6 +531,29 @@ describe('la numeración de la hoja impresa', () => {
     expect(antes).toEqual([0, 3, 6])
     // La primera de la vuelta 2 es la 4, no la 1.
     expect(antes[1] + 1).toBe(4)
+  })
+})
+
+describe('la tarjeta del mapa', () => {
+  // Un mapa de 1376 × 900 con el panel izquierdo (384), la ruta abierta a la derecha (384), arriba 178 y abajo la línea de tiempo (240).
+  const mapa = { w: 1376, h: 900 }
+  const tarjeta = { ancho: 288, alto: 160 }
+  const margen = { left: 384, right: 384, top: 178, bottom: 240 }
+
+  it('a la derecha del punto si entra; si no, a su izquierda', () => {
+    expect(lugarTarjeta({ x: 500, y: 400 }, mapa, tarjeta, margen)).toEqual({ left: 518, top: 320 })
+    expect(lugarTarjeta({ x: 900, y: 400 }, mapa, tarjeta, margen)).toEqual({ left: 594, top: 320 })
+  })
+
+  it('con el punto debajo del panel de la ruta, la tarjeta queda entera a su izquierda (no debajo del panel)', () => {
+    const { left } = lugarTarjeta({ x: 1075, y: 400 }, mapa, tarjeta, margen)
+    expect(left + tarjeta.ancho).toBeLessThanOrEqual(mapa.w - margen.right)
+    expect(left).toBe(704)
+  })
+
+  it('con el punto debajo del panel izquierdo, tampoco se mete debajo de él; y en alto queda entre los paneles', () => {
+    expect(lugarTarjeta({ x: 100, y: 120 }, mapa, tarjeta, margen)).toEqual({ left: 384, top: 178 })
+    expect(lugarTarjeta({ x: 500, y: 880 }, mapa, tarjeta, margen).top).toBe(900 - 240 - 160)
   })
 })
 
