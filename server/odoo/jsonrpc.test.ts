@@ -265,3 +265,29 @@ describe('entregas y cierre', () => {
     await expect(c.escribirJornada(jornada())).rejects.toThrow('No tiene permiso para crear citaciones')
   })
 })
+
+describe('escribir sin duplicar ni pisar', () => {
+  it('si falla a mitad de camino, el reintento usa la citación que ya se había creado (no cita dos veces)', async () => {
+    const c = cliente()
+    odoo.fallarProxima('action_post')
+    await expect(c.escribirJornada(jornada())).rejects.toThrow()
+    expect(odoo.tabla('tms.citation')).toHaveLength(1)
+    // El TMS no llegó a guardar el id: vuelve a intentar sin citación.
+    const r = await c.escribirJornada(jornada())
+    expect(odoo.tabla('tms.citation')).toHaveLength(1)
+    expect(odoo.registro('tms.citation', r.citacionId)!.state).toBe('pending')
+    expect(odoo.tabla('tms.roadmap')).toHaveLength(1)
+    expect(odoo.tabla('tms.roadmap.line')).toHaveLength(3)
+    expect(r.enOtraCitacion).toEqual([])
+    expect(r.avisos?.join(' ')).toMatch(/usó la citación CT\/00001/)
+  })
+
+  it('no le cambia el servicio ni el área a una citación que ya existe', async () => {
+    odoo.sembrar('tms.service', [{ id: 13, name: 'Grande Cadenas', code: 'GC', active: true }])
+    odoo.sembrar('tms.citation', [
+      { id: 880, name: 'CT/00880', date: '2026-10-06', empresa_id: 209, transport_id: 592, service_id: 13, area: 'gc', hour_citation: 6, state: 'pending' },
+    ])
+    await cliente().escribirJornada(jornada({ citacionId: 880 }))
+    expect(odoo.registro('tms.citation', 880)).toMatchObject({ service_id: 13, area: 'gc', hour_citation: 7 })
+  })
+})

@@ -137,15 +137,38 @@ export class EscritorOdoo {
     if (j.observaciones !== undefined) valoresCitacion.observations = j.observaciones || false
     const camposCitacion = ['name', 'state', ...Object.keys(valoresCitacion)]
     let citacion: Rec | null = null
+    let reemplaza: string | null = null
     if (j.citacionId) {
       const c = await this.uno(MODELOS.citacion, j.citacionId, camposCitacion)
       if (c?.state === 'completed') throw new Error(`La citación ${c.name} ya está despachada en Odoo: no se modifica.`)
-      if (c?.state === 'canceled') avisos.push(`La citación ${c.name} estaba cancelada en Odoo: se creó una nueva.`)
+      if (c?.state === 'canceled') reemplaza = `La citación ${c.name} estaba cancelada en Odoo`
       else if (c) citacion = c
-      else avisos.push(`La citación ${j.citacionId} ya no existe en Odoo: se creó una nueva.`)
+      else reemplaza = `La citación ${j.citacionId} ya no existe en Odoo`
+    }
+    if (!citacion) {
+      // Antes de crear: ¿ya hay una citación viva de reparto para ese camión ese día? Puede ser la que creó un
+      // intento anterior que falló a mitad de camino (o cuya respuesta no llegó), o una que cargó una persona. Se usa
+      // esa: el mismo camión no queda citado (y pago) dos veces.
+      const [viva] = await this.buscar(
+        MODELOS.citacion,
+        [
+          ['date', '=', j.fecha],
+          ['transport_id', '=', j.vehiculoOdooId],
+          ['area', '=', j.area],
+          ['state', 'in', ['draft', 'pending']],
+        ],
+        camposCitacion,
+        { order: 'id', limit: 1 },
+      )
+      if (viva) {
+        citacion = viva
+        avisos.push(`${reemplaza ? `${reemplaza}: se` : 'Se'} usó la citación ${viva.name} que ya estaba en Odoo para ese camión ese día.`)
+      } else if (reemplaza) avisos.push(`${reemplaza}: se creó una nueva.`)
     }
     if (citacion) {
-      const cambios = diferencias(citacion, valoresCitacion)
+      // El servicio y el área de una citación que ya existe no se tocan (si la cargó una persona, son suyos).
+      const { service_id: _servicio, area: _area, ...aActualizar } = valoresCitacion
+      const cambios = diferencias(citacion, aActualizar)
       if (Object.keys(cambios).length) await this.escribir(MODELOS.citacion, [citacion.id], cambios)
     } else {
       const id = await this.crear(MODELOS.citacion, valoresCitacion)
