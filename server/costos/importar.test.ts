@@ -1,10 +1,14 @@
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { eq } from 'drizzle-orm'
+import { loadConfig } from '../config'
 import type { Database } from '../db/client'
 import { jornadas, odooHojasRuta, odooHojasRutaLineas, planes } from '../db/schema'
+import { silentLogger } from '../log'
+import { OdooJsonRpc } from '../odoo/jsonrpc'
+import { iniciarOdooFalso } from '../odoo/odooFalso'
 import { aplicarLectura } from '../odoo/sincronizar'
 import { PARAMETROS_POR_DEFECTO } from '../parametros'
-import { analizarCitacion, importarHistoriaOdoo } from './importar'
+import { analizarCitacion, citacionCargada, importarHistoriaOdoo } from './importar'
 import { filasDeCostos } from './consultas'
 import { totalizar } from './modelo'
 import { baseDePrueba, lecturaChica, leerFoto } from './prueba-base'
@@ -121,6 +125,61 @@ describe('importarHistoriaOdoo', () => {
     expect(f101).toMatchObject({ vueltas: 2, paradas: 3, remitos: 3, extraFuente: 'estimado', finMin: 16 * 60 + 30 })
     expect(f101.regreso).toBeNull()
     expect(f101.regresoSinDato).toBeTruthy()
+  })
+})
+
+describe('lo que Odoo no tiene es "sin dato", no $0', () => {
+  it('leyendo Odoo por JSON-RPC (vacío = 0.0 o false), la extra se estima y el servicio queda sin dato', async () => {
+    const odoo = await iniciarOdooFalso()
+    const base = await baseDePrueba()
+    try {
+      const hoy = new Date().toISOString().slice(0, 10)
+      odoo.sembrar('res.partner', [{ id: 4962, name: 'TRANSPORTES BENTO' }])
+      odoo.sembrar('tms.transportista', [{ id: 209, partner_id: 4962, name: 'TRANSPORTES BENTO' }])
+      odoo.sembrar('tms.transport', [
+        { id: 592, name: 'Camion Bento 121', patente_trc: 'LGG 987', transportista_id: 209, active: true },
+        { id: 601, name: 'Camion Bento 122', patente_trc: 'LGG 988', transportista_id: 209, active: true },
+      ])
+      odoo.sembrar('tms.citation', [
+        // Como CT/00021: llegó 16:50 con 1,83 h de extra, el servicio cargado y la extra sin cargar (0.0 por RPC).
+        { id: 21, name: 'CT/00021', date: hoy, empresa_id: 209, transport_id: 592, service_id: 10, area: 'pg', state: 'completed', hour_citation: 7, hour_arrival: 16 + 50 / 60, extra_hours: 1 + 50 / 60, amount_service: 676141, amount_extra_hours: 0.0, tolls_amount: 0.0, tolls_quantity: 0, amount_total: 676141 },
+        // Despachada sin ningún importe (el Odoo falso devuelve false en lo vacío).
+        { id: 22, name: 'CT/00022', date: hoy, empresa_id: 209, transport_id: 601, service_id: 10, area: 'pg', state: 'completed', hour_citation: 7, hour_arrival: 15 },
+      ])
+      odoo.sembrar('tms.roadmap', [{ id: 31, name: 'HDR/31', date: hoy, transport_id: 592, citation_id: 21, area: 'pg', state: 'completed', in_ruta: '1', assistants: 0 }])
+      odoo.sembrar('tms.roadmap.line', [{ id: 41, roadmap_id: 31, partner_id: 4962, in_ruta: '1', direction: 'CALLE 1 100, CABA', type_roadmap: 'delivery', bulk_defendant: 10, bulk_picking: 10, is_canceled: false }])
+      const config = loadConfig({ ODOO_URL: odoo.url, ODOO_DB: odoo.db, ODOO_USUARIO: odoo.usuario, ODOO_CLAVE: odoo.clave })
+      const l = await new OdooJsonRpc(config, silentLogger).leer()
+      await aplicarLectura(base.db, l)
+      const r = await importarHistoriaOdoo(base.db, l, P)
+      expect(r.nuevas).toBe(2)
+
+      const [j21] = await base.db.select().from(jornadas).where(eq(jornadas.odooCitacionId, 21))
+      expect(j21).toMatchObject({ costoRealServicio: 676141, costoRealExtra: null, peajes: 0 })
+      const filas = await filasDeCostos(base.db, { desde: hoy, hasta: hoy, retiros: true })
+      const f21 = filas.find((f) => f.citacion === 'CT/00021')!
+      // 1 h 50 → 2 h a la hora más cercana × 10 % del servicio, marcada como estimada (no $0 "real").
+      expect(f21.extraFuente).toBe('estimado')
+      expect(f21.extra).toBeCloseTo(2 * 67_614.1, 4)
+      expect(f21.avisos.map((a) => a.codigo)).toContain('extra_estimada')
+      const f22 = filas.find((f) => f.citacion === 'CT/00022')!
+      expect(f22.servicioFuente).toBe('sin_dato')
+      expect(f22.avisos.map((a) => a.codigo)).toContain('sin_servicio')
+    } finally {
+      await base.close()
+      await odoo.cerrar()
+    }
+  })
+
+  it('un 0 cargado en la foto (SQL) se lee igual que el vacío de JSON-RPC', () => {
+    const c = lecturaChica().citaciones[0]
+    expect(citacionCargada({ ...c, extra_hours: 0, amount_extra_hours: 0, amount_service: 0, tolls_amount: 0, hour_arrival: 0 })).toMatchObject({
+      extra_hours: null,
+      amount_extra_hours: null,
+      amount_service: null,
+      tolls_amount: null,
+      hour_arrival: null,
+    })
   })
 })
 

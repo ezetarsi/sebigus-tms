@@ -138,11 +138,32 @@ export function analizarCitacion(c: CitacionOdoo, x: ContextoCitacion): DatosCit
 
 const vuelta = (v: string | null | undefined) => Math.max(1, Number.parseInt(v ?? '1', 10) || 1)
 
+const cargado = (v: number | null | undefined): number | null => (v != null && Number.isFinite(v) && v !== 0 ? v : null)
+
+/**
+ * Lo que se carga a mano al despachar la citación (llegada, horas extra, importes, peajes): 0 es "no
+ * se cargó". Por JSON-RPC Odoo no distingue un campo vacío de un 0 (los dos llegan 0.0), así que la
+ * foto (SQL) y Producción (JSON-RPC) se leen igual: lo que no está es null ("sin dato"), nunca $0 real.
+ */
+export function citacionCargada(c: CitacionOdoo): CitacionOdoo {
+  return {
+    ...c,
+    hour_arrival: cargado(c.hour_arrival),
+    extra_hours: cargado(c.extra_hours),
+    tolls_quantity: cargado(c.tolls_quantity),
+    amount_service: cargado(c.amount_service),
+    amount_extra_hours: cargado(c.amount_extra_hours),
+    tolls_amount: cargado(c.tolls_amount),
+    amount_total: cargado(c.amount_total),
+  }
+}
+
 export async function importarHistoriaOdoo(db: Db, l: LecturaOdoo, p: Parametros): Promise<ResumenHistoria> {
   const t0 = Date.now()
   const resumen: ResumenHistoria = { citaciones: 0, nuevas: 0, actualizadas: 0, delTms: 0, quitadas: 0, hojas: 0, lineas: 0, conDudas: 0, ms: 0 }
-  const despachadas = l.citaciones.filter((c) => c.state === 'completed' && c.transport_id && c.date)
-  const noDespachadas = l.citaciones.filter((c) => c.state !== 'completed').map((c) => c.id)
+  const citaciones = l.citaciones.map(citacionCargada)
+  const despachadas = citaciones.filter((c) => c.state === 'completed' && c.transport_id && c.date)
+  const noDespachadas = citaciones.filter((c) => c.state !== 'completed').map((c) => c.id)
   const hojas = (l.hojasRuta ?? []).filter((h) => h.citation_id)
   const lineas = l.lineasHojaRuta ?? []
 

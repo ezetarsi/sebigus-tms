@@ -31,6 +31,15 @@ type M2o = [number, string] | false
 const m2o = (v: unknown): number | null => (Array.isArray(v) ? (v[0] as number) : null)
 const nom = (v: unknown): string | null => (Array.isArray(v) ? (v[1] as string) : null)
 const txt = (v: unknown): string | null => (typeof v === 'string' && v ? v : null)
+/**
+ * Un importe o unas horas que se cargan a mano en Odoo (servicio, extra, peajes, llegada, lo
+ * facturado). Por JSON-RPC Odoo nunca devuelve null: un Float o Monetary vacío llega como 0.0 (y lo
+ * vacío de otros tipos como false). Para el TMS "no se cargó" es null, igual que en la foto (que sale
+ * por SQL): 0 y false son null. Si no, Costos toma como pago real de $0 lo que nadie cargó.
+ */
+export const cargado = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) && v !== 0 ? v : null)
+/** Un número donde el 0 sí dice algo: sólo false (vacío) es null. */
+const numero = (v: unknown): number | null => (typeof v === 'number' && Number.isFinite(v) ? v : null)
 
 export class OdooJsonRpc implements OdooTms {
   readonly modo = 'jsonrpc' as const
@@ -115,7 +124,7 @@ export class OdooJsonRpc implements OdooTms {
       company_id: m2o(r.company_id),
       sale_id: m2o(r.sale_id),
       sale_name: nom(r.sale_id as M2o),
-      amount_totals: (r.amount_totals as number) ?? null,
+      amount_totals: cargado(r.amount_totals),
       tms_roadmap_line_id: m2o(r.tms_roadmap_line_id),
       tms_roadmap_id: m2o(r.tms_roadmap_id),
       tms_citation_id: m2o(r.tms_citation_id),
@@ -178,14 +187,15 @@ export class OdooJsonRpc implements OdooTms {
       transport_id: m2o(c.transport_id),
       service_id: m2o(c.service_id),
       area: txt(c.area),
-      hour_citation: (c.hour_citation as number) ?? null,
-      hour_arrival: (c.hour_arrival as number) ?? null,
-      extra_hours: (c.extra_hours as number) ?? null,
-      tolls_quantity: (c.tolls_quantity as number) ?? null,
-      amount_service: (c.amount_service as number) ?? null,
-      amount_extra_hours: (c.amount_extra_hours as number) ?? null,
-      tolls_amount: (c.tolls_amount as number) ?? null,
-      amount_total: (c.amount_total as number) ?? null,
+      hour_citation: numero(c.hour_citation),
+      // Lo que se carga a mano al despachar: vacío (0.0 / false por RPC) es null, como en la foto.
+      hour_arrival: cargado(c.hour_arrival),
+      extra_hours: cargado(c.extra_hours),
+      tolls_quantity: cargado(c.tolls_quantity),
+      amount_service: cargado(c.amount_service),
+      amount_extra_hours: cargado(c.amount_extra_hours),
+      tolls_amount: cargado(c.tolls_amount),
+      amount_total: cargado(c.amount_total),
       state: txt(c.state),
       observations: txt(c.observations),
     }))
