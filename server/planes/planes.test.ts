@@ -17,6 +17,7 @@ import { MotorDistancia } from '../geo/motores'
 import { PARAMETROS_POR_DEFECTO } from '../parametros'
 import { silentLogger } from '../log'
 import type { CitacionOdoo, LecturaOdoo, OdooTms } from '../odoo/tipos'
+import { prioridadDestino } from './dia'
 
 const FECHA = '2026-10-06'
 
@@ -534,5 +535,15 @@ describe('dibujo por calle a pedido', () => {
     expect(r.json.coords).toHaveLength(4)
     const sin = await api('POST', `/api/planes/${FECHA}/geometria`, { destinoIds: [ids.sinPunto], vuelve: false })
     expect(sin.json).toBeNull()
+  })
+})
+
+describe('días de espera', () => {
+  it('se cuentan en días de Buenos Aires, como la insignia de Pendientes', () => {
+    // 22:30 del 3/10 en Buenos Aires (01:30 del 4/10 en UTC): para el plan del 5/10 son dos días.
+    expect(prioridadDestino(1, '2026-10-04T01:30:00.000Z', '2026-10-05')).toBe(2)
+    // 22:30 del 29/9: cinco días al 4/10, urgente.
+    expect(prioridadDestino(1, '2026-09-30T01:30:00.000Z', '2026-10-04')).toBe(3)
+    expect(prioridadDestino(1, '2026-10-04T12:00:00.000Z', '2026-10-05')).toBe(1)
   })
 })

@@ -12,7 +12,7 @@ import { motivoFueraDelMapa, TIPOS_ENTREGA, type FueraDelMapa } from '../../shar
 import type { Executor } from '../db/client'
 import { depositos, destinos, jornadas, paradas, pedidos, planes, transportistas, usuarios, vehiculos } from '../db/schema'
 import { atencionEstimada, leerParametros, type Parametros } from '../parametros'
-import { instanteBA } from '../../shared/tiempo'
+import { fechaBA, instanteBA } from '../../shared/tiempo'
 
 export class ErrorPlan extends Error {
   constructor(
@@ -60,9 +60,14 @@ export function estaCitada(j: Pick<FilaJornada, 'odooCitacionId' | 'estado'>): b
   return j.odooCitacionId != null || j.estado !== 'borrador'
 }
 
-/** Días corridos entre dos fechas ISO (yyyy-mm-dd). */
+/** El día de Buenos Aires de una fecha (yyyy-mm-dd) o de un instante ISO (un remito cargado a las 22:30 es de ese día, no del siguiente en UTC). */
+function diaBA(f: string): string {
+  return f.length > 10 ? fechaBA(new Date(f)) : f
+}
+
+/** Días corridos entre dos fechas (o instantes ISO), contados en días de Buenos Aires como la pantalla. */
 function dias(desde: string, hasta: string): number {
-  return Math.round((Date.parse(hasta.slice(0, 10)) - Date.parse(desde.slice(0, 10))) / 86_400_000)
+  return Math.round((Date.parse(diaBA(hasta)) - Date.parse(diaBA(desde))) / 86_400_000)
 }
 
 /** Prioridad de un destino: la de sus remitos, subida por lo que hace que espera. */
