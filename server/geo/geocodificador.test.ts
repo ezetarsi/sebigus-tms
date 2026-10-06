@@ -5,7 +5,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { openDatabase, type Database } from '../db/client'
 import { silentLogger } from '../log'
 import { partirDireccion, variantesCalle } from './direcciones'
-import { GeocodificadorEncadenado } from './geocodificador'
+import { GeocodificadorEncadenado, mismaCalle } from './geocodificador'
 
 describe('partirDireccion', () => {
   const casos: [string, Partial<ReturnType<typeof partirDireccion>>][] = [
@@ -50,11 +50,45 @@ describe('partirDireccion', () => {
   })
 })
 
+describe('mismaCalle (lo que devolvió Georef de verdad)', () => {
+  const casos: [string, string, boolean][] = [
+    // Otra calle que comparte una palabra: no.
+    ['25 DE MAYO', '947 1RO DE MAYO', false],
+    ['SAN MARTIN', '810 MARTIN FIERRO', false],
+    ['SAN MARTIN', 'CALLE 77 MARTIN LANGE', false],
+    ['EVA PERON', '954 PRES JUAN D PERON', false],
+    ['PRESIDENTE PERON', 'EVA PERON', false],
+    ['DE MAYO', '25 DE MAYO', false],
+    // La misma, escrita de otra forma: sí.
+    ['25 DE MAYO', '256 25 DE MAYO', true],
+    ['INT FRANCISCO RABANAL', 'AV INTENDENTE FRANCISCO RABANAL', true],
+    ['INT FRANCISCO RABANAL', 'AV INT RABANAL', true],
+    ['TTE GRAL JUAN DOMINGO PERON', 'TTE GRAL JUAN D PERON', true],
+    ['CARLOS M RAMIREZ', 'CARLOS MARIA RAMIREZ', true],
+    ['JUAN PIRAN', 'PIRAN', true],
+    ['MITRE', 'CALLE 54 MITRE', true],
+    ['CALLE 54', 'CALLE 54 MITRE', true],
+    ['CALLE 11', 'CALLE 11', true],
+    ['HIPOLITO IRIGOYEN', 'HIPOLITO YRIGOYEN', true],
+    ['LISANDRO DE LA TORRE', 'DIAG LISANDRO DE LA TORRE', true],
+  ]
+  for (const [pedida, georef, esperado] of casos) {
+    it(`${pedida} ${esperado ? '=' : '≠'} ${georef}`, () => expect(mismaCalle(pedida, georef)).toBe(esperado))
+  }
+})
+
 // ───────────────────────────── Georef y Nominatim falsos ─────────────────────────────
 
 type Dir = { calle: string; altura: number | null; lat: number; lng: number; dep: string; prov: string; provNombre?: string }
 const calles: Dir[] = [
-  { calle: 'AV INT RABANAL', altura: 2886, lat: -34.6628, lng: -58.4359, dep: 'Comuna 8', prov: '02' },
+  // Como la tiene Georef de verdad (con el título entero).
+  { calle: 'AV INTENDENTE FRANCISCO RABANAL', altura: 2886, lat: -34.6628, lng: -58.4359, dep: 'Comuna 8', prov: '02' },
+  // Tres de Febrero: 25 de Mayo llega hasta el 900; con 1500 sólo está "1ro de Mayo", a 9 km.
+  { calle: '256 25 DE MAYO', altura: 900, lat: -34.636, lng: -58.541, dep: 'Tres de Febrero', prov: '06' },
+  { calle: '947 1RO DE MAYO', altura: 1500, lat: -34.565, lng: -58.61, dep: 'Tres de Febrero', prov: '06' },
+  { calle: 'EVA PERON', altura: 1200, lat: -34.58, lng: -58.55, dep: 'General San Martín', prov: '06' },
+  // Georef la tiene sólo con el apellido.
+  { calle: 'PIRAN', altura: 4500, lat: -34.575, lng: -58.49, dep: 'Comuna 12', prov: '02' },
   { calle: 'COLON', altura: 1958, lat: -29.14, lng: -59.26, dep: 'Goya', prov: '18' },
   { calle: 'PERGAMINO', altura: 3751, lat: -34.668, lng: -58.436, dep: 'Comuna 8', prov: '02' },
   { calle: 'PERGAMINO', altura: 3751, lat: -34.9, lng: -58.0, dep: 'La Plata', prov: '06' },
@@ -146,6 +180,28 @@ describe('GeocodificadorEncadenado', () => {
   it('dos calles con el mismo nombre y altura en el partido: dudosa', async () => {
     const r = await geo.geocodificar({ texto: 'Belgrano 3250, 1650, San Martin' })
     expect(r).toMatchObject({ dudosa: true, motivo: expect.stringMatching(/más de un lugar/) })
+  })
+
+  it('si Georef no tiene la altura, no se queda con otra calle que comparte una palabra ("25 de Mayo" ≠ "1ro de Mayo")', async () => {
+    const r = await geo.geocodificar({ texto: '25 de Mayo 1500, 1702, Ciudadela' })
+    // La calle pedida, sin la altura y para revisar; no la otra calle como si fuera exacta.
+    expect(r).toMatchObject({ precision: 'calle', dudosa: true, motivo: expect.stringMatching(/altura 1500/) })
+    expect(r?.lat).toBeCloseTo(-34.636, 3)
+  })
+
+  it('una variante más corta no acepta otra calle ("Presidente Perón" ≠ "Eva Perón")', async () => {
+    const r = await geo.geocodificar({ texto: 'Presidente Peron 1200, 1650, San Martin' })
+    expect(r).toBeNull()
+  })
+
+  it('con sólo el apellido la encuentra, pero queda para confirmar', async () => {
+    const r = await geo.geocodificar({ texto: 'Juan Piran 4500, CABA' })
+    expect(r).toMatchObject({ fuente: 'georef', dudosa: true, motivo: expect.stringMatching(/PIRAN/) })
+  })
+
+  it('sin altura no la da por exacta: sólo la calle, para revisar', async () => {
+    const r = await geo.geocodificar({ texto: 'Av. Int. Francisco Rabanal, CABA' })
+    expect(r).toMatchObject({ precision: 'calle', dudosa: true, motivo: 'La dirección no tiene altura: sólo la calle.' })
   })
 
   it('lo que Georef no tiene lo busca en Nominatim', async () => {

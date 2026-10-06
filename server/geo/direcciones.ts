@@ -244,7 +244,7 @@ const LETRA_CPA: Record<string, string> = {
 /** Tipos de vía: Georef no los quiere en la búsqueda ("Av. San Pedrito 3434" no lo encuentra). */
 const TIPOS = new Set(['AV', 'AVDA', 'AVENIDA', 'BV', 'BVD', 'BLVD', 'BOULEVARD', 'BULEVAR', 'PJE', 'PSJE', 'PASAJE', 'DIAG', 'DIAGONAL', 'C', 'CALLE', 'CNO', 'CAMINO'])
 /** Títulos: Georef los guarda abreviados ("AV INT RABANAL", "TTE GRAL JUAN D PERON"). */
-const TITULOS = new Set(
+export const TITULOS = new Set(
   (
     'INT INTENDENTE INTEDENTE GRAL GRL GENERAL TTE TENIENTE DR DOCTOR DRA DOCTORA PROF PROFESOR ING INGENIERO CNEL CORONEL ' +
     'PTE PRESIDENTE PRES GOB GDOR GOBERNADOR ALTE ALMIRANTE BRIG BRIGADIER COMOD COMODORO CAP CAPITAN CPTAN SGTO SARGENTO CABO ' +
