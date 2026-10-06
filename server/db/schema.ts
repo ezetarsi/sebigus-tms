@@ -299,6 +299,8 @@ export const jornadas = pgTable(
     plan: jsonb('plan').$type<JornadaPlan>(),
     /** Geometría de cada vuelta para el mapa: [[lng, lat], …] por vuelta. */
     geometria: jsonb('geometria').$type<[number, number][][]>(),
+    /** Con qué puntos (depósito y paradas) se dibujó cada vuelta de la geometría: si un pin se movió, ese dibujo ya no sirve. */
+    geometriaPuntos: jsonb('geometria_puntos').$type<string[]>(),
     inicioReal: ts('inicio_real'),
     finReal: ts('fin_real'),
     /** Lo que pasó de verdad (tiempo pago, extra con el redondeo, entregas): lo recalcula la app del chofer. */
