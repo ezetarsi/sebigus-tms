@@ -14,6 +14,15 @@ export function leerImporte(texto: string): number | null {
   return n != null && n > 0 ? Math.round(n * 100) / 100 : null
 }
 
+/**
+ * Los bultos escritos: "12", "2,5", "2.5", "1.200". null si el campo está vacío o no es un número: en
+ * ese caso no se guarda nada (ni el número de antes, ni 0) hasta que lo escriba.
+ */
+export function leerBultos(texto: string): number | null {
+  const n = leerNumero(texto)
+  return n == null ? null : Math.max(0, n)
+}
+
 /** $ 1.850 o, si tiene centavos, $ 1.850,50 (para que el chofer vea exactamente lo que va a guardar). */
 export const pesosExactos = (n: number) => (Number.isInteger(n) ? pesos(n) : centavos.format(n))
 

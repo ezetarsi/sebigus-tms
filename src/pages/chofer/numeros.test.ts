@@ -2,7 +2,7 @@
  * Importes y bultos del chofer con formato argentino (y el punto del teclado numérico).
  */
 import { describe, expect, it } from 'vitest'
-import { fmtBultos, leerImporte, pesosExactos } from './numeros'
+import { fmtBultos, leerBultos, leerImporte, pesosExactos } from './numeros'
 
 describe('importe de un gasto', () => {
   it('el punto del teclado numérico con centavos es el decimal: 1850.50 son $ 1.850,50 (no $ 185.050)', () => {
@@ -33,6 +33,21 @@ describe('importe de un gasto', () => {
 })
 
 describe('bultos', () => {
+  it('lo que se escribe, con coma o con el punto del teclado', () => {
+    expect(leerBultos('12')).toBe(12)
+    expect(leerBultos('2,5')).toBe(2.5)
+    expect(leerBultos('2.5')).toBe(2.5)
+    expect(leerBultos('2,')).toBe(2)
+    expect(leerBultos('1.200')).toBe(1200)
+    expect(leerBultos('0')).toBe(0)
+  })
+
+  it('con el campo vacío (o algo que no es un número) no hay número: no se guarda el de antes', () => {
+    expect(leerBultos('')).toBeNull()
+    expect(leerBultos(',')).toBeNull()
+    expect(leerBultos('1,5,0')).toBeNull()
+  })
+
   it('con separador de miles y coma decimal', () => {
     expect(fmtBultos(1200)).toBe('1.200 bultos')
     expect(fmtBultos(2.5)).toBe('2,5 bultos')
