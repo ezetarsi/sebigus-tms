@@ -1179,12 +1179,15 @@ export function cargasPorVuelta(cargaMin: number, cargaMinPorBulto: number, para
  *   y la carga planificada de esa vuelta. Si está en el depósito cargando, la carga que le falta
  *   (desde la citación si todavía no es la hora). Antes de la citación, si todavía no pasó por el
  *   depósito, también: ir y cargar desde la citación.
+ * - Si el GPS arrancó ya adentro del depósito y después de la citación (prendió la app tarde: no se
+ *   sabe a qué hora llegó), la carga se cuenta desde la citación, como en el plan: contarla entera
+ *   desde el primer punto inventaría un atraso grave que no existe (y se iría solo al salir).
  * - "Todavía no cargó" se decide con las vueltas anteriores a esa, no con todo lo cerrado: una parada
  *   de una vuelta posterior que se cerró antes de tiempo (un cliente que canceló) no la saltea.
  */
 export function pendientesEta(d: {
   paradas: ParadaEta[]
-  analisis: Pick<ResultadoAnalisis, 'visitas' | 'vueltas' | 'paradaActualId' | 'paradaActualDesde'>
+  analisis: Pick<ResultadoAnalisis, 'visitas' | 'vueltas' | 'paradaActualId' | 'paradaActualDesde' | 'citacion'>
   deposito: { lat: number; lng: number } | null
   finModo: FinModo
   cargaMin: number
@@ -1237,7 +1240,9 @@ export function pendientesEta(d: {
       const salioAntes = r.vueltas.at(-2)?.salida ?? null
       const volvioAMitad = salioAntes != null && (!anteriores.length || (terminoAnteriores > 0 && salioAntes >= terminoAnteriores))
       if (!volvioAMitad) {
-        const desde = Math.max(ultima.llegadaDeposito, d.citacion)
+        // El GPS arrancó acá adentro, tarde: no se sabe cuándo llegó y se supone que carga desde la citación.
+        const sinLaLlegada = r.citacion.sinDato === true && r.citacion.llegada != null && r.citacion.llegada === ultima.llegadaDeposito
+        const desde = sinLaLlegada ? d.citacion : Math.max(ultima.llegadaDeposito, d.citacion)
         deposito(Math.max(0, cargaDe(primera.vuelta) - Math.max(0, d.ahora - desde) / 60_000), desde)
       }
     } else if (anteriores.length) {

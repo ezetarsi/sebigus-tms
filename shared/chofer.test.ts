@@ -201,6 +201,15 @@ describe('calcularAlertas con el seguimiento por GPS', () => {
     expect(alertas(base(), t(480), conDato).find((x) => x.tipo === 'tarde_citacion')?.nivel).toBe('grave')
   })
 
+  it('tocó "Iniciar" tarde y el GPS todavía no mandó nada: no avisa "no se registró la llegada" hasta pasados unos minutos', () => {
+    // Citado a las 7:00; tocó "Iniciar" a las 7:45 (cargando, se había olvidado). El primer punto tarda unos segundos.
+    const sinPuntos = resumen({ estado: 'sin_datos', estadoDesde: null, ultimaPosicion: null, ultimaSenal: null, citacion: { llegada: null, puntualidadMin: null }, vueltas: [], eta: null })
+    const d = base({ inicioReal: t(465) })
+    expect(alertas(d, new Date(t(465).getTime() + 12_000), sinPuntos).map((x) => x.tipo)).not.toContain('tarde_citacion')
+    // Cinco minutos después sigue sin saberse nada: ahí sí.
+    expect(alertas(d, t(471), sinPuntos).find((x) => x.tipo === 'tarde_citacion')?.texto).toBe('Citado a las 7:00: no se registró la llegada al depósito')
+  })
+
   it('sin ninguna posición (web sin permiso de ubicación): igual avisa atraso, extra y sin señal', () => {
     // A planificada 8:20 y sin llegar a las 12:00; el último contacto del teléfono fue a las 9:00.
     const sinGps = resumen({ estado: 'sin_datos', estadoDesde: null, ultimaPosicion: null, ultimaSenal: null, citacion: { llegada: null, puntualidadMin: null }, vueltas: [], eta: null })

@@ -672,6 +672,9 @@ export function calcularAlertas(d: DatosAlertas, ahora: Date): AlertaVivo[] {
 
 type Agregar = (tipo: TipoAlerta, nivel: NivelAlerta, texto: string, desde?: Date | null) => void
 
+/** Lo que se espera el primer punto del GPS después de "Iniciar" antes de avisar que no llegó a la citación. */
+const ESPERA_PRIMER_PUNTO_MS = 5 * 60_000
+
 function alertasConSeguimiento(d: DatosAlertas, s: ResumenLiviano, ahora: Date, add: Agregar) {
   const aj = d.ajustes ?? AJUSTES_SEGUIMIENTO
   const t = ahora.getTime()
@@ -680,8 +683,11 @@ function alertasConSeguimiento(d: DatosAlertas, s: ResumenLiviano, ahora: Date, 
   const v1 = s.vueltas[0]
 
   // Citación: no llegó, o llegó tarde (se avisa hasta media hora después de salir). Si el GPS arrancó
-  // tarde (el chofer tocó "Iniciar" al salir, o ya estaba entregando) no se sabe: no se avisa.
-  const noLlego = s.citacion.llegada == null && !s.vueltas.length && t - citacion > aj.toleranciaCitacionMin * 60_000 && s.estado !== 'manejando' && s.estado !== 'en_cliente' && !d.paradas.some((x) => estaCerrada(x.estado))
+  // tarde (el chofer tocó "Iniciar" al salir, o ya estaba entregando) no se sabe: no se avisa. Recién
+  // tocó "Iniciar" y el GPS todavía no mandó nada: tampoco se sabe dónde está (si en unos minutos sigue
+  // sin mandar, sí se avisa).
+  const esperandoGps = !s.ultimaPosicion && d.inicioReal != null && t - d.inicioReal.getTime() < ESPERA_PRIMER_PUNTO_MS
+  const noLlego = !esperandoGps && s.citacion.llegada == null && !s.vueltas.length && t - citacion > aj.toleranciaCitacionMin * 60_000 && s.estado !== 'manejando' && s.estado !== 'en_cliente' && !d.paradas.some((x) => estaCerrada(x.estado))
   const llegoTarde = s.citacion.puntualidadMin != null && s.citacion.puntualidadMin > aj.toleranciaCitacionMin && (!v1?.salida || t - v1.salida < 30 * 60_000)
   if (s.citacion.sinDato) {
     // No se puede saber.

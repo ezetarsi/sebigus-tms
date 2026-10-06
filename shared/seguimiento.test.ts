@@ -566,6 +566,17 @@ describe('lo que falta para la ETA en vivo (depósito y carga entre vueltas)', (
     expect(faltan(new Viaje(T(400), DEP).quieto(35).puntos, {}, T(435)).nodos.map(resumen)).toEqual(['d62', 1, 2, 'd93', 3])
   })
 
+  it('prendió la app adentro del depósito después de la citación: la carga se cuenta desde la citación (no hay atraso inventado)', () => {
+    // Citación 7:00; el GPS arranca en el depósito a las 7:40 y son las 7:45. No se sabe cuándo llegó:
+    // de los 77 min de carga le quedan 32 (desde la citación), no 72 (desde el primer punto).
+    const tarde = new Viaje(T(460), DEP).quieto(5)
+    expect(faltan(tarde.puntos, {}, T(465)).nodos.map(resumen)).toEqual(['d32', 1, 2, 'd93', 3])
+    // Pasada la carga entera desde la citación, sale ya: el atraso es el de verdad y crece si no sale.
+    expect(faltan(new Viaje(T(520), DEP).quieto(5).puntos, {}, T(525)).nodos.map(resumen)).toEqual(['d0', 1, 2, 'd93', 3])
+    // Si el GPS lo vio llegar (antes de la citación), como siempre: desde la citación, lo que quede.
+    expect(faltan(new Viaje(T(415), DEP).quieto(20).puntos, {}, T(435)).nodos.map(resumen)).toEqual(['d62', 1, 2, 'd93', 3])
+  })
+
   it('ya cargó la vuelta 2 y salió: no vuelve a sumar el depósito', () => {
     const v = new Viaje(T(415), DEP).quieto(45).ir(A).quieto(10).ir(B).quieto(6).ir(DEP).quieto(90).ir({ lat: -34.66, lng: -58.41 })
     expect(faltan(v.puntos, { 1: 'entregada', 2: 'entregada' }).nodos.map(resumen)).toEqual([3])
