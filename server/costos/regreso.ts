@@ -32,18 +32,32 @@ export async function depositoPrincipal(db: Executor) {
   return d ?? null
 }
 
-/** Para la firma: el punto y si lo marcó el analista (un pin confirmado a mano deja de ser dudoso). */
-const punto5 = (p: (LatLng & { manual?: boolean }) | null | undefined) => (p ? `${p.lat.toFixed(5)},${p.lng.toFixed(5)}${p.manual ? 'm' : ''}` : '?')
+/**
+ * Un punto conocido. `manual`: lo marcó el analista en Destinos (no se discute). `duda`: el geocodificador dudó de DÓNDE
+ * es (más de una calle con ese nombre, la localidad o el partido adivinados), no sólo de la altura.
+ */
+type Punto = LatLng & { manual?: boolean; duda?: boolean }
 
-/** Un punto conocido; `manual`: lo marcó el analista en Destinos (no se discute). */
-type Punto = LatLng & { manual?: boolean }
+/** Para la firma: el punto, si lo marcó el analista y si el geocodificador dudó (al corregirlo o confirmarlo, cambia). */
+const punto5 = (p: Punto | null | undefined) => (p ? `${p.lat.toFixed(5)},${p.lng.toFixed(5)}${p.manual ? 'm' : p.duda ? 'd' : ''}` : '?')
 
-const deDestino = (d: { lat: number | null; lng: number | null; geoFuente: string | null } | undefined): Punto | null =>
-  d?.lat != null && d.lng != null ? { lat: d.lat, lng: d.lng, ...(d.geoFuente === 'manual' ? { manual: true } : {}) } : null
+/**
+ * El geocodificador dudó del lugar y no sólo de la altura: encontró la altura ('exacta') y aun así la dejó para revisar
+ * ("PERON 2278, CABA": ¿la Av. Eva Perón o Tte. Gral. Juan D. Perón?). Si sólo encontró la calle ('calle': "Georef no
+ * tiene la altura 2430"), la calle y la localidad son ésas: el punto se puede correr unas cuadras, no irse de barrio.
+ */
+export const dudaDeLugar = (dudosa: boolean | null | undefined, precision: string | null | undefined) => !!dudosa && precision === 'exacta'
+
+type DestinoGeo = { lat: number | null; lng: number | null; geoFuente: string | null; geoRevisar: boolean; geoPrecision: string | null }
+
+const deDestino = (d: DestinoGeo | undefined): Punto | null =>
+  d?.lat != null && d.lng != null
+    ? { lat: d.lat, lng: d.lng, ...(d.geoFuente === 'manual' ? { manual: true } : dudaDeLugar(d.geoRevisar, d.geoPrecision) ? { duda: true } : {}) }
+    : null
 
 /** Busca el punto de una dirección sin salir a internet: destinos y caché de geocodificación. */
 async function puntoConocido(db: Executor, l: { remitoOdooId: number | null; direccion: string | null; partnerOdooId: number | null }): Promise<Punto | null> {
-  const columnas = { lat: destinos.lat, lng: destinos.lng, geoFuente: destinos.geoFuente }
+  const columnas = { lat: destinos.lat, lng: destinos.lng, geoFuente: destinos.geoFuente, geoRevisar: destinos.geoRevisar, geoPrecision: destinos.geoPrecision }
   if (l.remitoOdooId) {
     const [d] = await db.select(columnas).from(pedidos).innerJoin(destinos, eq(destinos.id, pedidos.destinoId)).where(eq(pedidos.odooId, l.remitoOdooId))
     if (deDestino(d)) return deDestino(d)
@@ -52,8 +66,9 @@ async function puntoConocido(db: Executor, l: { remitoOdooId: number | null; dir
     const clave = normalizarClave(l.direccion)
     const [d] = await db.select(columnas).from(destinos).where(eq(destinos.clave, `dir:${clave}`))
     if (deDestino(d)) return deDestino(d)
-    const [g] = await db.select({ lat: geocache.lat, lng: geocache.lng }).from(geocache).where(eq(geocache.clave, clave))
-    if (g?.lat != null && g.lng != null) return { lat: g.lat, lng: g.lng }
+    const [g] = await db.select({ lat: geocache.lat, lng: geocache.lng, respuesta: geocache.respuesta }).from(geocache).where(eq(geocache.clave, clave))
+    const r = g?.respuesta as { dudosa?: boolean; precision?: string } | null | undefined
+    if (g?.lat != null && g.lng != null) return { lat: g.lat, lng: g.lng, ...(dudaDeLugar(r?.dudosa, r?.precision) ? { duda: true } : {}) }
   }
   if (l.partnerOdooId) {
     const [d] = await db
@@ -66,7 +81,7 @@ async function puntoConocido(db: Executor, l: { remitoOdooId: number | null; dir
   return null
 }
 
-/** Más que esto fuera del recorrido de la jornada (y mucho más que las demás), una parada parece mal ubicada. */
+/** Más que esto fuera del recorrido de la vuelta (y mucho más que las demás), una parada dudosa parece mal ubicada. */
 export const KM_FUERA_DEL_RECORRIDO = 4.5
 
 const mediana = (xs: number[]) => {
@@ -86,17 +101,21 @@ function kmAlTramo(p: LatLng, a: LatLng, b: LatLng): number {
 }
 
 /**
- * Las paradas de una vuelta que parecen mal ubicadas: muy lejos de su recorrido (el tramo del depósito al centro de sus
- * paradas), mucho más que las demás. Pasa con las calles homónimas: "PERON 2278, CABA" cae en la Av. Eva Perón, en
- * Flores, cuando la jornada repartió en Balvanera. Una parada en el camino (Barracas, saliendo de Dock Sud) no lo es,
- * aunque quede lejos del centro. Un pin marcado a mano no se discute.
+ * Las paradas de una vuelta que parecen mal ubicadas: el geocodificador dudó de dónde es (ver dudaDeLugar) y el punto que
+ * eligió queda muy lejos del recorrido de la vuelta (el tramo del depósito al centro de las otras paradas), mucho más que
+ * ellas. Pasa con las calles homónimas: "PERON 2278, CABA" cae en la Av. Eva Perón, en Flores, cuando la jornada repartió
+ * en Balvanera. Una parada en el camino (Barracas, saliendo de Dock Sud) no lo es aunque quede lejos del centro, y una
+ * lejos pero sin esa duda tampoco ("MONTEAGUDO 2430, FLORENCIO VARELA" saliendo a Quilmes: el camión fue hasta ahí).
+ * Un pin marcado a mano no se discute. Sin otras paradas contra las que comparar, no se marca nada.
  */
 export function fueraDelRecorrido(deposito: LatLng, puntos: Punto[]): boolean[] {
-  if (puntos.length < 4) return puntos.map(() => false)
-  const centro = { lat: mediana(puntos.map((p) => p.lat)), lng: mediana(puntos.map((p) => p.lng)) }
-  const km = puntos.map((p) => kmAlTramo(p, deposito, centro))
-  const tope = Math.max(KM_FUERA_DEL_RECORRIDO, 3 * mediana(km))
-  return puntos.map((p, i) => !p.manual && km[i] > tope)
+  const dudosa = (p: Punto) => !!p.duda && !p.manual
+  const referencia = puntos.filter((p) => !dudosa(p))
+  if (!referencia.length || referencia.length === puntos.length) return puntos.map(() => false)
+  const centro = { lat: mediana(referencia.map((p) => p.lat)), lng: mediana(referencia.map((p) => p.lng)) }
+  const km = (p: LatLng) => kmAlTramo(p, deposito, centro)
+  const tope = Math.max(KM_FUERA_DEL_RECORRIDO, 3 * mediana(referencia.map(km)))
+  return puntos.map((p) => dudosa(p) && km(p) > tope)
 }
 
 /** Estima (o recalcula) el regreso de las jornadas de Odoo que no lo tienen al día. Devuelve cuántas calculó. */
@@ -164,7 +183,7 @@ async function estimar(ctx: Contexto, geocodificar: boolean): Promise<number> {
       geocodificadas.add(k)
       try {
         const r = await ctx.geocodificador.geocodificar({ texto: l.direccion })
-        cache.set(k, r ? { lat: r.lat, lng: r.lng } : null)
+        cache.set(k, r ? { lat: r.lat, lng: r.lng, ...(dudaDeLugar(r.dudosa, r.precision) ? { duda: true } : {}) } : null)
       } catch (err) {
         if (!avisoGeo) ctx.log.warn('Regresos: no pude geocodificar', (err as Error).message)
         avisoGeo = true
@@ -172,8 +191,8 @@ async function estimar(ctx: Contexto, geocodificar: boolean): Promise<number> {
     }
     // La firma es todo lo que cambia el resultado: el motor, el depósito, el tráfico de la hora en que
     // volvía y dónde está cada parada. Si cambia algo (se corrige un pin, se cambian las franjas), se recalcula.
-    // (v2: las paradas que parecen mal ubicadas no cuentan para el regreso.)
-    const datos = ['v2', dep.lat.toFixed(5), dep.lng.toFixed(5), `x${factor.toFixed(3)}`, ...[...unicas.entries()].map(([k, l]) => `${k}@${punto5(cache.get(claveDe(l)))}`).sort()].join(';')
+    // (v2: las paradas que parecen mal ubicadas no cuentan para el regreso; v3: sólo si el geocodificador dudó del lugar.)
+    const datos = ['v3', dep.lat.toFixed(5), dep.lng.toFixed(5), `x${factor.toFixed(3)}`, ...[...unicas.entries()].map(([k, l]) => `${k}@${punto5(cache.get(claveDe(l)))}`).sort()].join(';')
     const firma = (motor: string) => `${motor};${datos}`
     const previo = j.odoo.regreso as RegresoEstimado | undefined
     if (previo?.firma === firma(ctx.motor.nombre)) continue

@@ -399,11 +399,18 @@ function MapaJornada({ d }: { d: DetalleJornada }) {
       {dudosas.length > 0 && (
         <div className="mt-2 flex items-start gap-2 rounded-xl border border-naranja/30 bg-naranja/10 px-3 py-2 text-[11px] text-suave">
           <TriangleAlert className="mt-px size-3.5 shrink-0 text-naranja" />
-          <span>
-            {dudosas.length === 1 ? 'Parece mal ubicada' : 'Parecen mal ubicadas'} <b className="text-texto">{dudosas.map((p) => p.nombre).join(', ')}</b>: {dudosas.length === 1 ? 'queda' : 'quedan'} muy
-            lejos del recorrido de su vuelta (pasa con las calles del mismo nombre en otro barrio). No {dudosas.length === 1 ? 'cuenta' : 'cuentan'} para el regreso estimado. Si
-            {dudosas.length === 1 ? ' la corregís (o la confirmás)' : ' las corregís (o las confirmás)'} a mano en Destinos, se recalcula.
-          </span>
+          {dudosas.length === 1 ? (
+            <span>
+              Parece mal ubicada <b className="text-texto">{dudosas[0].nombre}</b>: el mapa dudó al ubicarla (hay más de una calle con ese nombre, por ejemplo) y el punto que
+              eligió queda muy lejos del recorrido de su vuelta. No cuenta para el regreso estimado. Si la corregís (o la confirmás) a mano en Destinos, se recalcula.
+            </span>
+          ) : (
+            <span>
+              Parecen mal ubicadas <b className="text-texto">{dudosas.map((p) => p.nombre).join(', ')}</b>: el mapa dudó al ubicarlas (hay más de una calle con ese nombre, por
+              ejemplo) y los puntos que eligió quedan muy lejos del recorrido de su vuelta. No cuentan para el regreso estimado. Si las corregís (o las confirmás) a mano en
+              Destinos, se recalcula.
+            </span>
+          )}
         </div>
       )}
     </Seccion>
