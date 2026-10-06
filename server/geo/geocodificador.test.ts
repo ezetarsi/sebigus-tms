@@ -5,7 +5,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { openDatabase, type Database } from '../db/client'
 import { silentLogger } from '../log'
 import { partirDireccion, variantesCalle } from './direcciones'
-import { GeocodificadorEncadenado, mismaCalle } from './geocodificador'
+import { dentroDeAmba, GeocodificadorEncadenado, mismaCalle } from './geocodificador'
 
 describe('partirDireccion', () => {
   const casos: [string, Partial<ReturnType<typeof partirDireccion>>][] = [
@@ -101,6 +101,8 @@ const calles: Dir[] = [
   { calle: 'EVA PERON', altura: 1200, lat: -34.58, lng: -58.55, dep: 'General San Martín', prov: '06' },
   // Georef la tiene sólo con el apellido.
   { calle: 'PIRAN', altura: 4500, lat: -34.575, lng: -58.49, dep: 'Comuna 12', prov: '02' },
+  // Zárate y Campana son AMBA (y el mapa vial de OSRM los tiene).
+  { calle: 'JOSE MARTI', altura: 1645, lat: -34.0975, lng: -59.0275, dep: 'Zárate', prov: '06' },
   { calle: 'COLON', altura: 1958, lat: -29.14, lng: -59.26, dep: 'Goya', prov: '18' },
   { calle: 'PERGAMINO', altura: 3751, lat: -34.668, lng: -58.436, dep: 'Comuna 8', prov: '02' },
   { calle: 'PERGAMINO', altura: 3751, lat: -34.9, lng: -58.0, dep: 'La Plata', prov: '06' },
@@ -240,6 +242,15 @@ describe('GeocodificadorEncadenado', () => {
     } finally {
       georefCaido = false
     }
+  })
+
+  it('Zárate y Campana están dentro del AMBA (no quedan para revisar por eso)', async () => {
+    expect(dentroDeAmba(-34.0975, -59.0275)).toBe(true) // Zárate
+    expect(dentroDeAmba(-34.165, -58.959)).toBe(true) // Campana
+    expect(dentroDeAmba(-32.95, -60.65)).toBe(false) // Rosario
+    expect(dentroDeAmba(-35.57, -58.01)).toBe(false) // Chascomús
+    const r = await geo.geocodificar({ texto: 'JOSÉ MARTI 1645, -, ZARATE' })
+    expect(r).toMatchObject({ fuente: 'georef', precision: 'exacta', dudosa: false, departamento: 'Zárate' })
   })
 
   it('buscar devuelve candidatos sin repetir, los del AMBA primero', async () => {

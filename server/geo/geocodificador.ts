@@ -48,9 +48,13 @@ export function normalizarClave(texto: string): string {
     .trim()
 }
 
-/** AMBA ampliado: fuera de esto, un resultado es sospechoso para un reparto. */
+/**
+ * AMBA ampliado: fuera de esto, un resultado es sospechoso para un reparto. Al norte llega hasta
+ * Campana y Zárate (-33.90, como el recorte del mapa vial de OSRM: scripts/osrm/actualizar.sh), que
+ * son partidos del AMBA (PARTIDOS_AMBA).
+ */
 export function dentroDeAmba(lat: number, lng: number): boolean {
-  return lat > -35.4 && lat < -34.2 && lng > -59.3 && lng < -57.8
+  return lat > -35.4 && lat < -33.9 && lng > -59.3 && lng < -57.8
 }
 
 const NOMBRE_PROVINCIA: Record<string, string> = { '02': 'Ciudad Autónoma de Buenos Aires', '06': 'Buenos Aires' }
