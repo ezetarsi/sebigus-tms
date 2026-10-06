@@ -215,6 +215,7 @@ export async function filasDeCostos(db: Executor, f: FiltroCostos): Promise<Fila
         odoo: j.odoo,
         volumen: volumen.get(j.id) ?? volumenVacio(),
         gastos: gastosDe.get(j.id) ?? { peaje: 0, uber: 0, combustible: 0, otros: 0, cantidad: 0 },
+        manuales: j.manuales,
       })),
     )
     .sort((a, b) => a.fecha.localeCompare(b.fecha) || a.inicioMin - b.inicioMin || a.vehiculo.localeCompare(b.vehiculo))
