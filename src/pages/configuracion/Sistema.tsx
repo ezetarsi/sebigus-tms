@@ -118,7 +118,7 @@ export function Sistema() {
             </>
           ) : (
             <>
-              <Insignia>apagada</Insignia> <span className="text-suave">el TMS sólo lee (se prende con ODOO_ESCRITURA=1 en el servidor)</span>
+              <Insignia>apagada</Insignia> <span className="text-suave">el TMS sólo lee (la prende quien administra el servidor)</span>
             </>
           )}
         </Linea>

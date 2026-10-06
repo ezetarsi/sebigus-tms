@@ -433,7 +433,15 @@ function PantallaPlan({ fecha }: { fecha: string }) {
 
   // ── Teclado
   useEffect(() => {
+    // Mientras se arrastra una parada (dnd-kit le pone aria-pressed al asa), las teclas son del arrastre: Escape lo
+    // cancela y nada más, sin soltar el camión elegido. Se mira al arrancar la tecla, porque cuando llega a window
+    // dnd-kit ya la atendió en el documento y el arrastre terminó.
+    let delArrastre = false
+    const antes = () => {
+      delArrastre = !!document.querySelector('[aria-roledescription][aria-pressed="true"]')
+    }
     const f = (e: KeyboardEvent) => {
+      if (e.defaultPrevented || delArrastre) return
       const t = e.target as HTMLElement | null
       if (t?.closest('input, textarea, select, [contenteditable="true"]')) return
       if (document.querySelector('[role="dialog"]')) return
@@ -463,8 +471,12 @@ function PantallaPlan({ fecha }: { fecha: string }) {
         }
       }
     }
+    window.addEventListener('keydown', antes, true)
     window.addEventListener('keydown', f)
-    return () => window.removeEventListener('keydown', f)
+    return () => {
+      window.removeEventListener('keydown', antes, true)
+      window.removeEventListener('keydown', f)
+    }
   }, [plan, propuesta, menu, ubicando, dia, editable, hover, sel, nuevaVueltaSel, optimizarOrden, cambiar])
 
   // Para medir en desarrollo cuánto tarda la pantalla en reflejar un clic (ver data/pruebas).

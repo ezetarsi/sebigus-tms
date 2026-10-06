@@ -12,6 +12,7 @@ import maplibregl, { type LayerSpecification, type Map as MapaML, type SourceSpe
 import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from 'react'
 import { cn } from '@/lib/cn'
 import { suscribirTemaMapa, temaMapaActual } from '@/lib/tema'
+import { creditosEnCastellano } from './creditos'
 
 export const ESTILOS = {
   dark: 'https://tiles.openfreemap.org/styles/dark',
@@ -76,9 +77,10 @@ export function Mapa({
 
   useEffect(() => {
     if (!div.current) return
+    // El estilo va con setStyle y no en el constructor, que no acepta transformStyle: así los créditos del mapa
+    // salen en castellano (ver creditos.ts).
     const m = new maplibregl.Map({
       container: div.current,
-      style: ESTILOS[temaMapaActual()],
       center: centro,
       zoom,
       attributionControl: { compact: true },
@@ -87,6 +89,7 @@ export function Mapa({
       pitchWithRotate: false,
       fadeDuration: 150,
     })
+    m.setStyle(ESTILOS[temaMapaActual()], { transformStyle: creditosEnCastellano })
     m.touchZoomRotate.disableRotation()
     m.addControl(new maplibregl.NavigationControl({ showCompass: false }), 'bottom-right')
     m.on('style.load', () => setEstado((e) => ({ mapa: m, version: e.version + 1 })))
@@ -97,7 +100,7 @@ export function Mapa({
       const t = temaMapaActual()
       if (t === estilo) return
       estilo = t
-      m.setStyle(ESTILOS[t])
+      m.setStyle(ESTILOS[t], { transformStyle: creditosEnCastellano })
     })
     const ro = new ResizeObserver(() => m.resize())
     ro.observe(div.current)

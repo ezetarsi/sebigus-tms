@@ -1,5 +1,7 @@
 @import 'tailwindcss';
-@import 'maplibre-gl/dist/maplibre-gl.css';
+/* MapLibre va en una capa, debajo de las utilidades: suelto les ganaba siempre a las clases de Tailwind, y los
+   controles del mapa de Planificar no subían por encima de la línea de tiempo (tapaba Alejar y los créditos). */
+@import 'maplibre-gl/dist/maplibre-gl.css' layer(components);
 
 /*
  * Marca Sebigus (web_brand_color de Odoo): magenta #df1484 es el color de marca (el único que aguanta
@@ -72,6 +74,15 @@
 /* Interfaz oscura sobre el mapa claro (lib/tema: data-mapa): el vidrio más tupido, que el blanco del mapa no lo lave. */
 [data-theme='dark'][data-mapa='light'] {
   --t-vidrio: rgb(27 29 38 / 0.92);
+}
+
+/* Lo que va pintado directo sobre el mapa, sin vidrio (los créditos), sigue al tema del MAPA, que puede no ser
+   el de la interfaz: gris oscuro sobre el claro, gris claro sobre el oscuro. */
+[data-mapa='light'] {
+  --t-sobre-mapa: #5d5466;
+}
+[data-mapa='dark'] {
+  --t-sobre-mapa: #a9abb9;
 }
 
 html,
@@ -150,8 +161,24 @@ h3,
   font-size: 10px;
   opacity: 0.6;
 }
-[data-theme='dark'] .maplibregl-ctrl-attrib a {
-  color: #a9abb9;
+/* Los créditos: el texto suelto ("Datos de") y los enlaces, del color del tema del mapa (el negro de MapLibre no se
+   veía en el oscuro). */
+.maplibregl-ctrl.maplibregl-ctrl-attrib,
+.maplibregl-ctrl-attrib a {
+  color: var(--t-sobre-mapa, var(--t-suave));
+}
+/* Y el botón (i) que los muestra u oculta, del mismo color: el de MapLibre es un círculo negro. Va en un ::before
+   con máscara para no teñir el anillo de foco. */
+.maplibregl-ctrl-attrib .maplibregl-ctrl-attrib-button {
+  background: transparent !important;
+}
+.maplibregl-ctrl-attrib .maplibregl-ctrl-attrib-button::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: var(--t-sobre-mapa, var(--t-suave));
+  mask: url("data:image/svg+xml;charset=utf-8,%3Csvg xmlns='http://www.w3.org/2000/svg' width='24' height='24' fill-rule='evenodd' viewBox='0 0 20 20'%3E%3Cpath d='M4 10a6 6 0 1 0 12 0 6 6 0 1 0-12 0m5-3a1 1 0 1 0 2 0 1 1 0 1 0-2 0m0 3a1 1 0 1 1 2 0v3a1 1 0 1 1-2 0'/%3E%3C/svg%3E")
+    center / 24px no-repeat;
 }
 .maplibregl-popup-content {
   background: var(--t-superficie) !important;
