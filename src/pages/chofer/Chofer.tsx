@@ -16,6 +16,7 @@ import { duracion, hhmm } from '@shared/tiempo'
 import { estaCerrada, metrosEntre, type MiJornada, type OpChofer, type ParadaChofer } from '@shared/chofer'
 import { guardar, leer } from './almacen'
 import { cola, pausaDe, rechazadasDeVerdad, useCola, type EstadoCola } from './cola'
+import { direccionLegible } from './destino'
 import { esSinConexion, esSinSesion, guardarSesion, leerSesion, nuevoId, pedir, type Sesion } from './conexion'
 import { aplicarOp, enEspera, fusionar, hastaDeJornada, numeroDe, paradaActual, progreso, rastreoActivo, todasLasParadas, vuelveACargar } from './estado'
 import { HojaEntrega, HojaGastos, HojaNoPude } from './Formularios'
@@ -550,7 +551,7 @@ function HojaDetalleParada({
         <div className="space-y-4">
           <div>
             <h3 className="font-display text-2xl font-bold">{p.destino.nombre}</h3>
-            <div className="text-lg text-suave">{p.destino.direccion}</div>
+            <div className="text-lg text-suave">{direccionLegible(p.destino.direccion, p.destino.localidad)}</div>
           </div>
           <div className="rounded-2xl border-2 border-borde bg-superficie p-4 text-lg">
             {p.estado === 'no_entregada' ? 'No se entregó' : p.estado === 'parcial' ? 'Entrega parcial' : 'Entregada'}

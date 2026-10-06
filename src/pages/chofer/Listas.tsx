@@ -7,6 +7,7 @@ import { entero } from '@/lib/formato'
 import { hhmm } from '@shared/tiempo'
 import { textoMotivo, type MiJornada, type OpChofer, type ParadaChofer } from '@shared/chofer'
 import type { ItemCola } from './almacen'
+import { direccionLegible } from './destino'
 import { cola, esperaConfirmacion, pausaDe, rechazadasDeVerdad, type EstadoCola } from './cola'
 import { pesosExactos } from './numeros'
 import { fmtBultos, horaDe } from './TarjetaParada'
@@ -53,7 +54,7 @@ export function HojaParadas({ j, abierta, alCerrar, alElegir }: { j: MiJornada; 
                       </span>
                       <span className="min-w-0 flex-1">
                         <span className="block truncate text-lg leading-tight font-bold">{p.destino.nombre}</span>
-                        <span className="block truncate text-base text-suave">{p.destino.direccion}</span>
+                        <span className="block truncate text-base text-suave">{direccionLegible(p.destino.direccion, p.destino.localidad)}</span>
                         <span className="mt-1 flex flex-wrap items-center gap-2 text-sm">
                           <span className={cn('rounded-full px-2 py-0.5 font-bold', e.clase)}>{e.texto}</span>
                           <span className="numeros text-suave">{fmtBultos(p.bultos)}</span>

@@ -3,12 +3,13 @@
  * que pasó (Llegué → Entregué / No pude).
  */
 import { CheckCircle2, ChevronDown, Clock, FileText, MapPin, Navigation, Package, Phone, Store, TriangleAlert, Warehouse, XCircle } from 'lucide-react'
-import { useState } from 'react'
+import { useState, type ReactNode } from 'react'
 import { cn } from '@/lib/cn'
 import { hhmm } from '@shared/tiempo'
 import { minutoDelPlan, type MiJornada, type ParadaChofer } from '@shared/chofer'
+import { direccionLegible, direccionParaBuscar, telefonosDe } from './destino'
 import { fmtBultos } from './numeros'
-import { BotonGrande, Dato } from './ui'
+import { BotonGrande, Dato, Hoja } from './ui'
 
 export { fmtBultos }
 
@@ -27,7 +28,7 @@ export function enlacesNavegar(lat: number | null, lng: number | null, direccion
   }
 }
 
-export function BotonesNavegar({ lat, lng, direccion, telefono }: { lat: number | null; lng: number | null; direccion: string; telefono?: string | null }) {
+export function BotonesNavegar({ lat, lng, direccion, telefono, nombre }: { lat: number | null; lng: number | null; direccion: string; telefono?: string | null; nombre?: string }) {
   const e = enlacesNavegar(lat, lng, direccion)
   const clase = 'flex h-14 flex-1 items-center justify-center gap-2 rounded-2xl border-2 border-borde bg-superficie text-lg font-bold active:scale-[0.97]'
   return (
@@ -38,12 +39,48 @@ export function BotonesNavegar({ lat, lng, direccion, telefono }: { lat: number 
       <a href={e.waze} target="_blank" rel="noopener noreferrer" className={clase}>
         <Navigation className="size-5 text-celeste" /> Waze
       </a>
-      {telefono && (
-        <a href={`tel:${telefono.replace(/[^\d+]/g, '')}`} className="flex size-14 shrink-0 items-center justify-center rounded-2xl border-2 border-borde bg-superficie active:scale-[0.97]" aria-label="Llamar">
-          <Phone className="size-5 text-verde" />
-        </a>
-      )}
+      <BotonLlamar telefono={telefono} nombre={nombre} className="flex size-14 shrink-0 items-center justify-center rounded-2xl border-2 border-borde bg-superficie active:scale-[0.97]">
+        <Phone className="size-5 text-verde" />
+      </BotonLlamar>
     </div>
+  )
+}
+
+/**
+ * Llamar al destino. En Odoo el teléfono suele traer dos o tres números juntos ("4941-0763 / 11 3158-9100"):
+ * con uno solo llama directo; con varios, el chofer elige a cuál.
+ */
+export function BotonLlamar({ telefono, nombre, className, children }: { telefono?: string | null; nombre?: string; className: string; children: ReactNode }) {
+  const [elegir, setElegir] = useState(false)
+  const numeros = telefonosDe(telefono)
+  if (!numeros.length) return null
+  if (numeros.length === 1)
+    return (
+      <a href={`tel:${numeros[0].tel}`} className={className} aria-label={`Llamar al ${numeros[0].ver}`}>
+        {children}
+      </a>
+    )
+  return (
+    <>
+      <button type="button" onClick={() => setElegir(true)} className={className} aria-label={`Llamar (${numeros.length} números)`}>
+        {children}
+      </button>
+      <Hoja abierta={elegir} alCerrar={() => setElegir(false)} titulo="¿A qué número llamás?" subtitulo={nombre}>
+        <div className="space-y-2 pb-2">
+          {numeros.map((t) => (
+            <a
+              key={t.tel}
+              href={`tel:${t.tel}`}
+              onClick={() => setElegir(false)}
+              className="flex h-16 items-center gap-3 rounded-2xl border-2 border-borde bg-superficie px-4 font-display text-xl font-bold active:scale-[0.98]"
+            >
+              <Phone className="size-6 shrink-0 text-verde" />
+              <span className="numeros">{t.ver}</span>
+            </a>
+          ))}
+        </div>
+      </Hoja>
+    </>
   )
 }
 
@@ -96,10 +133,7 @@ export function TarjetaParada({
         </h2>
         <div className="mt-1 flex items-start gap-1.5 text-lg leading-snug text-suave">
           <MapPin className="mt-1 size-5 shrink-0" />
-          <span>
-            {p.destino.direccion}
-            {p.destino.localidad && !p.destino.direccion.toLowerCase().includes(p.destino.localidad.toLowerCase()) ? ` · ${p.destino.localidad}` : ''}
-          </span>
+          <span>{direccionLegible(p.destino.direccion, p.destino.localidad)}</span>
         </div>
       </div>
 
@@ -129,7 +163,7 @@ export function TarjetaParada({
 
       {p.remitos.length > 0 && (
         <div>
-          <button onClick={() => setVerRemitos((v) => !v)} className="flex items-center gap-1 py-1 text-base font-semibold text-celeste">
+          <button onClick={() => setVerRemitos((v) => !v)} aria-expanded={verRemitos} className="-ml-1 flex min-h-12 items-center gap-1 px-1 text-base font-semibold text-celeste">
             <ChevronDown className={cn('size-5 transition-transform', verRemitos && 'rotate-180')} /> {verRemitos ? 'Ocultar remitos' : 'Ver remitos'}
           </button>
           {verRemitos && (
@@ -146,7 +180,9 @@ export function TarjetaParada({
         </div>
       )}
 
-      {!enDestino && <BotonesNavegar lat={p.destino.lat} lng={p.destino.lng} direccion={p.destino.direccion} telefono={p.destino.telefono} />}
+      {!enDestino && (
+        <BotonesNavegar lat={p.destino.lat} lng={p.destino.lng} direccion={direccionParaBuscar(p.destino.direccion, p.destino.localidad)} telefono={p.destino.telefono} nombre={p.destino.nombre} />
+      )}
 
       <div className="space-y-2 pt-1">
         {enDestino ? (
@@ -157,18 +193,16 @@ export function TarjetaParada({
             <BotonGrande variante="contorno" chico icono={<XCircle className="size-6 text-rojo" />} onClick={alNoPude}>
               No pude entregar
             </BotonGrande>
-            {p.destino.telefono && (
-              <a href={`tel:${p.destino.telefono.replace(/[^\d+]/g, '')}`} className="flex items-center justify-center gap-2 py-1 text-base font-semibold text-celeste">
-                <Phone className="size-4" /> Llamar al cliente
-              </a>
-            )}
+            <BotonLlamar telefono={p.destino.telefono} nombre={p.destino.nombre} className="flex min-h-12 w-full items-center justify-center gap-2 text-base font-semibold text-celeste">
+              <Phone className="size-4" /> Llamar al cliente
+            </BotonLlamar>
           </>
         ) : (
           <>
             <BotonGrande icono={<MapPin className="size-7" />} onClick={alLlegar}>
               Llegué
             </BotonGrande>
-            <button onClick={alNoPude} className="w-full py-2 text-base font-semibold text-suave underline-offset-4 active:underline">
+            <button onClick={alNoPude} className="min-h-12 w-full py-2 text-base font-semibold text-suave underline-offset-4 active:underline">
               No puedo llegar / no pude entregar
             </button>
           </>
