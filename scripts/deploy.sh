@@ -9,7 +9,8 @@
 # Compila y prueba acá, sube el paquete (web + servidor + migraciones), hace un pg_dump de la base, instala las
 # dependencias en una carpeta nueva, cambia de versión y reinicia. Las migraciones las aplica el TMS al arrancar.
 # Si la versión nueva no arranca, vuelve sola a la anterior (la base NO se restaura sola: las migraciones suman
-# columnas y tablas y la versión anterior anda igual; el comando para volverla atrás queda impreso).
+# columnas y tablas y la versión anterior anda igual; si hiciera falta, queda impreso el comando para volverla al
+# respaldo: sudo /opt/tms/restaurar.sh <respaldo>).
 #
 # Variables: TMS_HOST (admin@191.239.245.105), TMS_KEY (~/.ssh/id_ed25519), SIN_TESTS=1 (saltea los tests),
 # TMS_PERMITIR_PGLITE=1 (deja arrancar sin DATABASE_URL, con la base embebida en /mnt/datos/tms/data: sólo pruebas).
@@ -107,8 +108,9 @@ else
   if [ -d $R/app.old ]; then
     sudo -n mv $R/app.old $R/app
     if [ -n "$PGBK" ]; then
-      echo "  La base quedó como la dejó la versión nueva. Si hiciera falta volverla atrás:" >&2
-      echo "    sudo systemctl stop tms && sudo -u tms pg_restore --clean --if-exists --no-owner -d \"$URL\" $PGBK && sudo systemctl start tms" >&2
+      echo "  La base quedó como la dejó la versión nueva (la anterior anda igual). Si hiciera falta volverla al respaldo" >&2
+      echo "  de antes del deploy (arma una base nueva con el respaldo, la cambia por la actual y reinicia el TMS):" >&2
+      echo "    sudo /opt/tms/restaurar.sh $PGBK" >&2
     fi
     sudo -n systemctl start tms.service
     if esperar; then echo "  La versión anterior ($ANTES) quedó andando." >&2

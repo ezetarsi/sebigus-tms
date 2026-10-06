@@ -38,7 +38,7 @@ servidor a mano, actualizarlo acá.
 ### 1. Preparar el servidor — `bash scripts/preparar-servidor.sh`
 
 Usuario `tms`, `/opt/tms` (Node, `.env` desde [`.env.ejemplo`](../.env.ejemplo), `cargar-variable.sh`, `usuarios.sh`,
-`respaldo.sh`), `/mnt/datos/tms` y las unidades de systemd (`tms.service` queda instalado pero no habilitado: lo
+`respaldo.sh`, `restaurar.sh`), `/mnt/datos/tms` y las unidades de systemd (`tms.service` queda instalado pero no habilitado: lo
 habilita el primer deploy). No toca nginx, ni la base, ni la app. Repetirlo no rompe nada y **no pisa** un `.env`
 que ya exista.
 
@@ -177,7 +177,7 @@ siguen andando: `scripts/conservar-assets.sh` copia a la versión nueva **todos*
 pestaña abierta hace semanas), la web se recarga sola una vez y queda en la versión nueva. Si la versión nueva no
 arranca en 60 s, **vuelve sola a la anterior** y muestra las últimas líneas del log. La base no se restaura sola
 (las migraciones suman tablas y columnas; la versión anterior anda igual): el comando para volverla atrás queda
-impreso.
+impreso (`sudo /opt/tms/restaurar.sh <respaldo>`, ver abajo).
 
 ## Comprobar que anda
 
@@ -196,12 +196,15 @@ el arranque dice `Mapa vial: osrm`), y En vivo tiene que actualizarse solo, al i
 
 - **Una versión de la app**: `scripts/deploy.sh` vuelve sola si la nueva no arranca. Para volver a mano a una versión
   anterior: `git checkout <commit>` en la PC y `bash scripts/deploy.sh` de nuevo.
-- **La base**: con el servicio parado,
+- **La base**:
   ```bash
-  sudo systemctl stop tms
-  sudo -u tms pg_restore --clean --if-exists --no-owner -d "postgresql://tms@/tms?host=/var/run/postgresql" /mnt/datos/tms/respaldos/<archivo>.dump
-  sudo systemctl start tms
+  sudo /opt/tms/restaurar.sh /mnt/datos/tms/respaldos/<archivo>.dump
   ```
+  Arma una base **nueva** con el respaldo (en una sola transacción: si falla, no cambia nada), frena el TMS, guarda la
+  base en uso como `tms_antes_<fecha>`, pone la restaurada en su lugar y vuelve a arrancar. Cuando todo anda:
+  `sudo -u postgres dropdb tms_antes_<fecha>`. **No** usar `pg_restore --clean` sobre la base en uso: sólo borra lo
+  que está en el respaldo, así que las tablas y claves foráneas que sumó una migración más nueva quedan, los DROP
+  fallan y sale una mezcla de datos nuevos y viejos (y pg_restore termina con error).
   Los respaldos: `deploy-*.dump` (antes de cada deploy) y `cada-hora/tms-*.dump`.
 - **El mapa vial**: `/mnt/datos/tms/osrm/versiones/` guarda la versión en uso y la anterior;
   `sudo ln -sfn versiones/<fecha> /mnt/datos/tms/osrm/actual && sudo systemctl restart osrm`.
@@ -240,6 +243,7 @@ actualización y su `.env`, unos KB): OSRM no instala paquetes. `tms.service` y 
 | `infra/servidor/cargar-variable.sh` | `/opt/tms/cargar-variable.sh` |
 | `infra/servidor/usuarios.sh` | `/opt/tms/usuarios.sh` |
 | `infra/servidor/respaldo.sh` | `/opt/tms/respaldo.sh` |
+| `infra/servidor/restaurar.sh` | `/opt/tms/restaurar.sh` |
 | `infra/systemd/tms.service`, `tms-respaldo.{service,timer}` | `/etc/systemd/system/` |
 | `infra/nginx/tms.conf` | `/etc/nginx/sites-available/tms` (+ enlace en `sites-enabled`) |
 | `infra/nginx/pronto.html` | `/var/www/tms/pronto.html` |

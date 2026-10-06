@@ -8,7 +8,7 @@
 #     y verifica el SHA-256)
 #   - /mnt/datos/tms/{data,archivos,respaldos} (disco de datos de 1 TB; el del sistema tiene 30 GB)
 #   - /opt/tms/.env desde .env.ejemplo si no existe (600, del usuario tms). Si existe, NO lo toca.
-#   - /opt/tms/cargar-variable.sh, /opt/tms/respaldo.sh y /opt/tms/usuarios.sh
+#   - /opt/tms/cargar-variable.sh, /opt/tms/respaldo.sh, /opt/tms/restaurar.sh y /opt/tms/usuarios.sh
 #   - tms.service, tms-respaldo.service y tms-respaldo.timer (habilita el timer; el servicio lo habilita el deploy)
 #
 # Qué NO hace: nginx ni certificados (ver docs/deploy.md), la base (scripts/crear-base.sh), la app (scripts/deploy.sh).
@@ -81,6 +81,7 @@ chmod 600 /opt/tms/.env
 echo "› Scripts del servidor"
 install -m 755 -o root -g root "$ORIGEN/infra/servidor/cargar-variable.sh" /opt/tms/cargar-variable.sh
 install -m 755 -o root -g root "$ORIGEN/infra/servidor/respaldo.sh" /opt/tms/respaldo.sh
+install -m 755 -o root -g root "$ORIGEN/infra/servidor/restaurar.sh" /opt/tms/restaurar.sh
 install -m 755 -o root -g root "$ORIGEN/infra/servidor/usuarios.sh" /opt/tms/usuarios.sh
 
 echo "› systemd"

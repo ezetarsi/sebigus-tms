@@ -31,6 +31,21 @@ describe('scripts del servidor', () => {
     }
   })
 
+  it('volver la base atrás: nunca pg_restore --clean sobre la base en uso, sino una base nueva en una transacción', () => {
+    for (const f of ['scripts/deploy.sh', 'infra/servidor/respaldo.sh', 'infra/servidor/restaurar.sh', 'docs/deploy.md']) {
+      const recomendado = leer(f)
+        .split('\n')
+        .filter((l) => /pg_restore\b.*--clean/.test(l) && !/\bNO\b|\*\*No\*\*/.test(l))
+      expect(recomendado, f).toEqual([])
+    }
+    const restaurar = codigo('infra/servidor/restaurar.sh')
+    expect(restaurar).toMatch(/create database \$NUEVA/)
+    expect(restaurar).toMatch(/pg_restore --no-owner --exit-on-error --single-transaction/)
+    expect(restaurar).toMatch(/alter database tms rename to \$ANTES/)
+    expect(codigo('scripts/deploy.sh')).toContain('sudo /opt/tms/restaurar.sh $PGBK')
+    expect(codigo('infra/servidor/preparar.sh')).toContain('/opt/tms/restaurar.sh')
+  })
+
   it('el deploy conserva los archivos de la versión en uso sin mirar cuándo se compilaron', () => {
     const deploy = codigo('scripts/deploy.sh')
     expect(deploy).toContain('scripts/conservar-assets.sh')
