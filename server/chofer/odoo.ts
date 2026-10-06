@@ -7,7 +7,11 @@
  *  - Cada escritura manda el estado de ese momento (lo lee de la base), así que dos marcas seguidas de la misma
  *    parada ("No pude" y enseguida "Entregué") nunca llegan a Odoo al revés: la última que se escribe es la vigente.
  *  - Si Odoo falla (caído, timeout, clave vencida, la citación todavía no existe), se reintenta con espera creciente.
- *    Mientras tanto lo que sigue de ESA jornada espera (el cierre no pasa antes que sus entregas); las demás siguen.
+ *    Mientras tanto espera sólo lo que depende de eso: lo que sigue de ESA parada, y el cierre de su jornada (no pasa
+ *    antes que sus entregas). Las otras paradas del camión y las demás jornadas siguen. Si Odoo falla 3 veces seguidas
+ *    en una pasada (está caído), lo demás queda para la próxima en vez de esperar un timeout por cada una.
+ *  - Lo que Odoo no va a aceptar nunca (el remito o la citación no existen, la citación está cancelada) no se
+ *    reintenta: queda fallido enseguida (`odoo.escritura_rechazada`) y no frena nada.
  *  - Las fallas quedan en la bitácora (`odoo.escritura_fallida`, y `odoo.escritura_abandonada` si no salió en días).
  */
 import { asc, eq, inArray, isNull } from 'drizzle-orm'
@@ -64,30 +68,42 @@ export function escribirPendientesEnOdoo(ctx: Contexto): Promise<number> {
   return estado.tarea
 }
 
+/** Fallas de Odoo seguidas en una pasada a partir de las cuales se la corta (Odoo está caído). */
+const CAIDAS_SEGUIDAS = 3
+
 async function unaPasada(ctx: Contexto): Promise<number> {
   const db = ctx.database.db
   if (!escribeEnOdoo(ctx)) return 0 // apagaron la escritura: lo anotado espera a que se prenda
   const pendientes = await db.select().from(escriturasOdoo).where(isNull(escriturasOdoo.hecho)).orderBy(asc(escriturasOdoo.id)).limit(500)
   const ahora = Date.now()
-  /** Jornadas con algo anterior que todavía no salió: lo que sigue de ellas espera. */
-  const frenadas = new Set<number>()
+  /** Lo que tiene algo anterior que todavía no salió (una parada, o el cierre de una jornada): lo que sigue espera. */
+  const frenadas = new Set<string>()
+  /** Jornadas con una parada anotada antes que todavía no salió: su cierre espera. */
+  const conParadaPendiente = new Set<number>()
   const hechas = new Set<number>()
   let escritas = 0
+  let caidas = 0
   for (const e of pendientes) {
     if (seEstaCerrando(ctx)) break
-    if (hechas.has(e.id) || frenadas.has(e.jornadaId)) continue
-    if (e.proximo.getTime() > ahora) {
-      frenadas.add(e.jornadaId)
+    const clave = e.tipo === 'parada' ? `p${e.paradaId}` : `c${e.jornadaId}`
+    const esperar = () => {
+      frenadas.add(clave)
+      if (e.tipo === 'parada') conParadaPendiente.add(e.jornadaId)
+    }
+    if (hechas.has(e.id)) continue
+    if (frenadas.has(clave) || (e.tipo === 'cierre' && conParadaPendiente.has(e.jornadaId)) || e.proximo.getTime() > ahora) {
+      esperar()
       continue
     }
     let r: ResultadoOdoo
     try {
       r = e.tipo === 'parada' ? await registrarParadaEnOdoo(ctx, e.paradaId!) : await cerrarJornadaEnOdoo(ctx, e.jornadaId)
     } catch (err) {
-      r = { escrito: false, motivo: mensaje(err), reintentar: true }
+      r = { escrito: false, motivo: mensaje(err), reintentar: true, caido: true }
     }
     const intentos = e.intentos + 1
     const entidad = e.tipo === 'parada' ? { entidad: 'parada', entidadId: String(e.paradaId) } : { entidad: 'jornada', entidadId: String(e.jornadaId) }
+    const que = e.tipo === 'parada' ? `la entrega de la parada ${e.paradaId}` : `el cierre de la jornada ${e.jornadaId}`
     if (r.reintentar) {
       const abandonar = intentos >= MAX_INTENTOS || ahora - e.creado.getTime() > MAX_EDAD_MS
       const espera = ESPERAS_ODOO_MS[Math.min(intentos - 1, ESPERAS_ODOO_MS.length - 1)]
@@ -103,20 +119,25 @@ async function unaPasada(ctx: Contexto): Promise<number> {
           datos: { tipo: e.tipo, motivo: r.motivo ?? null, intentos },
         })
       }
-      const que = e.tipo === 'parada' ? `la entrega de la parada ${e.paradaId}` : `el cierre de la jornada ${e.jornadaId}`
       if (abandonar) ctx.log.error(`Odoo: dejé de intentar escribir ${que} (${intentos} intentos)`, r.motivo)
       else ctx.log.warn(`Odoo: no pude escribir ${que}; reintento en ${Math.round(espera / 1000)} s`, r.motivo)
-      if (!abandonar) frenadas.add(e.jornadaId)
+      if (!abandonar) esperar()
+      if (r.caido && ++caidas >= CAIDAS_SEGUIDAS) break
       continue
     }
-    // Salió (o no había nada que escribir: sin remitos de Odoo). Mandó el estado de ahora, así que también quedan
-    // hechas las otras pendientes de lo mismo que se anotaron antes de leerlo.
+    caidas = 0
+    // Salió, no había nada que escribir (sin remitos de Odoo), u Odoo lo rechazó para siempre. Mandó el estado de
+    // ahora, así que también quedan hechas las otras pendientes de lo mismo que se anotaron antes de leerlo.
     const mismas = pendientes.filter((x) => !hechas.has(x.id) && x.tipo === e.tipo && x.jornadaId === e.jornadaId && x.paradaId === e.paradaId).map((x) => x.id)
     await db
       .update(escriturasOdoo)
       .set({ hecho: new Date(), intentos, error: r.escrito ? null : (r.motivo ?? null) })
       .where(inArray(escriturasOdoo.id, mismas))
     for (const id of mismas) hechas.add(id)
+    if (r.definitivo) {
+      await db.insert(eventos).values({ jornadaId: e.jornadaId, tipo: 'odoo.escritura_rechazada', ...entidad, datos: { tipo: e.tipo, motivo: r.motivo ?? null, intentos } })
+      ctx.log.error(`Odoo rechazó ${que} y no se va a reintentar`, r.motivo)
+    }
     escritas++
   }
   return escritas
