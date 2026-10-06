@@ -379,11 +379,26 @@ export class SincroPlan {
     if (this.editable && (this.foto.conflicto || this.sucio())) throw new Error(SIN_GUARDAR)
   }
 
-  /** El guardado en sí: corre dentro de la cola. `reintento` es el único reintento de una pantalla cerrada. */
-  private async guardarAhora(o: { reintento?: boolean } = {}): Promise<void> {
+  /**
+   * Vuelve a guardar la asignación aunque el servidor ya la tenga, para que recalcule y guarde las
+   * ETAs y el dibujo (cambiaron los puntos o los tiempos de viaje). Si hay cambios sin guardar no
+   * hace falta: el próximo guardado recalcula todo igual.
+   */
+  recalcular(): Promise<void> {
+    return this.encolar(async () => {
+      if (this.sucio()) return
+      await this.guardarAhora({ forzar: true })
+    })
+  }
+
+  /**
+   * El guardado en sí: corre dentro de la cola. Con `forzar` se manda aunque no haya cambios;
+   * `reintento` es el único reintento de una pantalla cerrada.
+   */
+  private async guardarAhora(o: { forzar?: boolean; reintento?: boolean } = {}): Promise<void> {
     if (!this.editable || this.foto.conflicto) return
     const asig = limpia(this.foto.hist.presente)
-    if (iguales(asig, this.guardadoServidor)) {
+    if (!o.forzar && iguales(asig, this.guardadoServidor)) {
       this.poner({ guardado: this.estadoGuardado() })
       return
     }

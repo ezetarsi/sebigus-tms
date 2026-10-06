@@ -537,6 +537,39 @@ describe('al irse a otra fecha o sección (pantalla cerrada)', () => {
   })
 })
 
+describe('recalcular (ETAs viejas en lo guardado)', () => {
+  it('vuelve a mandar la misma asignación para que el servidor rehaga las ETAs, sin conflicto', async () => {
+    const { srv, s } = await crear((x) => {
+      x.asignacion = [{ jornadaId: 1, vueltas: [[{ destinoId: 10, fija: false, ordenFijo: false }]] }]
+    })
+    await s.recalcular()
+    expect(srv.cuantos('PUT')).toBe(1)
+    expect(srv.version).toBe(2)
+    expect(s.versionActual).toBe(2)
+    expect(s.obtener().guardado).toBe('guardado')
+    expect(s.obtener().conflicto).toBeNull()
+  })
+
+  it('con cambios sin guardar no manda nada aparte (el guardado normal recalcula todo)', async () => {
+    const { srv, s } = await crear()
+    sumarA(s, 1, 10)
+    await s.recalcular()
+    expect(srv.cuantos('PUT')).toBe(0)
+    await esperar(700)
+    expect(srv.cuantos('PUT')).toBe(1)
+  })
+
+  it('si otro guardó antes, no insiste (su guardado ya recalculó)', async () => {
+    const { srv, s } = await crear()
+    srv.otroGuarda([{ jornadaId: 2, vueltas: [[{ destinoId: 11 }]] }])
+    await s.recalcular()
+    await esperar(10_000)
+    expect(srv.cuantos('PUT')).toBe(1)
+    expect(s.obtener().conflicto).toBeNull()
+    expect(enPantalla(s)).toEqual({ 1: [], 2: [[11]] })
+  })
+})
+
 describe('propuesta del optimizador', () => {
   const propuesta = (asignacion: Asig) => ({ modo: 'completar' as const, asignacion, antes: {} as never, despues: {} as never, sinAsignar: [], ms: 1, iteraciones: 1 })
 

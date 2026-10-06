@@ -90,10 +90,10 @@ export function Planificar() {
 }
 
 function PantallaPlan({ fecha }: { fecha: string }) {
-  const plan = usePlan(fecha)
+  const { puedeEditar } = useSesion()
+  const plan = usePlan(fecha, { puedeEditar })
   const zona = useZona().datos?.zona
   const { dia, propuesta } = plan
-  const { puedeEditar } = useSesion()
   const [sugiriendo, setSugiriendo] = useState(false)
   // Mientras se piensa una propuesta o se la mira, la asignación no se toca (la propuesta es sobre lo que había).
   const editable = plan.editable && puedeEditar && !propuesta && !sugiriendo

@@ -294,6 +294,29 @@ export function planesGuardados(dia: Pick<PlanDia, 'jornadas' | 'paradas'>, vist
   return salida
 }
 
+/** Lo que imprime la hoja de ruta de un plan (ETAs, salidas y regresos de cada vuelta, fin, metros), redondeado. */
+function firmaHoja(p: JornadaPlan): string {
+  const r = Math.round
+  return JSON.stringify([
+    r(p.inicio),
+    r(p.fin),
+    r(p.metros),
+    p.vueltas.map((v) => [r(v.salida), v.regreso == null ? null : r(v.regreso), v.paradas.map((x) => [x.id, r(x.llegada), r(x.salida)])]),
+  ])
+}
+
+/**
+ * Las jornadas cuyo plan guardado (`guardados`, de planesGuardados: lo que imprime la hoja de ruta)
+ * ya no da lo mismo que la cuenta de ahora (`calculados`): se movió el depósito o un pin, cambiaron
+ * los parámetros o se guardó con el mapa vial caído.
+ */
+export function planesDesactualizados(guardados: Map<number, JornadaPlan>, calculados: Map<number, JornadaPlan>): number[] {
+  return [...guardados].filter(([id, g]) => {
+    const c = calculados.get(id)
+    return c != null && firmaHoja(c) !== firmaHoja(g)
+  }).map(([id]) => id)
+}
+
 /** El plan de una jornada como lo guarda el servidor: con el id de la parada en vez del destino. */
 export function planConIdsDeParada(plan: JornadaPlan, jornadaId: number, paradas: Pick<ParadaDia, 'id' | 'jornadaId' | 'destinoId'>[]): JornadaPlan {
   const parada = new Map(paradas.filter((p) => p.jornadaId === jornadaId).map((p) => [String(p.destinoId), String(p.id)]))

@@ -11,15 +11,19 @@
  * La matriz y el dibujo por calle valen para las COORDENADAS con las que se pidieron: si se corrige
  * un pin o se mueve el depósito, se vuelven a pedir solos. Si la matriz es una estimación en línea
  * recta (el mapa vial no respondió) o no se pudo calcular, se dice y se vuelve a pedir sola.
+ *
+ * Si lo guardado (las ETAs que imprime la hoja de ruta) ya no da lo mismo que la cuenta de ahora, el
+ * borrador se vuelve a guardar para que el servidor lo recalcule.
  */
 import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { toast } from 'sonner'
 import type { JornadaPlan } from '@shared/optimizador/tipos'
 import { contextoEvaluacion, evaluarAsignacionDia, resumir, vuelveAlDeposito } from '@shared/planes/armar'
 import type { GeometriaVuelta, MatrizPlan, ResumenPlan } from '@shared/planes/tipos'
+import { fechaBA } from '@shared/tiempo'
 import { api } from '@/lib/api'
 import { ID_PESTANA, useVivo } from '@/lib/vivo'
-import { claveDibujo, estadoTiempos, firmaPuntos, leerClaveVuelta, matrizVigente, planesGuardados, reintentarTiempos, ubicaciones, type EstadoMatriz, type FirmaPuntos, type Ubicacion } from './modelo'
+import { claveDibujo, estadoTiempos, firmaPuntos, leerClaveVuelta, matrizVigente, planesDesactualizados, planesGuardados, reintentarTiempos, ubicaciones, type EstadoMatriz, type FirmaPuntos, type Ubicacion } from './modelo'
 import { SincroPlan, type Metodo } from './sincro'
 
 export type { EstadoGuardado } from './sincro'
@@ -30,6 +34,9 @@ const REINTENTO_DIBUJO_MS = 30_000
 
 /** Cada cuánto se vuelve a pedir la matriz mientras es una estimación o no se pudo calcular. */
 const REINTENTO_MATRIZ_MS = 45_000
+
+/** Cuánto se espera a que se asiente la pantalla antes de volver a guardar un plan con ETAs viejas. */
+const ESPERA_RECALCULO_MS = 1500
 
 /**
  * Lo que todavía escribe la pantalla anterior de cada fecha (al irse, guarda lo pendiente). Una
@@ -49,7 +56,7 @@ export function pedir<T>(ruta: string, metodo: Metodo = 'GET', body?: unknown): 
 
 const avisos = { info: (t: string) => toast.info(t), aviso: (t: string) => toast.warning(t), error: (t: string) => toast.error(t) }
 
-export function usePlan(fecha: string) {
+export function usePlan(fecha: string, { puedeEditar = false }: { puedeEditar?: boolean } = {}) {
   const [sincro] = useState(() => {
     const anterior = escribiendo.get(fecha)
     const despuesDe = anterior && Promise.race([anterior, new Promise<void>((listo) => setTimeout(listo, ESPERA_ANTERIOR_MS))])
@@ -250,6 +257,24 @@ export function usePlan(fecha: string) {
     ultimaMedicion.current = performance.now() - t0
     return r
   }, [cx, vista, dia])
+
+  // Lo guardado (las ETAs que imprime la hoja de ruta, el fin, los km) ya no da lo mismo que la cuenta
+  // de ahora: se movió el depósito o un pin, cambiaron los parámetros, o se guardó con el mapa vial
+  // caído. Se vuelve a guardar el borrador para que el servidor lo recalcule. Sólo con tiempos de
+  // verdad para estos mismos puntos, sin nada pendiente, y una vez por matriz (si igual no
+  // coincidiera, no insiste).
+  const recalculadoCon = useRef<MatrizPlan | null>(null)
+  useEffect(() => {
+    if (!puedeEditar || !dia || dia.plan.estado !== 'borrador' || dia.plan.fecha < fechaBA()) return
+    if (!matriz || matriz.estimada || recalculadoCon.current === matriz || !matrizVigente(matriz, firmaMatriz.current, firmaPuntos(dia))) return
+    if (propuesta || conflicto || guardado !== 'guardado') return
+    if (!planesDesactualizados(planesGuardados(dia, vista), planes).length) return
+    const t = setTimeout(() => {
+      recalculadoCon.current = matriz
+      void sincro.recalcular()
+    }, ESPERA_RECALCULO_MS)
+    return () => clearTimeout(t)
+  }, [puedeEditar, dia, matriz, propuesta, conflicto, guardado, vista, planes, sincro])
 
   const ubic = useMemo<Map<number, Ubicacion>>(() => ubicaciones(vista), [vista])
   const pendientes = useMemo(() => (dia?.destinos ?? []).filter((d) => !ubic.has(d.id) && d.remitos > 0), [dia?.destinos, ubic])

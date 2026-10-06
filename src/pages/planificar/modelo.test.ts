@@ -26,6 +26,7 @@ import {
   numeroDeVuelta,
   ordenMasCorto,
   planConIdsDeParada,
+  planesDesactualizados,
   planesGuardados,
   quitar,
   reemplazarVueltas,
@@ -382,5 +383,18 @@ describe('planes guardados (mientras no está la matriz)', () => {
   it('al guardar, el plan que devuelve el servidor (por destino) queda como lo guarda él (por parada)', () => {
     const conIds = planConIdsDeParada(plan(1, ['10', '11']), 1, dia.paradas)
     expect(conIds.vueltas[0].paradas.map((p) => p.id)).toEqual(['501', '502'])
+  })
+
+  it('lo guardado que ya no da lo mismo que la cuenta de ahora (depósito movido) se detecta para volver a guardarlo', () => {
+    const guardados = planesGuardados(dia, vista)
+    // La misma cuenta (con decimales que se redondean igual): nada que rehacer.
+    const iguales = new Map([...guardados].map(([id, p]) => [id, { ...p, vueltas: p.vueltas.map((v) => ({ ...v, paradas: v.paradas.map((x) => ({ ...x, llegada: x.llegada + 0.2 })) })) }]))
+    expect(planesDesactualizados(guardados, iguales)).toEqual([])
+    // Con el depósito en otro lado, el camión 1 llega 12 minutos más tarde a su primera parada.
+    const p1 = guardados.get(1)!
+    const movido = new Map(guardados).set(1, { ...p1, vueltas: [{ ...p1.vueltas[0], paradas: p1.vueltas[0].paradas.map((x) => ({ ...x, llegada: x.llegada + 12 })) }] })
+    expect(planesDesactualizados(guardados, movido)).toEqual([1])
+    // Un camión que no está en lo calculado no cuenta.
+    expect(planesDesactualizados(guardados, new Map([[2, guardados.get(2)!]]))).toEqual([])
   })
 })
