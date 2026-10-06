@@ -98,6 +98,27 @@ describe('estado local del chofer', () => {
     ])
   })
 
+  it('los bultos de Odoo con decimales largos: la entrega completa no queda parcial ni con colas', () => {
+    const j0 = jornada()
+    // 28,41 + 34 + 32 + 19,6 suma 114,00999999999999 en coma flotante.
+    const remitos = [
+      { id: 40, bultos: 28.41 },
+      { id: 41, bultos: 34 },
+      { id: 42, bultos: 32 },
+      { id: 43, bultos: 19.6 },
+    ]
+    j0.vueltas[1].paradas = [parada(4, 2, remitos)]
+    // Lo que se ve en el campo (114) es lo que manda el teléfono.
+    const j = fusionar(j0, [{ tipo: 'entregada', id: 'a', ts: t(520), paradaId: 4, bultosEntregados: 114 }])
+    const p = j.vueltas[1].paradas[0]
+    expect(p.estado).toBe('entregada')
+    expect(p.bultosEntregados).toBe(114)
+    // Sin número (lo de los remitos entregados), redondeado.
+    const k = fusionar(j0, [{ tipo: 'entregada', id: 'b', ts: t(520), paradaId: 4, remitosNoEntregados: [43] }])
+    expect(k.vueltas[1].paradas[0]).toMatchObject({ estado: 'parcial', bultosEntregados: 94.4 })
+    expect(progreso(j).bultosEntregados).toBe(114)
+  })
+
   it('un gasto se suma a la lista', () => {
     const j = aplicarOp(jornada(), { tipo: 'gasto', id: 'g', ts: t(600), gasto: 'peaje', importe: 1850 })
     expect(j.gastos).toHaveLength(1)

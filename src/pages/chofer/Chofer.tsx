@@ -11,7 +11,7 @@ import { CheckCircle2, Clock, CloudOff, Flag, Loader2, Menu, Package, Play, Refr
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { AnimatePresence, motion } from 'motion/react'
 import { cn } from '@/lib/cn'
-import { entero, pesos } from '@/lib/formato'
+import { entero } from '@/lib/formato'
 import { duracion, hhmm } from '@shared/tiempo'
 import { estaCerrada, metrosEntre, type MiJornada, type OpChofer, type ParadaChofer } from '@shared/chofer'
 import { guardar, leer } from './almacen'
@@ -22,6 +22,7 @@ import { HojaEntrega, HojaGastos, HojaNoPude } from './Formularios'
 import { avisoDelRastreo, useGps, usePuntosSinMandar } from './gps'
 import { ChipEnvio, HojaMenu, HojaParadas, HojaPendientes } from './Listas'
 import { MapaRuta } from './MapaRuta'
+import { pesosExactos } from './numeros'
 import { esNativo, Rastreo } from './nativo'
 import { PantallaCodigo } from './PantallaCodigo'
 import { fmtBultos, horaDe, TarjetaDeposito, TarjetaParada } from './TarjetaParada'
@@ -439,7 +440,7 @@ function TarjetaInicio({ j, alIniciar, alVerRuta }: { j: MiJornada; alIniciar: (
       </div>
       <div className="grid grid-cols-3 gap-2">
         <Cifra icono={<Flag className="size-5" />} valor={String(pr.total)} texto="paradas" />
-        <Cifra icono={<Package className="size-5" />} valor={String(Math.round(pr.bultos))} texto="bultos" />
+        <Cifra icono={<Package className="size-5" />} valor={entero(pr.bultos)} texto="bultos" />
         <Cifra icono={<Clock className="size-5" />} valor={hhmm(j.inicioMin)} texto="citación" />
       </div>
       {j.vueltas.length > 1 && <div className="rounded-xl bg-celeste/10 px-3 py-2 text-base font-semibold">Son {j.vueltas.length} vueltas: entre una y otra volvés al depósito a cargar.</div>}
@@ -608,9 +609,9 @@ function PantallaFin({ j, c, alSalir, alVerPendientes, hoja }: { j: MiJornada; c
         )}
         <div className="mt-7 grid w-full max-w-sm grid-cols-2 gap-2 text-left">
           <Cifra icono={<CheckCircle2 className="size-5 text-verde" />} valor={String(pr.entregadas)} texto={`entregadas de ${pr.total}`} />
-          <Cifra icono={<Package className="size-5" />} valor={String(Math.round(pr.bultosEntregados))} texto="bultos entregados" />
+          <Cifra icono={<Package className="size-5" />} valor={entero(pr.bultosEntregados)} texto="bultos entregados" />
           <Cifra icono={<Clock className="size-5" />} valor={j.finReal ? horaDe(j.finReal) : '—'} texto={pago != null ? `fin · ${duracion(pago)} pagas` : 'hora de fin'} />
-          <Cifra icono={<Flag className="size-5" />} valor={gastos ? pesos(gastos) : '—'} texto="gastos" />
+          <Cifra icono={<Flag className="size-5" />} valor={gastos ? pesosExactos(gastos) : '—'} texto="gastos" />
         </div>
         {pr.noEntregadas > 0 && <p className="mt-4 text-base text-suave">{pr.noEntregadas === 1 ? '1 parada quedó' : `${pr.noEntregadas} paradas quedaron`} sin entregar: logística las vuelve a programar.</p>}
       </div>

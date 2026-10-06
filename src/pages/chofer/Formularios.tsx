@@ -5,11 +5,10 @@
 import { Camera, Check, CircleDollarSign, ImagePlus, Minus, Plus, RotateCcw } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { cn } from '@/lib/cn'
-import { textoNumero } from '@/lib/formato'
 import { MOTIVOS, TIPOS_GASTO, type GastoChofer, type MotivoNoEntrega, type OpChofer, type ParadaChofer, type TipoGastoChofer } from '@shared/chofer'
 import { nuevoId } from './conexion'
 import { achicarFoto } from './foto'
-import { leerBultos, leerImporte, pesosExactos } from './numeros'
+import { esEntregaParcial, leerBultos, leerImporte, pesosExactos, redondearBultos, sumaBultos, textoBultos } from './numeros'
 import { fmtBultos, horaDe } from './TarjetaParada'
 import { BotonGrande, CampoGrande, Hoja, Rotulo } from './ui'
 
@@ -72,15 +71,15 @@ function CampoFoto({ foto, alCambiar, texto }: { foto: Blob | null; alCambiar: (
 function Paso({ valor, alCambiar, max }: { valor: number | null; alCambiar: (n: number | null) => void; max: number }) {
   const b = 'flex size-16 items-center justify-center rounded-2xl border-2 border-borde bg-superficie active:scale-95 disabled:opacity-40'
   // Lo que escribe queda como texto ("2," mientras escribe 2,5); el número sale con la coma o con el punto del teclado.
-  const [texto, setTexto] = useState(textoNumero(valor))
+  const [texto, setTexto] = useState(textoBultos(valor))
   useEffect(() => {
-    if (leerBultos(texto) !== valor) setTexto(textoNumero(valor))
+    if (leerBultos(texto) !== valor) setTexto(textoBultos(valor))
     // Sólo cuando el valor cambia desde afuera (+/−, otro remito).
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [valor])
   return (
     <div className="flex items-center gap-3">
-      <button className={b} onClick={() => alCambiar(Math.max(0, (valor ?? 0) - 1))} disabled={valor == null || valor <= 0} aria-label="Uno menos">
+      <button className={b} onClick={() => alCambiar(redondearBultos(Math.max(0, (valor ?? 0) - 1)))} disabled={valor == null || valor <= 0} aria-label="Uno menos">
         <Minus className="size-7" />
       </button>
       <input
@@ -91,10 +90,12 @@ function Paso({ valor, alCambiar, max }: { valor: number | null; alCambiar: (n: 
           setTexto(t)
           alCambiar(leerBultos(t))
         }}
+        // Al salir del campo queda escrito como se guarda ("2.55" → "2,6").
+        onBlur={() => valor != null && setTexto(textoBultos(valor))}
         className="numeros h-16 w-full min-w-0 flex-1 rounded-2xl border-2 border-borde bg-superficie text-center font-display text-3xl font-bold outline-none focus:border-celeste"
         aria-label="Bultos entregados"
       />
-      <button className={b} onClick={() => alCambiar((valor ?? 0) + 1)} disabled={valor != null && valor >= max} aria-label="Uno más">
+      <button className={b} onClick={() => alCambiar(redondearBultos((valor ?? 0) + 1))} disabled={valor != null && valor >= max} aria-label="Uno más">
         <Plus className="size-7" />
       </button>
     </div>
@@ -125,7 +126,8 @@ export function HojaEntrega({ p, abierta, alCerrar, hacer }: { p: ParadaChofer |
   }, [abierta, p?.id])
 
   if (!p) return null
-  const deLosEntregados = p.remitos.filter((r) => !noEntregados.has(r.id)).reduce((s, r) => s + r.bultos, 0)
+  // Con un decimal como mucho: la suma de 28,41 + 34 + 32 + 19,6 es 114 (no 114,00999999999999).
+  const deLosEntregados = sumaBultos(p.remitos.filter((r) => !noEntregados.has(r.id)))
   // Lo que se ve en el campo es lo que se guarda: con el campo vacío no hay número que guardar.
   const valorBultos = tocados ? bultos : deLosEntregados
   const todosNo = p.remitos.length > 0 && noEntregados.size === p.remitos.length
@@ -210,7 +212,11 @@ export function HojaEntrega({ p, abierta, alCerrar, hacer }: { p: ParadaChofer |
           {valorBultos == null ? (
             <div className="mt-1.5 text-base font-semibold text-naranja">Escribí cuántos bultos entregaste (iban {fmtBultos(p.bultos)}).</div>
           ) : (
-            valorBultos !== p.bultos && <div className="mt-1.5 text-base font-semibold text-naranja">Iban {fmtBultos(p.bultos)}: queda como entrega parcial.</div>
+            (esEntregaParcial(valorBultos, p.bultos) ? (
+              <div className="mt-1.5 text-base font-semibold text-naranja">Iban {fmtBultos(p.bultos)}: queda como entrega parcial.</div>
+            ) : (
+              redondearBultos(valorBultos) > redondearBultos(p.bultos) && <div className="mt-1.5 text-base font-semibold text-naranja">Iban {fmtBultos(p.bultos)}: estás marcando más de los que iban.</div>
+            ))
           )}
         </section>
 

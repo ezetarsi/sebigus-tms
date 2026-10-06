@@ -441,8 +441,10 @@ export async function procesarOperacion(
         if (remitos.length && noEntregados.size === remitos.length) throw new ErrorChofer(422, 'Marcaste todos los remitos como no entregados: usá "No pude entregar".')
         const total = remitos.reduce((s, r) => s + r.bultos, 0)
         const deLosEntregados = remitos.filter((r) => !noEntregados.has(r.id)).reduce((s, r) => s + r.bultos, 0)
-        const bultos = Math.max(0, op.bultosEntregados ?? deLosEntregados)
-        const estado: EstadoParadaChofer = noEntregados.size > 0 || bultos < total - 0.01 ? 'parcial' : 'entregada'
+        // Con un decimal, como los ve el chofer: la suma 28,41 + 34 + 32 + 19,6 no queda 114,00999999999999.
+        const unDecimal = (n: number) => Math.round(n * 10) / 10
+        const bultos = unDecimal(Math.max(0, op.bultosEntregados ?? deLosEntregados))
+        const estado: EstadoParadaChofer = noEntregados.size > 0 || bultos < unDecimal(total) ? 'parcial' : 'entregada'
         const archivo = foto ? await guardarFoto(ctx, jornadaId, `parada-${p.id}-${op.id}`, foto) : null
         const yaCerrada = estaCerrada(p.estado)
         const llegada = p.llegadaReal && p.llegadaReal <= ts ? p.llegadaReal : ts
