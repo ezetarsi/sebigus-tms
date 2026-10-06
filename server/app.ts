@@ -2,7 +2,7 @@
  * La aplicación Hono: identidad, módulos de la API, errores y (en producción) el cliente estático.
  */
 import { Hono } from 'hono'
-import { cargarIdentidad, registrarAuth } from './auth'
+import { cargarIdentidad, registrarAuth, soloDeEstaPagina } from './auth'
 import { corsChofer } from './chofer/cors'
 import type { AppEnv, Contexto } from './contexto'
 import { MODULOS } from './modulos'
@@ -21,6 +21,8 @@ export function crearApp(ctx: Contexto): Hono<AppEnv> {
 
   // La app Android (https://localhost) habla con la API: CORS sólo para /api/chofer/* y antes que todo.
   app.use('/api/chofer/*', corsChofer())
+  // CSRF: lo que escribe con la cookie de sesión tiene que salir de esta misma página.
+  app.use('/api/*', soloDeEstaPagina(ctx))
   app.use('/api/*', cargarIdentidad(ctx))
   registrarAuth(app, ctx)
   for (const registrar of MODULOS) registrar(app, ctx)

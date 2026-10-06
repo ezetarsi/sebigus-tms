@@ -101,6 +101,47 @@ export function cargarIdentidad(ctx: Contexto): MiddlewareHandler<AppEnv> {
   }
 }
 
+const METODO_SEGURO = /^(GET|HEAD|OPTIONS)$/
+// Lo que un <form> (o un fetch "no-cors") de otra página puede mandar sin pedir permiso antes.
+const CUERPO_DE_FORMULARIO = /^\s*(application\/x-www-form-urlencoded|multipart\/form-data|text\/plain)\b/i
+
+/**
+ * Contra CSRF. La cookie de sesión es SameSite=Lax, pero eso no frena a otro subdominio de
+ * sebigus.com.ar (para el navegador es "el mismo sitio": Odoo, la pizarra, el ERP…). Un pedido que
+ * escribe y viaja con la cookie tiene que venir de esta misma página: lo dice el navegador en
+ * Sec-Fetch-Site u Origin (el JavaScript de otra página no los puede falsificar). Los que no traen
+ * la cookie (la app del chofer con su token, el WMS con su clave) no se tocan.
+ */
+export function soloDeEstaPagina(ctx: Contexto): MiddlewareHandler<AppEnv> {
+  const publico = (() => {
+    try {
+      return new URL(ctx.config.publicUrl).host
+    } catch {
+      return null
+    }
+  })()
+  return async (c, next) => {
+    if (METODO_SEGURO.test(c.req.method) || !getCookie(c, COOKIE)) return next()
+    const sitio = c.req.header('sec-fetch-site')
+    if (sitio === 'same-origin') return next()
+    const origen = c.req.header('origin')
+    if (origen) {
+      let host = ''
+      try {
+        host = new URL(origen).host
+      } catch {
+        /* Origin: null u otra cosa rara */
+      }
+      if (host && (host === c.req.header('host') || host === publico)) return next()
+    } else if (!sitio && !CUERPO_DE_FORMULARIO.test(c.req.header('content-type') ?? '')) {
+      // Sin Origin ni Sec-Fetch-Site no es un navegador (un script con la cookie, los tests): pasa
+      // si manda JSON, que desde otra página exigiría un permiso CORS que no damos.
+      return next()
+    }
+    return c.json({ error: 'Pedido rechazado: no salió de esta página del TMS. Recargá y probá de nuevo.' }, 403)
+  }
+}
+
 /** Exige un usuario con alguno de estos roles (admin pasa siempre). */
 export function requiereRol(...roles: Rol[]): MiddlewareHandler<AppEnv> {
   return async (c, next) => {
