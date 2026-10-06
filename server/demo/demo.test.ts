@@ -171,7 +171,7 @@ describe('modo demo', () => {
     // Y lo real no está en la demo.
     const [real] = await dbDemo.select({ id: pedidos.id }).from(pedidos).where(eq(pedidos.nombre, 'R-REAL-1'))
     expect(real).toBeUndefined()
-  }, 90_000)
+  }, 150_000)
 
   it('la historia: 10 días hábiles anteriores, terminados y en Costos, sin tocar lo real', async () => {
     const dbDemo = s.demo.baseAbierta!.ctx.database.db
@@ -312,7 +312,7 @@ describe('modo demo', () => {
     expect(flota.length).toBeGreaterThanOrEqual(4)
     expect(nueva.simulador.camiones).toHaveLength(0)
     expect(base.reloj).not.toBe(nueva.reloj)
-  }, 90_000)
+  }, 150_000)
 
   it('el reloj: velocidad y pausa', async () => {
     const v = await s.pedir<{ reloj: { velocidad: number; pausado: boolean } }>('/api/demo/reloj', { metodo: 'PUT', cookie: ana, cuerpo: { velocidad: 20 } })

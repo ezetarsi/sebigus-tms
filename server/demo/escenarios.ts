@@ -384,6 +384,7 @@ export async function historia(
   await guardarParametros(db, { optimizarMs: 450 }, usuario.id)
   let dias = 0
   let hechas = 0
+  let hojaHistoria: Buffer | null = null
   try {
     for (const [i, fecha] of fechas.entries()) {
       if (corta()) break
@@ -443,24 +444,24 @@ export async function historia(
             .values(puntos.slice(n, n + 500).map(([ts, lat, lng, velocidad, rumbo, precision, bateria]) => ({ jornadaId: e.jornadaId, ts: new Date(ts), lat, lng, velocidad, rumbo, precision, bateria, recibido: new Date(ts + 1_500) })))
             .onConflictDoNothing()
         }
-        // La foto del remito de las entregas de la historia: una hoja por camión y día, en un solo archivo para todas sus
-        // entregas (nadie las mira una por una en Costos, y así la demo no ocupa de más).
+        // La foto del remito de las entregas de la historia: una sola hoja (hecha una vez), en un archivo por camión y día
+        // que comparten sus entregas. Nadie las mira una por una en Costos, y así la demo no tarda ni ocupa de más.
         let hojaDelDia: { archivo: string; bytes: number } | null = null
+        const fotosDelDia: (typeof fotosParadas.$inferInsert)[] = []
         for (const op of c.ops) {
           if (op.foto) {
-            hojaDelDia ??= await guardarBytesDeFoto(ctx, e.jornadaId, 'remito-historia', remitoFalso({ ...op.foto, alto: 640 })).catch(() => null)
+            hojaHistoria ??= remitoFalso({ ...op.foto, alto: 640 })
+            hojaDelDia ??= await guardarBytesDeFoto(ctx, e.jornadaId, 'remito-historia', hojaHistoria).catch(() => null)
             const d = op.cuerpo as { opId: string; orden: number; paradaId: number }
-            if (hojaDelDia)
-              await db
-                .insert(fotosParadas)
-                .values({ jornadaId: e.jornadaId, paradaId: d.paradaId, opId: d.opId, orden: d.orden, tipo: 'entrega', archivo: hojaDelDia.archivo, bytes: hojaDelDia.bytes, ts: new Date(op.ts) })
-                .onConflictDoNothing()
+            if (hojaDelDia) fotosDelDia.push({ jornadaId: e.jornadaId, paradaId: d.paradaId, opId: d.opId, orden: d.orden, tipo: 'entrega', archivo: hojaDelDia.archivo, bytes: hojaDelDia.bytes, ts: new Date(op.ts) })
             continue
           }
           const x = opDelChofer(op)
           if (!x) continue
           await procesarOperacion(ctx, e.jornadaId, x, null, {}).catch((err) => ctx.log.warn(`Historia de la demo: ${op.ruta} (${fecha}): ${(err as Error).message}`))
         }
+        // Todas las fotos del camión de una vez (las entregas ya están: las fotos van detrás).
+        if (fotosDelDia.length) await db.insert(fotosParadas).values(fotosDelDia).onConflictDoNothing()
         hechas++
       }
       dias++

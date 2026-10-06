@@ -190,9 +190,11 @@ class Lienzo {
   pegar(otro: Lienzo, cx: number, cy: number, ang: number, opacidad = 1, luz: ((u: number, v: number) => number) | null = null) {
     const cos = Math.cos(ang)
     const sin = Math.sin(ang)
-    const radio = Math.hypot(otro.w, otro.h) / 2 + 2
-    for (let y = Math.max(0, Math.floor(cy - radio)); y < Math.min(this.h, Math.ceil(cy + radio)); y++)
-      for (let x = Math.max(0, Math.floor(cx - radio)); x < Math.min(this.w, Math.ceil(cx + radio)); x++) {
+    // Sólo el rectángulo que ocupa la hoja girada (no el círculo que la contiene).
+    const mx = (otro.w / 2) * Math.abs(cos) + (otro.h / 2) * Math.abs(sin) + 2
+    const my = (otro.w / 2) * Math.abs(sin) + (otro.h / 2) * Math.abs(cos) + 2
+    for (let y = Math.max(0, Math.floor(cy - my)); y < Math.min(this.h, Math.ceil(cy + my)); y++)
+      for (let x = Math.max(0, Math.floor(cx - mx)); x < Math.min(this.w, Math.ceil(cx + mx)); x++) {
         const dx = x - cx
         const dy = y - cy
         const u = dx * cos + dy * sin + otro.w / 2
@@ -211,14 +213,12 @@ class Lienzo {
   /** PNG (RGB, filtro "Sub" por renglón: los degradés comprimen bien). */
   png(): Buffer {
     const fila = this.w * 3 + 1
+    const bytes = Uint8ClampedArray.from(this.px)
     const crudo = Buffer.alloc(fila * this.h)
     for (let y = 0; y < this.h; y++) {
+      const o = y * this.w * 3
       crudo[y * fila] = 1
-      for (let i = 0; i < this.w * 3; i++) {
-        const v = Math.max(0, Math.min(255, Math.round(this.px[y * this.w * 3 + i])))
-        const antes = i >= 3 ? Math.max(0, Math.min(255, Math.round(this.px[y * this.w * 3 + i - 3]))) : 0
-        crudo[y * fila + 1 + i] = (v - antes) & 0xff
-      }
+      for (let i = 0; i < this.w * 3; i++) crudo[y * fila + 1 + i] = (bytes[o + i] - (i >= 3 ? bytes[o + i - 3] : 0)) & 0xff
     }
     const pedazo = (tipo: string, datos: Buffer) => {
       const largo = Buffer.alloc(4)
@@ -374,17 +374,36 @@ export function remitoFalso(d: DatosRemitoFalso): Buffer {
       foto.alfa[i] = 1
     }
   }
-  const reducida = escala === 1 ? papel : reducir(papel, escala)
+  const reducida = conSombra(escala === 1 ? papel : reducir(papel, escala), Math.round(7 * escala), Math.round(9 * escala))
   const ang = (azar() - 0.5) * 0.09
   const cx = W / 2 + (azar() - 0.5) * 16 * escala
   const cy = H / 2 + (azar() - 0.5) * 12 * escala
-  // La sombra: la hoja en oscuro, corrida y transparente.
-  const sombra = new Lienzo(reducida.w + 6, reducida.h + 6, null)
-  sombra.rect(0, 0, sombra.w, sombra.h, [40, 30, 24], 1)
-  foto.pegar(sombra, cx + 7 * escala, cy + 9 * escala, ang, 0.35)
   // La hoja, con la luz de arriba a la izquierda.
   foto.pegar(reducida, cx, cy, ang, 1, (u, v) => Math.round((1.02 - 0.1 * (u * 0.4 + v * 0.6)) * 50) / 50)
   return foto.png()
+}
+
+/** La hoja con su sombra (corrida dx, dy y transparente) en un lienzo un poco más grande: se pega de una vez. */
+function conSombra(hoja: Lienzo, dx: number, dy: number): Lienzo {
+  const l = new Lienzo(hoja.w + dx, hoja.h + dy, null)
+  for (let y = dy; y < l.h; y++)
+    for (let x = dx; x < l.w; x++) {
+      const i = y * l.w + x
+      l.px[i * 3] = 40
+      l.px[i * 3 + 1] = 30
+      l.px[i * 3 + 2] = 24
+      l.alfa[i] = 0.35
+    }
+  for (let y = 0; y < hoja.h; y++)
+    for (let x = 0; x < hoja.w; x++) {
+      const j = y * hoja.w + x
+      const a = hoja.alfa[j]
+      if (a <= 0) continue
+      const i = y * l.w + x
+      for (let k = 0; k < 3; k++) l.px[i * 3 + k] = l.px[i * 3 + k] * (1 - a) + hoja.px[j * 3 + k] * a
+      l.alfa[i] = Math.max(l.alfa[i], a)
+    }
+  return l
 }
 
 /** Achica la hoja (para las fotos chicas de la historia). */

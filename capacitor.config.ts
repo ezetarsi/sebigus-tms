@@ -33,7 +33,7 @@ const config: CapacitorConfig = {
   },
   android: {
     // La web sabe que está en la app (y con qué versión) por el user agent.
-    appendUserAgent: 'RutasSebigus/0.2.0',
+    appendUserAgent: 'RutasSebigus/0.3.0',
     backgroundColor: '#f6f2ec',
     allowMixedContent: debug,
   },
