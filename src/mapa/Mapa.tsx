@@ -1,6 +1,6 @@
 /**
  * Mapa base (MapLibre GL + teselas vectoriales de OpenFreeMap, sin clave). Oscuro o claro según el
- * tema. Los hijos agregan fuentes y capas con useFuente / useCapa: se vuelven a poner solas cuando
+ * tema del mapa (lib/tema: el de la interfaz, salvo que se haya elegido otro para el mapa). Los hijos agregan fuentes y capas con useFuente / useCapa: se vuelven a poner solas cuando
  * cambia el estilo (cambio de tema).
  *
  *   <Mapa>
@@ -11,6 +11,7 @@ import type { Feature, FeatureCollection } from 'geojson'
 import maplibregl, { type LayerSpecification, type Map as MapaML, type SourceSpecification } from 'maplibre-gl'
 import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from 'react'
 import { cn } from '@/lib/cn'
+import { suscribirTemaMapa, temaMapaActual } from '@/lib/tema'
 
 export const ESTILOS = {
   dark: 'https://tiles.openfreemap.org/styles/dark',
@@ -26,10 +27,6 @@ const Ctx = createContext<EstadoMapa>({ mapa: null, version: 0 })
 /** El mapa y la versión del estilo (cambia cuando hay que volver a poner capas). */
 export function useMapa(): EstadoMapa {
   return useContext(Ctx)
-}
-
-function temaActual(): 'dark' | 'light' {
-  return document.documentElement.dataset.theme === 'light' ? 'light' : 'dark'
 }
 
 export function Mapa({
@@ -52,7 +49,7 @@ export function Mapa({
     if (!div.current) return
     const m = new maplibregl.Map({
       container: div.current,
-      style: ESTILOS[temaActual()],
+      style: ESTILOS[temaMapaActual()],
       center: centro,
       zoom,
       attributionControl: { compact: true },
@@ -64,15 +61,18 @@ export function Mapa({
     m.addControl(new maplibregl.NavigationControl({ showCompass: false }), 'bottom-right')
     m.on('style.load', () => setEstado((e) => ({ mapa: m, version: e.version + 1 })))
     alCrear?.(m)
-    const alCambiarTema = (ev: Event) => {
-      const t = (ev as CustomEvent<'dark' | 'light'>).detail
+    // Cambia el estilo sólo si cambió el tema del mapa (un cambio de la interfaz con el mapa fijo no lo toca).
+    let estilo = temaMapaActual()
+    const dejarDeEscuchar = suscribirTemaMapa(() => {
+      const t = temaMapaActual()
+      if (t === estilo) return
+      estilo = t
       m.setStyle(ESTILOS[t])
-    }
-    window.addEventListener('tms:tema', alCambiarTema)
+    })
     const ro = new ResizeObserver(() => m.resize())
     ro.observe(div.current)
     return () => {
-      window.removeEventListener('tms:tema', alCambiarTema)
+      dejarDeEscuchar()
       ro.disconnect()
       m.remove()
       setEstado({ mapa: null, version: 0 })

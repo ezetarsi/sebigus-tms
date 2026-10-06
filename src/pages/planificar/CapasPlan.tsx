@@ -16,6 +16,7 @@ import type { DestinoPlan } from '@shared/planes/tipos'
 import { useCapa, useFuente, useMapa } from '@/mapa/Mapa'
 import { adentro, claveDibujo } from './modelo'
 import type { Plan } from './usePlan'
+import { useTemaMapa } from '@/lib/tema'
 
 const VACIA: FeatureCollection = { type: 'FeatureCollection', features: [] }
 
@@ -31,15 +32,8 @@ const ICONO_DEPOSITO =
       `<path d="M6 13h12"/><path d="M6 17h12"/></g></svg>`,
   )
 
-export function useTemaMapa(): 'dark' | 'light' {
-  const [tema, setTema] = useState<'dark' | 'light'>(() => (document.documentElement.dataset.theme === 'light' ? 'light' : 'dark'))
-  useEffect(() => {
-    const f = (e: Event) => setTema((e as CustomEvent<'dark' | 'light'>).detail)
-    window.addEventListener('tms:tema', f)
-    return () => window.removeEventListener('tms:tema', f)
-  }, [])
-  return tema
-}
+// El tema del mapa (el de la interfaz, salvo que se haya fijado otro para el mapa): lib/tema.
+export { useTemaMapa }
 
 export type AccionesMapa = {
   alClic: (destinoId: number, x: number, y: number) => void
