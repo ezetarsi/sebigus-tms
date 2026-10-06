@@ -26,6 +26,7 @@ import { FLOTA } from './catalogo'
 import { GeocodificadorDemo } from './geocodificador'
 import { sembrarFlota } from './mundo'
 import { OdooDemo } from './odooDemo'
+import { asegurarRastreadoresDemo } from './rastreadores'
 import { RelojDemo, type RelojGuardado } from './reloj'
 import { Simulador } from './simulador'
 
@@ -197,5 +198,7 @@ async function sembrar(ctx: Contexto, real: Contexto, odoo: OdooDemo): Promise<v
   await sincronizarOdoo(db, odoo, ctx.log, 'demo')
   // Lo que el Odoo no dice de los camiones (habilidades) va como lo cargaría alguien en Flota.
   for (const e of FLOTA) for (const v of e.vehiculos) if (v.habilidades.length) await db.update(vehiculos).set({ habilidades: v.habilidades }).where(eq(vehiculos.nombre, v.nombre))
-  ctx.log.info('Demo nueva: depósito y parámetros copiados de lo real, flota de la demo cargada.')
+  // Los rastreadores GPS de Sebigus (en el depósito, cargando): "Camiones en viaje" les da camión.
+  await asegurarRastreadoresDemo(ctx)
+  ctx.log.info('Demo nueva: depósito y parámetros copiados de lo real, flota y rastreadores de la demo cargados.')
 }

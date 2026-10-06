@@ -8,6 +8,7 @@ import type { JornadaPlan } from '../../shared/optimizador/tipos'
 import { instanteBA } from '../../shared/tiempo'
 import { crearAzar } from './azar'
 import { armarCamion, type EntradaCamion } from './simulador'
+import { armarRastreador } from './rastreadores'
 
 const FECHA = '2026-10-06'
 const MIN = 60_000
@@ -123,5 +124,31 @@ describe('armarCamion', () => {
     const despues = c.latidos.find((l) => l[0] > cruza + 5 * MIN)!
     expect(antes[1]).toBeGreaterThan(20)
     expect(despues[1]).toBeLessThan(20)
+  })
+})
+
+describe('el rastreador de un camión de la demo', () => {
+  it('manda el mismo recorrido como un equipo de verdad (cada 30 s andando, cada 2 min quieto) y se queda sin batería cuando dice', async () => {
+    const c = await armarCamion(entrada(), {}, new MotorDistancia(), crearAzar(5), 'Carlos Gómez')
+    const desde = c.inicio + 3 * MIN
+    const r = armarRastreador(c, { desde }, crearAzar(9))
+    expect(r[0][0]).toBeGreaterThanOrEqual(desde)
+    expect(r.at(-1)![0]).toBeLessThanOrEqual(c.fin + 2000)
+    for (let i = 1; i < r.length; i++) {
+      const dt = r[i][0] - r[i - 1][0]
+      // Andando cada 30 s (o al arrancar); quieto, cada 2 minutos.
+      if (r[i - 1][3] < 1 && r[i][3] < 1) expect(dt).toBeGreaterThanOrEqual(118_000)
+      else expect(dt).toBeGreaterThanOrEqual(r[i - 1][3] < 1 ? 1000 : 28_000)
+    }
+    // Muchos menos puntos que el teléfono, pero el mismo camino (a metros).
+    expect(r.length).toBeLessThan(c.puntos.length / 3)
+    const mas = (ts: number) => c.puntos.reduce((m, p) => (Math.abs(p[0] - ts) < Math.abs(m[0] - ts) ? p : m))
+    for (const p of r) expect(metrosEntre({ lat: p[1], lng: p[2] }, { lat: mas(p[0])[1], lng: mas(p[0])[2] })).toBeLessThan(40)
+    expect(r[0][6]).toBeGreaterThan(90)
+    // Se queda sin batería: deja de mandar y llega casi a cero.
+    const apagaEn = desde + 90 * MIN
+    const ra = armarRastreador(c, { desde, apagaEn }, crearAzar(9))
+    expect(ra.at(-1)![0]).toBeLessThanOrEqual(apagaEn + 2000)
+    expect(ra.at(-1)![6]).toBeLessThanOrEqual(5)
   })
 })

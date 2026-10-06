@@ -14,7 +14,7 @@ import { Bus } from '../bus'
 import { loadConfig } from '../config'
 import type { Contexto } from '../contexto'
 import { openDatabase } from '../db/client'
-import { depositos, jornadas, paradas, pedidos, planes, posiciones, sesiones, transportistas, vehiculos } from '../db/schema'
+import { depositos, jornadas, paradas, pedidos, planes, posiciones, rastreadorAsignaciones, rastreadores, sesiones, transportistas, vehiculos } from '../db/schema'
 import { MotorDistancia } from '../geo/motores'
 import { consoleLogger, silentLogger } from '../log'
 import { OdooApagado } from '../odoo/snapshot'
@@ -152,6 +152,12 @@ describe('modo demo', () => {
     // A media mañana ya entregaron algo.
     const cerradas = await dbDemo.select({ id: paradas.id }).from(paradas).where(inArray(paradas.estado, ['entregada', 'parcial', 'no_entregada']))
     expect(cerradas.length).toBeGreaterThan(0)
+    // Las dos fuentes: tres rastreadores, dos en camiones (desde que cargaron), con sus posiciones de la mañana.
+    expect((await dbDemo.select().from(rastreadores)).map((r) => r.nombre).sort()).toEqual(['GPS 1', 'GPS 2', 'GPS 3'])
+    const vigentes = await dbDemo.select().from(rastreadorAsignaciones).where(sql`${rastreadorAsignaciones.hasta} is null`)
+    expect(vigentes).toHaveLength(2)
+    const [{ n: delRastreador }] = await dbDemo.select({ n: sql<number>`count(*)::int` }).from(posiciones).where(sql`${posiciones.dispositivo} like 'gps:%'`)
+    expect(delRastreador).toBeGreaterThan(20)
 
     // Nada de esto pasó en la base real.
     const [{ n: planesReales }] = await s.db.select({ n: sql<number>`count(*)::int` }).from(planes)
@@ -273,8 +279,13 @@ describe('modo demo', () => {
     expect(despues.pos).toBeGreaterThan(antes.pos)
     expect(despues.cerradas).toBeGreaterThan(antes.cerradas)
     // El seguimiento ve a los camiones manejando o en un cliente.
-    const r = await s.pedir<{ jornadas: { estado: string; ultimaPosicion: unknown }[] }>('/api/vivo/estado', { cookie: ana })
+    const r = await s.pedir<{ jornadas: { estado: string; ultimaPosicion: { fuente?: string } | null; rastreador?: { nombre: string } | null }[] }>('/api/vivo/estado', { cookie: ana })
     expect(r.json.jornadas.filter((j) => j.estado === 'en_curso' && j.ultimaPosicion).length).toBeGreaterThanOrEqual(2)
+    // Y las dos fuentes: alguno con la posición del rastreador (que el simulador mandó por Traccar u OsmAnd) y otro con la del teléfono.
+    expect(r.json.jornadas.some((j) => j.rastreador && j.ultimaPosicion?.fuente === 'rastreador')).toBe(true)
+    expect(r.json.jornadas.some((j) => j.ultimaPosicion?.fuente === 'telefono')).toBe(true)
+    const [{ n: porHttp }] = await dbDemo.select({ n: sql<number>`count(*)::int` }).from(posiciones).where(sql`${posiciones.dispositivo} like 'gps:%' and ${posiciones.recibido} > ${new Date(hora0 + 60_000)}`)
+    expect(porHttp).toBeGreaterThan(5)
 
     // Reiniciar: el simulador de esa base se frena y la demo vuelve a estar vacía (con el depósito y la flota).
     const sim = base.simulador

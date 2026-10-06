@@ -22,7 +22,7 @@ import type { Hono } from 'hono'
 import { hashToken } from '../auth'
 import { idDispositivo } from '../chofer/servicio'
 import type { AppEnv, Contexto } from '../contexto'
-import { config as tablaConfig, jornadas, latidos, posiciones } from '../db/schema'
+import { config as tablaConfig, jornadas, latidos, posiciones, rastreadores } from '../db/schema'
 import { metrosEntre } from '../geo/motores'
 import type { LatLng, MotorRuteo } from '../geo/tipos'
 import { seguimiento } from '../vivo/seguimiento'
@@ -32,6 +32,8 @@ import { instanteBA } from '../../shared/tiempo'
 import type { Azar } from './azar'
 import { RECEPTORES } from './catalogo'
 import type { RelojDemo } from './reloj'
+import { mensajeTraccar, urlOsmand } from './rastreadores'
+import { dispositivoRastreador } from '../../shared/rastreo'
 
 const MIN = 60_000
 /** Cada cuánto anota el GPS manejando y quieto (ms de la demo). */
@@ -47,7 +49,7 @@ export const CLAVE_AVANCE = 'demo.simulacion.avance'
 /** [hora, lat, lng, velocidad m/s, rumbo °, precisión m, batería %] */
 export type PuntoSim = [number, number, number, number, number, number, number]
 export type OpSim = { ts: number; ruta: string; cuerpo: Record<string, unknown> }
-export type TipoIncidente = 'demora' | 'no_pude' | 'detenido' | 'desvio' | 'corte' | 'tarde' | 'bateria'
+export type TipoIncidente = 'demora' | 'no_pude' | 'detenido' | 'desvio' | 'corte' | 'tarde' | 'bateria' | 'rastreador'
 export type IncidenteSim = { tipo: TipoIncidente; ts: number; texto: string }
 
 export type CamionSim = {
@@ -64,10 +66,15 @@ export type CamionSim = {
   incidentes: IncidenteSim[]
   inicio: number
   fin: number
+  /** El rastreador GPS que lleva (la demo muestra las dos fuentes): lo que manda, desde que se lo dan al cargar. */
+  rastreador?: RastreadorSim
 }
 
+/** Un rastreador de la demo en un camión: por dónde manda (Traccar u OsmAnd) y sus puntos. */
+export type RastreadorSim = { id: number; nombre: string; identificador: string; via: 'traccar' | 'osmand'; protocolo: string | null; desde: number; puntos: PuntoSim[] }
+
 /** Lo que ya se mandó de cada camión (índices en sus listas) y su token. */
-export type AvanceCamion = { token: string | null; punto: number; op: number; latido: number; terminado: boolean; intentos: number }
+export type AvanceCamion = { token: string | null; punto: number; op: number; latido: number; terminado: boolean; intentos: number; rastreadorPunto?: number }
 
 // ───────────────────────────── Geometría ─────────────────────────────
 
@@ -478,6 +485,9 @@ export class Simulador {
         c.jornadaId,
         a ?? { token: null, punto: c.puntos.findIndex((p) => p[0] > T) === -1 ? c.puntos.length : c.puntos.findIndex((p) => p[0] > T), op: c.ops.filter((o) => o.ts <= T).length, latido: c.latidos.filter((l) => l[0] <= T).length, terminado: T >= c.fin, intentos: 0 },
       )
+      // Lo del rastreador anterior a la hora de la demo ya se había mandado.
+      const avance = this.avance.get(c.jornadaId)!
+      if (c.rastreador && avance.rastreadorPunto == null) avance.rastreadorPunto = c.rastreador.puntos.filter((p) => p[0] <= T).length
     }
   }
 
@@ -486,7 +496,7 @@ export class Simulador {
     for (const c of nuevos) {
       this.camiones = this.camiones.filter((x) => x.jornadaId !== c.jornadaId)
       this.camiones.push(c)
-      this.avance.set(c.jornadaId, { token: null, punto: 0, op: 0, latido: 0, terminado: false, intentos: 0 })
+      this.avance.set(c.jornadaId, { token: null, punto: 0, op: 0, latido: 0, terminado: false, intentos: 0, rastreadorPunto: 0 })
     }
     const db = this.base.ctx.database.db
     const valor = { version: 1, camiones: this.camiones }
@@ -613,8 +623,62 @@ export class Simulador {
     if (a.punto >= c.puntos.length && a.op >= c.ops.length) a.terminado = true
   }
 
+  /**
+   * Lo del rastreador de un camión hasta la hora T de una vez (la mañana que ya pasó): las posiciones directo a la base
+   * (como si las hubiera reenviado Traccar a su hora) y lo último que mandó, en el rastreador.
+   */
+  private async ponerAlDiaRastreador(c: CamionSim, T: number): Promise<void> {
+    const r = c.rastreador
+    const a = this.avance.get(c.jornadaId)
+    if (!r || !a) return
+    const db = this.base.ctx.database.db
+    const desde = a.rastreadorPunto ?? 0
+    const nuevos = r.puntos.slice(desde).filter((p) => p[0] <= T)
+    if (!nuevos.length) return
+    const dispositivo = dispositivoRastreador(r.id)
+    for (let i = 0; i < nuevos.length; i += 500) {
+      await db
+        .insert(posiciones)
+        .values(nuevos.slice(i, i + 500).map(([ts, lat, lng, vel, rumbo, precision, bateria]) => ({ jornadaId: c.jornadaId, ts: new Date(ts), lat, lng, velocidad: vel, rumbo, precision, bateria, dispositivo, recibido: new Date(ts + 2_000) })))
+        .onConflictDoNothing()
+    }
+    const [ts, lat, lng, vel, rumbo, precision, bateria] = nuevos[nuevos.length - 1]
+    await db
+      .update(rastreadores)
+      .set({ ultimaTs: new Date(ts), ultimaLat: lat, ultimaLng: lng, ultimaVelocidad: vel, ultimoRumbo: rumbo, ultimaPrecision: precision, bateria, cargando: false, ultimaSenal: new Date(ts + 2_000), ultimoProtocolo: r.protocolo ? `${r.via} · ${r.protocolo}` : r.via })
+      .where(eq(rastreadores.id, r.id))
+    a.rastreadorPunto = desde + nuevos.length
+    this.cambioAvance = true
+  }
+
+  /**
+   * Manda lo del rastreador hasta la hora T, como lo haría de verdad: cada posición por Traccar (JSON a
+   * /api/rastreo/traccar) u OsmAnd (a /api/rastreo/osmand), con la clave de la base de la demo. No depende del teléfono
+   * (con el teléfono sin señal, el rastreador sigue).
+   */
+  private async emitirRastreador(c: CamionSim, T: number): Promise<void> {
+    const r = c.rastreador
+    const a = this.avance.get(c.jornadaId)
+    const clave = this.base.ctx.config.rastreo.clave
+    if (!r || !a || !clave) return
+    let i = a.rastreadorPunto ?? 0
+    // Un tope por paso (si el reloj saltó, se pone al día en varios).
+    for (let n = 0; n < 60 && i < r.puntos.length && r.puntos[i][0] <= T; n++, i++) {
+      if (this.detenido) break
+      const p = r.puntos[i]
+      const res =
+        r.via === 'traccar'
+          ? await this.base.app.request('/api/rastreo/traccar', { method: 'POST', headers: { 'content-type': 'application/json', authorization: `Bearer ${clave}` }, body: JSON.stringify(mensajeTraccar(r, p, c.jornadaId * 100_000 + i)) })
+          : await this.base.app.request(urlOsmand(r, p, clave))
+      if (res.status >= 500) break
+      a.rastreadorPunto = i + 1
+      this.cambioAvance = true
+    }
+  }
+
   /** Pone al día todos los camiones hasta la hora T y deja el seguimiento calculado (al armar el día). */
   async ponerAlDia(T: number): Promise<void> {
+    for (const c of this.camiones) await this.ponerAlDiaRastreador(c, T)
     for (const c of this.camiones) await this.ponerAlDiaCamion(c, T)
     const seg = seguimiento(this.base.ctx)
     for (const c of this.camiones) if (T >= c.inicio) await seg.analizar(c.jornadaId)
@@ -675,7 +739,10 @@ export class Simulador {
       for (const c of this.camiones) {
         if (this.detenido) return
         const a = this.avance.get(c.jornadaId)
-        if (!a || a.terminado || T < c.inicio) continue
+        if (!a) continue
+        // El rastreador manda aunque el teléfono ya no (terminó, o no pudo entrar).
+        if (c.rastreador && T >= c.rastreador.desde) await this.emitirRastreador(c, T)
+        if (a.terminado || T < c.inicio) continue
         await this.emitir(c, T)
         // Lo que depende de la hora (sin señal, detenido, la ETA) se recalcula aunque no lleguen puntos.
         const ultimo = this.ultimoEmpujon.get(c.jornadaId) ?? 0

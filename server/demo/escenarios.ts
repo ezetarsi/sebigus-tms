@@ -9,7 +9,9 @@
 import { and, asc, eq, inArray, isNull, ne, sql } from 'drizzle-orm'
 import { procesarOperacion, type OpServidor } from '../chofer/servicio'
 import type { Contexto, UsuarioSesion } from '../contexto'
-import { depositos, destinos, jornadas, paradas, pedidos, planes, posiciones, vehiculos } from '../db/schema'
+import { depositos, destinos, jornadas, paradas, pedidos, planes, posiciones, rastreadorAsignaciones, rastreadores, vehiculos } from '../db/schema'
+import { asignarRastreador } from '../rastreo/asignaciones'
+import { armarRastreador, asegurarRastreadoresDemo, RASTREADORES_DEMO } from './rastreadores'
 import { ubicarPendientes } from '../geo/ubicar'
 import { sincronizarOdoo } from '../odoo/sincronizar'
 import { guardarAsignacion } from '../planes/asignacion'
@@ -305,6 +307,8 @@ export async function camionesEnViaje(base: BaseDemo, semilla: number, o: { fech
     if (!e.paradas.length) continue
     camiones.push(await armarCamion(e, guiones[i], ctx.motor, crearAzar(semilla * 31 + e.jornadaId), choferes[i % choferes.length]))
   }
+  // Los rastreadores GPS (la demo muestra las dos fuentes), antes de guardar los camiones: van en su itinerario.
+  await ponerRastreadores(ctx, camiones, hora, crearAzar(semilla * 17))
   await simulador.agregar(camiones)
   await simulador.ponerAlDia(hora)
   if (seguia) reloj.reanudar()
@@ -312,6 +316,44 @@ export async function camionesEnViaje(base: BaseDemo, semilla: number, o: { fech
   const enViaje = nuevas.filter((f) => camiones.some((c) => c.jornadaId === f.j.id) && instanteBA(o.fecha, f.j.inicioMin).getTime() <= hora).length
   ctx.log.info(`Camiones en viaje en la demo: ${camiones.length} (${enViaje} ya en la calle), reloj a las ${new Date(hora).toISOString()}.`)
   return { camiones: camiones.length, enViaje, hora, ms: Date.now() - t0 }
+}
+
+/**
+ * Los rastreadores de la demo en los camiones que salen: el primero en salir lleva uno por OsmAnd que se queda sin
+ * batería con la demo andando (el teléfono cubre y En vivo avisa "no manda nada"); el que va a quedarse sin señal en el
+ * teléfono, uno por Traccar (sigue a la vista: la posición sale del rastreador). Se los dan al cargar en el depósito
+ * (unos minutos después de llegar). El que sobra queda en el depósito, para asignarlo a mano.
+ */
+async function ponerRastreadores(ctx: Contexto, camiones: CamionSim[], hora: number, azar: Azar): Promise<void> {
+  await asegurarRastreadoresDemo(ctx)
+  const db = ctx.database.db
+  const ocupados = new Set((await db.select({ id: rastreadorAsignaciones.rastreadorId }).from(rastreadorAsignaciones).where(isNull(rastreadorAsignaciones.hasta))).map((x) => x.id))
+  const libres = (await db.select().from(rastreadores).where(eq(rastreadores.activo, true)).orderBy(asc(rastreadores.id))).filter((r) => !ocupados.has(r.id))
+  const deCatalogo = (r: (typeof libres)[number]) => RASTREADORES_DEMO.find((x) => x.identificador === r.identificador)
+  const porOsmand = libres.find((r) => deCatalogo(r)?.via === 'osmand')
+  const porTraccar = libres.find((r) => deCatalogo(r)?.via === 'traccar')
+  const enOrden = [...camiones].sort((a, b) => a.inicio - b.inicio)
+  const primero = enOrden[0]
+  // El del corte de señal del teléfono con la demo andando (si no, el segundo en salir).
+  const sinSenal = enOrden.find((c) => c !== primero && c.incidentes.some((i) => i.tipo === 'corte' && i.ts > hora)) ?? enOrden[1]
+  const elegidos: [CamionSim | undefined, typeof porOsmand, boolean][] = [
+    [primero, porOsmand, true],
+    [sinSenal, porTraccar, false],
+  ]
+  for (const [c, r, seApaga] of elegidos) {
+    if (!c || !r) continue
+    const cat = deCatalogo(r)
+    const desde = c.inicio + azar.entre(2, 5) * MIN
+    // Se queda sin batería unos minutos después de que arranca la demo, si el camión todavía anda por ahí.
+    const apagaEn = seApaga ? Math.max(hora + azar.entre(8, 11) * MIN, desde + 60 * MIN) : null
+    const apaga = apagaEn != null && apagaEn < c.fin - 30 * MIN ? apagaEn : null
+    c.rastreador = { id: r.id, nombre: r.nombre, identificador: r.identificador, via: cat?.via ?? 'traccar', protocolo: cat?.protocolo ?? null, desde, puntos: armarRastreador(c, { desde, apagaEn: apaga }, azar) }
+    if (apaga != null) {
+      c.incidentes.push({ tipo: 'rastreador', ts: Math.round(apaga), texto: `Al rastreador ${r.nombre} del ${c.vehiculo} se le acaba la batería (sigue el teléfono)` })
+      c.incidentes.sort((x, y) => x.ts - y.ts)
+    }
+    await asignarRastreador(ctx, { jornadaId: c.jornadaId, rastreadorId: r.id, quien: { usuarioId: null, nombre: 'Demo' }, desde: new Date(desde) })
+  }
 }
 
 // ───────────────────────────── La historia (para Costos) ─────────────────────────────
