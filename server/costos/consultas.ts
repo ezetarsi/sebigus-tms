@@ -8,6 +8,7 @@ import { gastos, jornadas, odooHojasRuta, odooHojasRutaLineas, paradas, pedidos,
 import { normalizarClave } from '../geo/geocodificador'
 import { instanteBA } from '../../shared/tiempo'
 import type { Area, FilaCosto } from '../../shared/costos'
+import { ESTADOS_TMS_QUE_CUENTAN } from './importar'
 import { filaCosto, type EntradaFila } from './modelo'
 
 export type FiltroCostos = {
@@ -36,7 +37,15 @@ const volumenVacio = (): Volumen => ({ bultos: 0, bultosDemandados: 0, paradas: 
 export async function filasDeCostos(db: Executor, f: FiltroCostos): Promise<FilaCosto[]> {
   const condiciones = [
     between(planes.fecha, f.desde, f.hasta),
-    or(and(eq(jornadas.origen, 'odoo'), eq(jornadas.estado, 'terminada')), and(eq(jornadas.origen, 'tms'), inArray(jornadas.estado, ['confirmada', 'en_curso', 'terminada']))),
+    or(
+      // Una citación de Odoo cuenta una sola vez: si salió con una jornada del TMS, cuenta esa.
+      and(
+        eq(jornadas.origen, 'odoo'),
+        eq(jornadas.estado, 'terminada'),
+        sql`not exists (select 1 from ${jornadas} as duena where duena.origen = 'tms' and duena.odoo_citacion_id = ${jornadas.odooCitacionId} and duena.estado in ('confirmada', 'en_curso', 'terminada'))`,
+      ),
+      and(eq(jornadas.origen, 'tms'), inArray(jornadas.estado, ESTADOS_TMS_QUE_CUENTAN)),
+    ),
   ]
   if (f.vehiculoId) condiciones.push(eq(jornadas.vehiculoId, f.vehiculoId))
   if (f.transportistaId) condiciones.push(eq(vehiculos.transportistaId, f.transportistaId))

@@ -1,8 +1,8 @@
-import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 import { eq } from 'drizzle-orm'
 import { loadConfig } from '../config'
 import type { Database, Db, Tx } from '../db/client'
-import { jornadas, odooHojasRuta, odooHojasRutaLineas, planes } from '../db/schema'
+import { gastos, jornadas, odooHojasRuta, odooHojasRutaLineas, planes } from '../db/schema'
 import { silentLogger } from '../log'
 import { OdooJsonRpc } from '../odoo/jsonrpc'
 import { iniciarOdooFalso } from '../odoo/odooFalso'
@@ -267,6 +267,58 @@ describe('lo que se pagó: Odoo manda, salvo lo que cargó el analista', () => {
     // Y las siguientes tampoco.
     await importarHistoriaOdoo(base.db, conCitacion101({ amount_service: 650_000 }), P)
     expect((await base.db.select().from(jornadas).where(eq(jornadas.id, j.id)))[0].costoRealServicio).toBe(700_000)
+  })
+})
+
+describe('cada citación cuenta una sola vez (y cada camión-día)', () => {
+  let base: Database
+  beforeEach(async () => {
+    base = await baseDePrueba()
+    await aplicarLectura(base.db, lecturaChica())
+  })
+  afterEach(async () => {
+    await base.close()
+  })
+  const delDia = async (fecha: string) => (await filasDeCostos(base.db, { desde: fecha, hasta: fecha })).map((f) => `${f.origen}:${f.citacion ?? '-'}`).sort()
+
+  it('una jornada del TMS en borrador (o cancelada) con la citación no la hace desaparecer de Costos', async () => {
+    // Trajo las citaciones del día al plan y nunca lo confirmó: ese día se operó por Odoo.
+    await jornadaTms(base.db, { fecha: '2026-09-01', vehiculoOdooId: 1, citacion: 101, estado: 'borrador' })
+    await jornadaTms(base.db, { fecha: '2026-09-02', vehiculoOdooId: 1, citacion: 103, estado: 'cancelada' })
+    await importarHistoriaOdoo(base.db, lecturaChica(), P)
+    expect(await delDia('2026-09-01')).toEqual(['odoo:CT/101', 'odoo:CT/102'])
+    expect(await delDia('2026-09-02')).toEqual(['odoo:CT/103'])
+    const t = totalizar(await filasDeCostos(base.db, { desde: '2026-09-01', hasta: '2026-09-02' }))
+    expect(t.servicio).toBe(1_800_000)
+  })
+
+  it('si la citación ya importada se trae después al TMS y sale, el día no se cuenta doble', async () => {
+    await importarHistoriaOdoo(base.db, lecturaChica(), P)
+    const [odoo103] = await base.db.select().from(jornadas).where(eq(jornadas.odooCitacionId, 103))
+    await base.db.insert(gastos).values({ jornadaId: odoo103.id, tipo: 'estacionamiento', importe: 1_500 })
+    const tms = await jornadaTms(base.db, { fecha: '2026-09-02', vehiculoOdooId: 1, citacion: 103 })
+    // Antes de la próxima importación ya cuenta una sola (la del TMS; el nombre de la citación lo trae la importación).
+    expect(await delDia('2026-09-02')).toEqual(['tms:-'])
+    const r = await importarHistoriaOdoo(base.db, lecturaChica(), P)
+    expect(r.absorbidas).toBe(1)
+    const js = await base.db.select().from(jornadas).where(eq(jornadas.odooCitacionId, 103))
+    expect(js.map((j) => j.id)).toEqual([tms])
+    // El gasto que tenía la de Odoo pasa a la del TMS.
+    expect((await base.db.select().from(gastos).where(eq(gastos.jornadaId, tms))).map((g) => g.importe)).toEqual([1_500])
+    expect(await delDia('2026-09-02')).toEqual(['tms:CT/103'])
+  })
+
+  it('una jornada del TMS que salió sin citación (escritura apagada) se queda con la que Odoo despacha para ese camión ese día', async () => {
+    const tms = await jornadaTms(base.db, { fecha: '2026-09-02', vehiculoOdooId: 2 })
+    const l = lecturaChica()
+    l.citaciones.push({ ...l.citaciones[1], id: 105, name: 'CT/105', date: '2026-09-02', transport_id: 2, amount_service: 650_000, amount_extra_hours: null })
+    await importarHistoriaOdoo(base.db, l, P)
+    expect(await delDia('2026-09-02')).toEqual(['odoo:CT/103', 'tms:CT/105'])
+    const [j] = await base.db.select().from(jornadas).where(eq(jornadas.id, tms))
+    expect(j).toMatchObject({ odooCitacionId: 105, costoRealServicio: 650_000 })
+    // Idempotente.
+    await importarHistoriaOdoo(base.db, l, P)
+    expect(await base.db.select().from(jornadas).where(eq(jornadas.odooCitacionId, 105))).toHaveLength(1)
   })
 })
 
