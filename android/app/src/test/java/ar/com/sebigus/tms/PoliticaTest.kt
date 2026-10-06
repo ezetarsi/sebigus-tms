@@ -87,6 +87,25 @@ class PoliticaTest {
     }
 
     @Test
+    fun unaJornadaGuardadaPorElApkAnteriorNoQuedaSinTope() {
+        val hora = 3_600_000L
+        // Sin `hasta` no se sabe hasta cuándo: no se retoma ni se arranca (antes era "sin tope", para siempre).
+        assertTrue(Politica.vencioElDia(0, ahora))
+        assertFalse(Politica.hayQueRetomar(activo = true, hasta = 0, ahora = ahora))
+        assertFalse(Politica.hayQueArrancar(activo = true, corriendo = false, puedeMedir = true, vencio = Politica.vencioElDia(0, ahora)))
+        // Se actualizó la app en plena jornada (el último punto es de hace un rato): se retoma, con tope.
+        val enPlenaJornada = Politica.hastaHeredado(ahora - 10 * 60_000)
+        assertTrue(Politica.hayQueRetomar(activo = true, hasta = enPlenaJornada, ahora = ahora))
+        assertTrue(Politica.vencioElDia(enPlenaJornada, ahora + 16 * hora))
+        // Una jornada de hace días que nadie terminó: no vuelve a prender el GPS.
+        assertFalse(Politica.hayQueRetomar(activo = true, hasta = Politica.hastaHeredado(ahora - 3 * 24 * hora), ahora = ahora))
+        // Nunca registró nada.
+        assertEquals(0L, Politica.hastaHeredado(null))
+        assertEquals(0L, Politica.hastaHeredado(0))
+        assertFalse(Politica.hayQueRetomar(activo = true, hasta = Politica.hastaHeredado(null), ahora = ahora))
+    }
+
+    @Test
     fun sinFechaDeLaJornadaHayUnTopeIgual() {
         val hasta = Politica.hasta(null, ahora)
         assertEquals(ahora + Politica.TOPE_SIN_HASTA_MS, hasta)

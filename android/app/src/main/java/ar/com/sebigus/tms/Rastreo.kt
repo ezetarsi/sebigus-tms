@@ -31,14 +31,30 @@ data class Posicion(
 object ConfigRastreo {
     private const val PREFS = "rastreo"
 
-    /** `hasta`: milisegundos en que se deja de registrar solo (el cierre del día de la jornada; 0 = sin tope). */
+    /** `hasta`: milisegundos en que se deja de registrar solo (el cierre del día de la jornada; 0 = no se sabe: vencido). */
     data class Datos(val api: String, val token: String, val jornadaId: Int, val intervaloSeg: Int, val activo: Boolean, val hasta: Long = 0L)
 
     fun leer(ctx: Context): Datos? {
         val p = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         val api = p.getString("api", null) ?: return null
         val token = p.getString("token", null) ?: return null
-        return Datos(api, token, p.getInt("jornadaId", 0), p.getInt("intervaloSeg", 15), p.getBoolean("activo", false), p.getLong("hasta", 0L))
+        val hasta = if (p.contains("hasta")) p.getLong("hasta", 0L) else heredarHasta(ctx)
+        return Datos(api, token, p.getInt("jornadaId", 0), p.getInt("intervaloSeg", 15), p.getBoolean("activo", false), hasta)
+    }
+
+    /**
+     * La jornada la guardó el APK anterior (sin `hasta`): se le pone un tope contado desde lo último que
+     * registró y se guarda, para que no se corra con cada punto nuevo (ver Politica.hastaHeredado).
+     */
+    @Synchronized
+    private fun heredarHasta(ctx: Context): Long {
+        val p = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        // Mientras tanto pudo llegar un "iniciar" con el suyo.
+        if (p.contains("hasta")) return p.getLong("hasta", 0L)
+        val ultima = maxOf(p.getLong("ultTs", 0L), p.getLong("ultimoEnvio", 0L))
+        val hasta = Politica.hastaHeredado(ultima)
+        p.edit().putLong("hasta", hasta).commit()
+        return hasta
     }
 
     /** Guarda la jornada que se registra (y borra el motivo del último fin). */

@@ -145,9 +145,11 @@ class RastreoPlugin : Plugin() {
         // El token queda con lo de esta jornada: si el chofer vuelve a ingresar el código, lo guardado sale con el nuevo.
         runCatching { PosicionesDb(context).use { it.guardarCredencial(jornadaId, api, token) } }
         if (vencio) {
-            // Ya cerró el día de la jornada: no se vuelve a prender (la web le pide que toque Terminé).
+            // Ya cerró el día de la jornada: no se vuelve a prender (la web le pide que toque Terminé). Si
+            // el servicio seguía corriendo (p. ej. lo había prendido una versión anterior sin tope), se frena.
             ConfigRastreo.anotarFin(context, Fin.FIN_DEL_DIA)
-            if (hayPendientes()) VaciadoJob.programar(context)
+            if (RastreoServicio.corriendo) terminarServicio()
+            else if (hayPendientes()) VaciadoJob.programar(context)
             call.resolve(estado())
             return
         }
@@ -171,11 +173,7 @@ class RastreoPlugin : Plugin() {
     fun detener(call: PluginCall) {
         ConfigRastreo.anotarFin(context, Fin.TERMINADA)
         if (RastreoServicio.corriendo) {
-            val terminar = Intent(context, RastreoServicio::class.java).setAction(RastreoServicio.ACCION_TERMINAR)
-            if (runCatching { context.startService(terminar) }.isFailure) {
-                context.stopService(Intent(context, RastreoServicio::class.java))
-                VaciadoJob.programar(context, deNuevo = true)
-            }
+            terminarServicio()
         } else if (hayPendientes()) {
             // La app se abre con la jornada ya terminada y quedó algo de antes: que salga.
             VaciadoJob.programar(context)
@@ -204,6 +202,15 @@ class RastreoPlugin : Plugin() {
         runCatching { context.startActivity(ajustes) }
             .onSuccess { call.resolve() }
             .onFailure { call.reject("No pude abrir los ajustes: " + it.message) }
+    }
+
+    /** El servicio deja de medir, manda lo que quedó y se apaga (lo que no sale queda agendado). */
+    private fun terminarServicio() {
+        val terminar = Intent(context, RastreoServicio::class.java).setAction(RastreoServicio.ACCION_TERMINAR)
+        if (runCatching { context.startService(terminar) }.isFailure) {
+            context.stopService(Intent(context, RastreoServicio::class.java))
+            VaciadoJob.programar(context, deNuevo = true)
+        }
     }
 
     private fun hayPendientes(): Boolean = runCatching { PosicionesDb(context).use { it.contarTodo() } > 0 }.getOrDefault(false)

@@ -38,7 +38,15 @@ object Politica {
     /** Hasta cuándo se registra: lo que manda la web (el cierre del día de la jornada) o el tope. */
     fun hasta(pedido: Long?, ahora: Long): Long = pedido?.takeIf { it > 0 } ?: (ahora + TOPE_SIN_HASTA_MS)
 
-    fun vencioElDia(hasta: Long, ahora: Long): Boolean = hasta > 0 && ahora >= hasta
+    /**
+     * Una jornada guardada por el APK anterior no tiene `hasta`: se le pone el tope contado desde lo
+     * último que registró (el último punto o el último envío). Así una actualización en plena jornada
+     * la retoma, y una de hace días no vuelve a prender el GPS. Sin nada registrado: 0 (vencida).
+     */
+    fun hastaHeredado(ultimaActividad: Long?): Long = ultimaActividad?.takeIf { it > 0 }?.let { it + TOPE_SIN_HASTA_MS } ?: 0L
+
+    /** `hasta` 0 = no se sabe hasta cuándo: se toma como vencido (nunca queda prendido sin tope). */
+    fun vencioElDia(hasta: Long, ahora: Long): Boolean = hasta <= 0 || ahora >= hasta
 
     private val ESTADO = Regex("\"estado\"\\s*:\\s*\"([a-z_]+)\"")
 
