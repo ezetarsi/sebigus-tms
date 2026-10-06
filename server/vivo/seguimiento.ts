@@ -158,8 +158,16 @@ export class Seguimiento {
   private ajustes: AjustesSeguimiento = AJUSTES_SEGUIMIENTO
   private ajustesLeidos = 0
   private parametros: Parametros | null = null
-  /** Alertas activas por clave (para avisar una sola vez, o cuando se agravan). */
-  private activas = new Map<string, NivelAlerta>()
+  /**
+   * Alertas activas por clave (para avisar una sola vez, o cuando se agravan): el nivel más alto que
+   * se avisó y la última vez que apareció.
+   */
+  private activas = new Map<string, { nivel: NivelAlerta; visto: number }>()
+  /**
+   * Una alerta se da por terminada recién cuando no aparece durante esto: un atraso que ronda los 20
+   * minutos (21, 19, 22…) o una extra en el borde del redondeo no se vuelven a avisar a cada rato.
+   */
+  finAlertaMs = 5 * 60_000
   // Ruteador: de a una consulta por vez, con pausa entre consultas.
   private colaRutas = new Map<number, () => Promise<void>>()
   private ruteando = false
@@ -409,18 +417,22 @@ export class Seguimiento {
     )
   }
 
-  /** Avisa por el bus las alertas nuevas de una jornada (o las que se agravaron). */
-  publicarAlertas(jornadaId: number, alertas: AlertaVivo[]) {
+  /**
+   * Avisa por el bus las alertas nuevas de una jornada (o las que se agravaron por encima de lo que ya
+   * se avisó). Con histéresis: una alerta que falta en una pasada sigue activa hasta `finAlertaMs`
+   * sin aparecer, así no se vuelve a avisar cada vez que el valor cruza el umbral.
+   */
+  publicarAlertas(jornadaId: number, alertas: AlertaVivo[], ahora = Date.now()) {
     const vistas = new Set<string>()
     for (const a of alertas) {
       vistas.add(a.clave)
       const antes = this.activas.get(a.clave)
-      if (antes == null || ORDEN_NIVEL[a.nivel] > ORDEN_NIVEL[antes]) {
-        this.ctx.bus.publicar({ canal: 'vivo', tipo: 'alerta', datos: { jornadaId, nivel: a.nivel, texto: a.texto, ts: new Date().toISOString(), tipo: a.tipo, clave: a.clave } })
-      }
-      this.activas.set(a.clave, a.nivel)
+      if (antes == null || ORDEN_NIVEL[a.nivel] > ORDEN_NIVEL[antes.nivel]) {
+        this.ctx.bus.publicar({ canal: 'vivo', tipo: 'alerta', datos: { jornadaId, nivel: a.nivel, texto: a.texto, ts: new Date(ahora).toISOString(), tipo: a.tipo, clave: a.clave } })
+        this.activas.set(a.clave, { nivel: a.nivel, visto: ahora })
+      } else antes.visto = ahora
     }
-    for (const k of [...this.activas.keys()]) if (k.startsWith(`${jornadaId}:`) && !vistas.has(k)) this.activas.delete(k)
+    for (const [k, v] of this.activas) if (k.startsWith(`${jornadaId}:`) && !vistas.has(k) && ahora - v.visto >= this.finAlertaMs) this.activas.delete(k)
   }
 
   /** Libera la memoria de las jornadas que nadie miró en un rato. */

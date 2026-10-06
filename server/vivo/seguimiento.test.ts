@@ -168,6 +168,30 @@ describe('seguimiento en vivo (servidor)', () => {
     }
   })
 
+  it('alertas con histéresis: un atraso que ronda el umbral no se vuelve a avisar a cada rato', async () => {
+    const seg = seguimiento(e.ctx)
+    const id = s.jornada.id
+    const atraso = (min: number, nivel: 'atencion' | 'grave' = 'atencion') => ({ clave: `${id}:atraso`, jornadaId: id, tipo: 'atraso' as const, nivel, texto: `Va ${min} min atrasado contra el plan`, desde: null })
+    const avisos = () => e.eventos.filter((x) => x.tipo === 'alerta' && (x.datos as { tipo: string }).tipo === 'atraso')
+    const t0 = Date.now()
+    // La ETA da 21, 19, 22, 18, 23… en pasadas seguidas (cada 2 s): se avisa una sola vez.
+    const serie = [21, 19, 22, 18, 23, 19, 21, 20, 22]
+    serie.forEach((m, i) => seg.publicarAlertas(id, m > 20 ? [atraso(m)] : [], t0 + i * 2000))
+    expect(avisos()).toHaveLength(1)
+    // Si se agrava, sí se avisa; si vuelve a atención y otra vez a grave enseguida, no.
+    seg.publicarAlertas(id, [atraso(50, 'grave')], t0 + 30_000)
+    seg.publicarAlertas(id, [atraso(40)], t0 + 32_000)
+    seg.publicarAlertas(id, [atraso(50, 'grave')], t0 + 34_000)
+    expect(avisos().map((x) => (x.datos as { nivel: string }).nivel)).toEqual(['atencion', 'grave'])
+    // Recién después de 5 minutos sin aparecer se da por terminada; si vuelve, se avisa de nuevo.
+    seg.publicarAlertas(id, [], t0 + 34_000 + 4 * 60_000)
+    seg.publicarAlertas(id, [atraso(25)], t0 + 34_000 + 4.5 * 60_000)
+    expect(avisos()).toHaveLength(2)
+    seg.publicarAlertas(id, [], t0 + 34_000 + 10 * 60_000)
+    seg.publicarAlertas(id, [atraso(25)], t0 + 34_000 + 10.1 * 60_000)
+    expect(avisos()).toHaveLength(3)
+  })
+
   it('ajustes de las geocercas y la calibración del tráfico', async () => {
     await crearUsuario(e.db, { usuario: 'ana', nombre: 'Ana', rol: 'analista', contrasena: 'clave-segura-1' })
     const login = await e.app.request('/api/auth/ingresar', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ usuario: 'ana', contrasena: 'clave-segura-1' }) })
