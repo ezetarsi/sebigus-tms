@@ -268,6 +268,89 @@ describe('optimizar', () => {
     ])
   })
 
+  it('una sobrecarga que fijó el analista no le abre la puerta a más bultos: lo libre va a otra vuelta o a otro camión', () => {
+    // A: f1 + f2 + f3 fijadas en la vuelta 1 con orden (210 bultos, entran 200). B lleva g1 (50).
+    // x1 y x2 quedan al lado de las de A: antes se colaban en la vuelta ya sobrecargada (285 bultos).
+    const puntos: [number, number][] = [[0, 0], [5, 0], [5.5, 0.5], [6, 0], [5.2, 0.2], [5.8, 0.3], [-5, 0]]
+    const pa = (id: string, nodo: number, bultos: number, c: Partial<ParadaOpt> = {}): ParadaOpt => ({ id, nodo, bultos, atencionMin: 15, ventanas: [], requiere: [], prioridad: 1, ...c })
+    const problema = (jornada: Partial<JornadaOpt>, fijas: ParadaOpt[], libres: ParadaOpt[]): ProblemaRuteo => ({
+      jornadas: [jornadaPrueba('A', jornada), jornadaPrueba('B', jornada)],
+      paradas: [...fijas, ...libres],
+      matriz: matrizDePuntos(puntos),
+      trafico: [],
+      objetivo: { penalidadSinAsignar: 1e8, pesoKm: 100, pesoBalance: 0 },
+      tiempoLimiteMs: 20_000,
+      iteracionesMax: 300,
+      semilla: 1,
+    })
+    /** Las vueltas sobrecargadas sólo pueden tener paradas fijadas a esa jornada. */
+    const sinLibresEnSobrecarga = (p: ProblemaRuteo, s: SolucionRuteo) => {
+      const fija = new Map(p.paradas.map((x) => [x.id, x.fijaJornada]))
+      for (const plan of s.jornadas) {
+        for (const v of plan.vueltas) {
+          if (!v.sobrecarga) continue
+          for (const pp of v.paradas) expect(fija.get(pp.id), `${pp.id} es libre y está en la vuelta ${v.numero} de ${plan.jornadaId} (${v.bultos} bultos)`).toBe(plan.jornadaId)
+        }
+      }
+    }
+    const fijas = [
+      pa('f1', 1, 80, { fijaJornada: 'A', fijaVuelta: 1, fijaOrden: 1 }),
+      pa('f2', 2, 70, { fijaJornada: 'A', fijaVuelta: 1, fijaOrden: 2 }),
+      pa('f3', 3, 60, { fijaJornada: 'A', fijaVuelta: 1, fijaOrden: 3 }),
+      pa('g1', 6, 50, { fijaJornada: 'B', fijaVuelta: 1, fijaOrden: 1 }),
+    ]
+    const libres = [pa('x1', 4, 40), pa('x2', 5, 35)]
+    const p1 = problema({}, fijas, libres)
+    const s1 = optimizar(p1)
+    const d1 = verificar(p1, s1, false)
+    sinLibresEnSobrecarga(p1, s1)
+    expect(s1.sinAsignar).toEqual([])
+    expect(s1.jornadas[0].vueltas.find((v) => v.paradas.some((x) => x.id === 'f1'))!.bultos).toBe(210)
+    expect([d1.get('x1'), d1.get('x2')]).not.toContain(null)
+    // Con una sola vuelta y capacidad 100: f1 + f2 (120) fijadas en A; la libre va a B, que está vacía.
+    const p2 = problema({ vueltasMax: 1, capacidadBultos: 100 }, [pa('f1', 1, 60, { fijaJornada: 'A' }), pa('f2', 2, 60, { fijaJornada: 'A' })], [pa('x', 4, 30)])
+    const s2 = optimizar(p2)
+    const d2 = verificar(p2, s2, false)
+    sinLibresEnSobrecarga(p2, s2)
+    expect(d2.get('x')).toBe('B')
+    // Con un plan inicial que ya las traía adentro, el sugerido las saca de la vuelta sobrecargada.
+    const s3 = optimizar(p1, [{ jornadaId: 'A', vueltas: [['f1', 'x1', 'f2', 'x2', 'f3']] }, { jornadaId: 'B', vueltas: [['g1']] }])
+    verificar(p1, s3, false)
+    sinLibresEnSobrecarga(p1, s3)
+    // Al azar: 6 fijadas que se pasan de la vuelta 1 de j1 (antes la jornada entera dejaba de controlar
+    // la capacidad y se llenaba de libres hasta 400–500 bultos).
+    for (let semilla = 1; semilla <= 4; semilla++) {
+      const p = problemaPrueba({ paradas: 24, jornadas: 3, semilla, bultos: [20, 50], jornada: { capacidadBultos: 150 }, iteracionesMax: 150, tiempoLimiteMs: 20_000 })
+      for (const x of p.paradas.slice(0, 6)) Object.assign(x, { fijaJornada: 'j1', fijaVuelta: 1 })
+      const s = optimizar(p)
+      verificar(p, s, false)
+      sinLibresEnSobrecarga(p, s)
+    }
+  })
+
+  it('vueltas de más fijadas por el analista: lo libre no abre otra vuelta en ese camión', () => {
+    // A sale una sola vez, pero el analista fijó paradas (llenas) en sus vueltas 2 y 3. La libre x, al
+    // lado del depósito, no tiene que sumarle una tercera vuelta a A: va en la segunda vuelta de B,
+    // aunque eso obligue a B a volver a cargar.
+    const puntos: [number, number][] = [[0, 0], [4, 0], [4, 1], [0.5, 0.5], [-6, 0]]
+    const pa = (id: string, nodo: number, bultos: number, c: Partial<ParadaOpt> = {}): ParadaOpt => ({ id, nodo, bultos, atencionMin: 15, ventanas: [], requiere: [], prioridad: 1, ...c })
+    const p: ProblemaRuteo = {
+      jornadas: [jornadaPrueba('A', { vueltasMax: 1 }), jornadaPrueba('B', { vueltasMax: 2 })],
+      paradas: [pa('f1', 1, 200, { fijaJornada: 'A', fijaVuelta: 2 }), pa('f2', 2, 200, { fijaJornada: 'A', fijaVuelta: 3 }), pa('x', 3, 10), pa('g1', 4, 200, { fijaJornada: 'B', fijaVuelta: 1 })],
+      matriz: matrizDePuntos(puntos),
+      trafico: [],
+      objetivo: { penalidadSinAsignar: 1e8, pesoKm: 100, pesoBalance: 0 },
+      tiempoLimiteMs: 20_000,
+      iteracionesMax: 200,
+      semilla: 1,
+    }
+    const s = optimizar(p)
+    const donde = verificar(p, s, false)
+    expect(s.jornadas[0].vueltas).toHaveLength(2)
+    expect(donde.get('x')).toBe('B')
+    expect(s.jornadas[1].vueltas).toHaveLength(2)
+  })
+
   it('explica por qué queda afuera una parada imposible', () => {
     const p = problemaPrueba({ paradas: 6, jornadas: 1, semilla: 12, iteracionesMax: 50, tiempoLimiteMs: 20_000 })
     p.paradas[0].ventanas = [{ desde: 420, hasta: 440 }] // la carga sola ya termina 7:45

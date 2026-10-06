@@ -192,6 +192,21 @@ export function minutosTarde(llegada: number, ventanas: Ventana[]): number {
   return llegada - hasta
 }
 
+/**
+ * Penalidad por una vuelta sobrecargada: la penalidad entera por la vuelta, más el 1 % por cada bulto y
+ * cada kg de más (0 si entra). Crece con el exceso: una vuelta que ya viene pasada por lo que fijó el
+ * analista no admite más carga "gratis" (el sugerido no le suma paradas libres).
+ */
+export function penalidadSobrecarga(penalidad: number, bultos: number, kg: number, capBultos: number, capKg: number): number {
+  if (!(bultos > capBultos + 1e-9 || kg > capKg + 1e-9)) return 0
+  return penalidad * (1 + 0.01 * (Math.max(0, bultos - capBultos) + Math.max(0, kg - capKg)))
+}
+
+/** Penalidad por salir más veces que las permitidas: la penalidad entera por cada vuelta de más. */
+export function penalidadVueltas(penalidad: number, vueltas: number, vueltasMax: number): number {
+  return vueltas > vueltasMax ? penalidad * (vueltas - vueltasMax) : 0
+}
+
 /** Penalidad por llegar tarde: como el exceso de horas, 1 % de la penalidad por minuto (mínimo un minuto). */
 export function penalidadTarde(penalidad: number, tardeMin: number): number {
   return penalidad * 0.01 * Math.max(1, tardeMin)
@@ -199,8 +214,9 @@ export function penalidadTarde(penalidad: number, tardeMin: number): number {
 
 /**
  * Función objetivo: costo + penalidades + desempates. Penalidades: sin asignar (× prioridad), extra
- * por encima del máximo (1 % por minuto), sobrecarga, vueltas de más, llegar fuera de la ventana
- * (1 % por minuto tarde) y mandar un vehículo que no cumple lo que pide la parada.
+ * por encima del máximo (1 % por minuto), sobrecarga (por vuelta, más 1 % por bulto o kg de más),
+ * vueltas de más (por cada una), llegar fuera de la ventana (1 % por minuto tarde) y mandar un
+ * vehículo que no cumple lo que pide la parada. Todas crecen con la violación (ver modelo.ts).
  */
 export function costoObjetivo(problema: ProblemaRuteo, planes: JornadaPlan[], sinAsignar: ParadaOpt[]): number {
   const o = problema.objetivo
@@ -214,8 +230,8 @@ export function costoObjetivo(problema: ProblemaRuteo, planes: JornadaPlan[], si
     if (j) {
       const exceso = Math.max(0, p.extraMin - j.extraMaxMin)
       total += exceso * P * 0.01
-      if (p.vueltas.some((v) => v.sobrecarga)) total += P
-      if (p.vueltas.length > j.vueltasMax) total += P
+      for (const v of p.vueltas) total += penalidadSobrecarga(P, v.bultos, v.kg, j.capacidadBultos ?? Infinity, j.capacidadKg ?? Infinity)
+      total += penalidadVueltas(P, p.vueltas.length, j.vueltasMax)
       for (const v of p.vueltas) {
         for (const pp of v.paradas) {
           const parada = porId.get(pp.id)

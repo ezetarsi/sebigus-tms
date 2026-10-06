@@ -31,7 +31,9 @@ evaluarJornada(problema, jornada, vueltas) // ETAs, tiempo pago, extra y costo d
 - **Restricciones duras** (el optimizador nunca las viola): capacidad por vuelta (bultos y kg),
   ventanas de recepción, extra máxima, cantidad de vueltas, lo que pide la parada al vehículo. Lo que el
   analista **fija** (jornada, vuelta, orden) se respeta siempre, aunque viole algo: es su decisión y el
-  plan lo avisa.
+  plan lo avisa. Las penalidades crecen con la violación (minutos tarde, minutos de extra de más,
+  bultos y kg de más en cada vuelta, vueltas de más, paradas que el vehículo no puede hacer): así una
+  jornada que ya viene pasada por lo fijado no admite paradas libres que la pasen más.
 - **Lo que pide la parada** (`requiere`, ver `shared/requisitos.ts`): 'hidrogrua' = el vehículo la
   tiene que tener; los 'no_*' al revés: 'no_semi' ("No entra semi") = no va un vehículo con la
   habilidad 'semi'. Todo compara con `cumpleRequisitos`.
@@ -97,20 +99,22 @@ sintéticos es mejor o igual que el greedy de la primera versión en todos los c
 
 ## Tests
 
-`npm test` (vitest), 42 tests en tres archivos:
+`npm test` (vitest), 45 tests en tres archivos:
 
 - `evaluar.test.ts`: ETAs, regreso y costo con los dos fines de jornada, espera por ventana, llegada
   fuera de ventana, redondeo de la extra (y sus bordes), vueltas que vuelven a cargar, carga por bulto,
   avisos (sobrecarga, extra, vueltas), tráfico por franja, jornadas no usadas, el objetivo
-  (penalidades de ventana, de habilidad y de "no_semi") y `evaluarAsignacion`.
+  (penalidades de ventana, de habilidad y de "no_semi"; la sobrecarga y las vueltas de más crecen con
+  el exceso) y `evaluarAsignacion`.
 - `modelo.test.ts`: el modelo rápido da lo mismo que `evaluarJornada`, simulando todo y de forma
   incremental.
 - `optimizar.test.ts`: siempre factible, sin repetidas y salido de `evaluarJornada`; respeta lo fijado;
   el plan inicial nunca empeora; determinístico; mejor o igual que el greedy inicial; 150 × 8 dentro del
   tiempo; no usa camiones no citados si alcanza; decide cuántos hacen falta; prefiere repartir antes que
   pagar extra; fin en la última entrega termina antes; segunda vuelta cuando no entra; habilidades y los
-  "no_*"; motivos de lo que queda afuera; prioridad; balance; casos vacíos; y `optimizarOrden`
-  (permutaciones, búsqueda local, orden fijo, jornada inexistente).
+  "no_*"; una sobrecarga o vueltas de más fijadas no dejan pasar paradas libres; motivos de lo que
+  queda afuera; prioridad; balance; casos vacíos; y `optimizarOrden` (permutaciones, búsqueda local,
+  orden fijo, jornada inexistente).
 
 ## Benchmark contra lo que pasó
 

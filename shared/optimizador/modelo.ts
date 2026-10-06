@@ -11,7 +11,7 @@
  * el lugar de una vuelta (hay `vueltasMax` slots; los vacíos no cuentan, igual que en evaluar).
  */
 import { cumpleRequisitos } from '../requisitos'
-import { factorTrafico, penalidadTarde, redondearExtra } from './evaluar'
+import { factorTrafico, penalidadSobrecarga, penalidadTarde, penalidadVueltas, redondearExtra } from './evaluar'
 import type { JornadaOpt, ProblemaRuteo, Ventana } from './tipos'
 
 export type JornadaC = {
@@ -257,7 +257,7 @@ function inicioAt(llegada: number, vs: Ventana[]): number {
 }
 
 /** Costos, penalidades y forma de una jornada simulada (las mismas cuentas que evaluar/costoObjetivo). */
-function cerrar(m: Modelo, jc: JornadaC, usada: boolean, fin: number, metros: number, nV: number, tarde: number, sobre: boolean, sinHab: number, out: Sim): void {
+function cerrar(m: Modelo, jc: JornadaC, usada: boolean, fin: number, metros: number, nV: number, tarde: number, sobre: number, sinHab: number, out: Sim): void {
   const j = jc.j
   const pagoMin = fin - j.inicio
   const extraMin = Math.max(0, pagoMin - j.pagasMin)
@@ -270,8 +270,7 @@ function cerrar(m: Modelo, jc: JornadaC, usada: boolean, fin: number, metros: nu
   let penal = tarde + sinHab * m.P
   const exceso = extraMin - j.extraMaxMin
   if (exceso > 1e-6) penal += exceso * m.P * 0.01
-  if (sobre) penal += m.P
-  if (nV > j.vueltasMax) penal += m.P
+  penal += sobre + penalidadVueltas(m.P, nV, j.vueltasMax)
   out.usada = usada
   out.fin = fin
   out.pagoMin = pagoMin
@@ -305,7 +304,8 @@ export function simularCompleto(m: Modelo, jc: JornadaC, slots: number[][], out:
   let met = 0
   let tarde = 0
   let sinHab = 0
-  let sobre = false
+  /** Penalidad por sobrecarga: crece con cada vuelta que se pasa y con cuánto se pasa. */
+  let sobre = 0
   let fin = j.inicio
   let metFin = 0
   for (let s = 0; s < S; s++) {
@@ -329,7 +329,7 @@ export function simularCompleto(m: Modelo, jc: JornadaC, slots: number[][], out:
       b += m.bultos[seq[k]]
       kg += m.kg[seq[k]]
     }
-    if (b > jc.cap + 1e-9 || kg > jc.capKg + 1e-9) sobre = true
+    sobre += penalidadSobrecarga(m.P, b, kg, jc.cap, jc.capKg)
     t += j.cargaMin + j.cargaMinPorBulto * b
     let nodo = 0
     const ts = cache ? new Float64Array(seq.length) : null
@@ -461,7 +461,7 @@ export function evaluarCambio(m: Modelo, r: Ruta, s0: number, op: number, pos: n
     }
   }
   if (ultimo < 0) {
-    cerrar(m, jc, false, j.inicio, 0, 0, 0, false, 0, out)
+    cerrar(m, jc, false, j.inicio, 0, 0, 0, 0, 0, out)
     return true
   }
   // Desde dónde simular.
@@ -521,7 +521,7 @@ export function evaluarCambio(m: Modelo, r: Ruta, s0: number, op: number, pos: n
     metFin = met
     if (s === ultimo) break
   }
-  cerrar(m, jc, true, fin, metFin, nV, 0, false, 0, out)
+  cerrar(m, jc, true, fin, metFin, nV, 0, 0, 0, out)
   return true
 }
 
@@ -542,7 +542,9 @@ export function slotsConCambio(r: Ruta, s0: number, op: number, pos: number, ins
 
 /**
  * Prueba un cambio: estricto si la ruta no tiene violaciones; si ya tiene (por algo fijado a la
- * fuerza), se acepta mientras no empeore las penalidades.
+ * fuerza), se acepta mientras no empeore las penalidades. Todas crecen con la violación (minutos
+ * tarde, minutos de extra de más, bultos y kg de más en cada vuelta, vueltas de más, paradas sin la
+ * habilidad): meter algo libre en una vuelta que ya se pasa, o abrirle otra vuelta de más, la sube.
  */
 export function probarCambio(m: Modelo, r: Ruta, s0: number, op: number, pos: number, ins: number, nuevo: number[] | null, out: Sim): boolean {
   if (r.sim.penal <= 0) return evaluarCambio(m, r, s0, op, pos, ins, nuevo, out)

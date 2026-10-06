@@ -191,11 +191,12 @@ describe('evaluarJornada', () => {
 
 describe('costoObjetivo', () => {
   it('suma costo, extra por encima del máximo, sobrecarga y lo que queda sin asignar (× prioridad)', () => {
+    // [A, B] lleva 30 bultos y entran 25: la vuelta sobrecargada pesa P más 1 % por cada uno de los 5 de más.
     const j = jornada({ capacidadBultos: 25, pagasMin: 100, extraMaxMin: 5 })
     const prob = problema([A, B, { ...C, prioridad: 3 }], [j])
     const plan = evaluarJornada(prob, j, [[A, B]])
     expect(plan.extraMin).toBe(15)
-    expect(costoObjetivo(prob, [plan], [prob.paradas[2]])).toBeCloseTo(480_000 + 15 * 48_000 / 60 + 10 * P * 0.01 + P + 3 * P, 6)
+    expect(costoObjetivo(prob, [plan], [prob.paradas[2]])).toBeCloseTo(480_000 + 15 * 48_000 / 60 + 10 * P * 0.01 + P * (1 + 0.01 * 5) + 3 * P, 6)
   })
 
   it('penaliza llegar fuera de la ventana (antes no lo hacía: un plan tarde salía igual de bueno)', () => {
@@ -228,6 +229,28 @@ describe('costoObjetivo', () => {
     const mal = evaluarJornada(prob, semi, [[A, noSemi]])
     expect(mal.avisos.some((a) => a.startsWith('El vehículo no puede') && a.includes('no_semi'))).toBe(true)
     expect(costoObjetivo({ ...prob, jornadas: [semi] }, [mal], [])).toBeCloseTo(mal.costo.total + P, 6)
+  })
+
+  it('la sobrecarga pesa más cuanto más se pasa, y en cada vuelta que se pasa', () => {
+    // Entran 25: [A, B] lleva 30 (5 de más), [B, C] 50 (25 de más).
+    const j = jornada({ capacidadBultos: 25 })
+    const prob = problema([A, B, C], [j])
+    const objetivo = (vueltas: ParadaOpt[][]) => {
+      const plan = evaluarJornada(prob, j, vueltas)
+      return costoObjetivo(prob, [plan], []) - plan.costo.total
+    }
+    expect(objetivo([[A, B]])).toBeCloseTo(P * (1 + 0.01 * 5), 6)
+    expect(objetivo([[B, C]])).toBeCloseTo(P * (1 + 0.01 * 25), 6)
+    expect(objetivo([[A, B], [B, C]])).toBeCloseTo(P * (2 + 0.01 * 30), 6)
+    // Las vueltas de más también: una de más P, dos de más 2 P.
+    const una = jornada({ vueltasMax: 1, extraMaxMin: 999 })
+    const prob1 = problema([A, B, C], [una])
+    const deMas = (vueltas: ParadaOpt[][]) => {
+      const plan = evaluarJornada(prob1, una, vueltas)
+      return costoObjetivo(prob1, [plan], []) - plan.costo.total
+    }
+    expect(deMas([[A], [B]])).toBeCloseTo(P, 6)
+    expect(deMas([[A], [B], [C]])).toBeCloseTo(2 * P, 6)
   })
 
   it('evaluarAsignacion deja afuera lo que no está en ninguna jornada y no repite paradas', () => {
