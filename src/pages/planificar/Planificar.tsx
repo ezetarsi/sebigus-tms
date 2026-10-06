@@ -29,6 +29,7 @@ import { patch, post } from '@/lib/api'
 import { useSesion } from '@/lib/auth'
 import { cn } from '@/lib/cn'
 import { duracion, entero, fechaCorta } from '@/lib/formato'
+import { CapaZona, useZona } from '@/mapa/CapaZona'
 import { encuadrar, Mapa } from '@/mapa/Mapa'
 import { Boton } from '@/ui/Boton'
 import { Dialogo } from '@/ui/Dialogo'
@@ -90,6 +91,7 @@ export function Planificar() {
 
 function PantallaPlan({ fecha }: { fecha: string }) {
   const plan = usePlan(fecha)
+  const zona = useZona().datos?.zona
   const { dia, propuesta } = plan
   const { puedeEditar } = useSesion()
   const editable = plan.editable && puedeEditar && !propuesta
@@ -476,6 +478,7 @@ function PantallaPlan({ fecha }: { fecha: string }) {
       >
         {dia && (
           <>
+            <CapaZona poligonos={zona?.poligonos} />
             <CapasPlan plan={plan} pendientesVisibles={pendientesFiltrados} sel={sel} hover={hover} ubicando={ubicando} acciones={accionesMapa} arrastrable={editable} />
             {!menu && !arrastrando && (
               <TarjetaMapa
@@ -536,6 +539,8 @@ function PantallaPlan({ fecha }: { fecha: string }) {
                 alEnfocar={enfocar}
                 ubicando={ubicando}
                 alUbicar={setUbicando}
+                fuera={dia.fueraDelMapa}
+                alCorregir={(id) => navegar(`/destinos?d=${id}`)}
               />
             ) : (
               <Camiones dia={dia} vista={plan.vista} planes={plan.planes} sel={sel} editable={plan.editable && puedeEditar} alElegir={setSel} alCambiarDia={plan.aplicarServidor} />

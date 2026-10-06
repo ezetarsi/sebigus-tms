@@ -1,6 +1,7 @@
 /**
  * Lo que la pantalla Destinos sabe de un destino y cómo lo clasifica.
  */
+import type { TipoEntrega } from '@shared/alcance'
 import type { Ventana } from '@shared/optimizador/tipos'
 
 export type Destino = {
@@ -21,6 +22,8 @@ export type Destino = {
   geoMotivo: string | null
   zona: string | null
   esExpreso: boolean
+  /** El punto cae fuera de la zona de reparto (Configuración): no se rutea. */
+  fueraDeZona: boolean
   ventanas: Ventana[]
   atencionMin: number | null
   atencionAprendidaMin: number | null
@@ -30,11 +33,22 @@ export type Destino = {
   actualizado: string
 }
 
-export type FilaDestino = { destino: Destino; pendientes: number; entregas: number; bultosPendientes: number }
+/** retiros y repartoPropio: cuántos de sus remitos pendientes son de cada tipo. */
+export type FilaDestino = { destino: Destino; pendientes: number; entregas: number; bultosPendientes: number; retiros: number; repartoPropio: number }
 
 export type Candidato = { lat: number; lng: number; etiqueta: string; precision: 'exacta' | 'calle' | 'localidad'; fuente: 'georef' | 'nominatim'; departamento?: string; provincia?: string }
 
-export type RemitoDestino = { id: number; nombre: string; clienteNombre: string; bultos: number; estado: string; fechaCarga: string | null; expreso: string | null; venta: string | null }
+export type RemitoDestino = {
+  id: number
+  nombre: string
+  clienteNombre: string
+  bultos: number
+  estado: string
+  fechaCarga: string | null
+  expreso: string | null
+  venta: string | null
+  tipoEntrega: TipoEntrega
+}
 
 /** Cómo está el punto de un destino (para el color, la insignia y los filtros). */
 export type EstadoGeo = 'sin_ubicar' | 'revisar' | 'manual' | 'exacta' | 'calle'
@@ -54,12 +68,13 @@ export const ESTADOS_GEO: Record<EstadoGeo, { nombre: string; tono: 'rojo' | 'na
   calle: { nombre: 'Sólo la calle', tono: 'amarillo', color: '#eab308' },
 }
 
-export type Filtro = 'todos' | 'revisar' | 'sin_ubicar' | 'expresos' | 'pendientes'
+export type Filtro = 'todos' | 'revisar' | 'sin_ubicar' | 'fuera_de_zona' | 'expresos' | 'pendientes'
 
 export const FILTROS: { id: Filtro; nombre: string }[] = [
   { id: 'todos', nombre: 'Todos' },
   { id: 'revisar', nombre: 'A revisar' },
   { id: 'sin_ubicar', nombre: 'Sin ubicar' },
+  { id: 'fuera_de_zona', nombre: 'Fuera de zona' },
   { id: 'expresos', nombre: 'Expresos' },
   { id: 'pendientes', nombre: 'Con pedidos' },
 ]
@@ -71,6 +86,8 @@ export function pasaFiltro(f: FilaDestino, filtro: Filtro): boolean {
       return e === 'revisar' || e === 'calle'
     case 'sin_ubicar':
       return e === 'sin_ubicar'
+    case 'fuera_de_zona':
+      return f.destino.fueraDeZona
     case 'expresos':
       return f.destino.esExpreso
     case 'pendientes':

@@ -183,3 +183,24 @@ export const EXPLICACION_FUERA: Record<FueraDelMapa, { titulo: string; texto: st
     texto: 'El punto cae fuera de la zona de reparto: suele ser un error de ubicación (corregilo en Destinos) o un remito que tendría que ir por expreso.',
   },
 }
+
+// ───────────────────────────── API ─────────────────────────────
+
+/** GET /api/zona */
+export type RespuestaZona = {
+  zona: ZonaReparto & { porDefecto: boolean; actualizado: string | null }
+  destinos: { conPunto: number; fuera: number }
+  /** Destinos fuera de zona con remitos pendientes: lo que hay que revisar. */
+  fueraConPendientes: {
+    id: number
+    nombre: string
+    direccion: string
+    localidad: string | null
+    lat: number | null
+    lng: number | null
+    esExpreso: boolean
+    geoFuente: string | null
+    remitos: number
+    bultos: number
+  }[]
+}

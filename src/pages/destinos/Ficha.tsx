@@ -18,7 +18,10 @@ import { Campo, Etiqueta } from '@/ui/Campo'
 import { Insignia } from '@/ui/Insignia'
 import { Panel } from '@/ui/Panel'
 import { Pista } from '@/ui/Pista'
+import { NOMBRE_TIPO_ENTREGA, type TipoEntrega } from '@shared/alcance'
 import { ESTADOS_GEO, estadoGeo, fuenteLegible, type Candidato, type Destino, type FilaDestino, type RemitoDestino } from './tipos'
+
+const TONO_ENTREGA: Record<TipoEntrega, 'magenta' | 'celeste' | 'neutro' | 'amarillo'> = { reparto_propio: 'magenta', expreso: 'celeste', retiro: 'amarillo', sin_transportista: 'neutro' }
 
 type Parametros = { atencionBaseMin: number; atencionPorBultoMin: number; atencionExpresoMin: number }
 
@@ -253,6 +256,15 @@ export function Ficha({
               </Dato>
             )}
           </div>
+          {d.fueraDeZona && (
+            <div className="mt-2.5 flex gap-2 rounded-xl border border-naranja/30 bg-naranja/10 px-3 py-2 text-xs text-naranja">
+              <AlertTriangle className="mt-px size-3.5 shrink-0" />
+              <span>
+                Queda <b>fuera de la zona de reparto</b>: no entra al mapa de Planificar. Si el punto está mal, corregilo acá; si de verdad es ahí, ese remito
+                tendría que ir por expreso. La zona se cambia en Configuración → Zona de reparto.
+              </span>
+            </div>
+          )}
           {(e === 'revisar' || e === 'sin_ubicar' || e === 'calle') && (
             <div className={cn('mt-2.5 flex gap-2 rounded-xl border px-3 py-2 text-xs', e === 'sin_ubicar' ? 'border-rojo/30 bg-rojo/10 text-rojo' : 'border-naranja/30 bg-naranja/10 text-naranja')}>
               <AlertTriangle className="mt-px size-3.5 shrink-0" />
@@ -462,6 +474,9 @@ export function Ficha({
                   <span className="numeros w-20 shrink-0 font-medium">{r.nombre}</span>
                   <span className="min-w-0 flex-1 truncate text-suave">{r.clienteNombre || r.venta || '—'}</span>
                   <span className="numeros text-tenue">{numero(r.bultos)} b.</span>
+                  <Insignia tono={TONO_ENTREGA[r.tipoEntrega]} className="px-1.5 py-0 text-[10px]" title={r.expreso ?? undefined}>
+                    {NOMBRE_TIPO_ENTREGA[r.tipoEntrega]}
+                  </Insignia>
                   <EstadoRemito estado={r.estado} />
                   {r.fechaCarga && <span className="numeros w-14 text-right text-tenue">{fechaCorta(r.fechaCarga.slice(0, 10))}</span>}
                 </li>

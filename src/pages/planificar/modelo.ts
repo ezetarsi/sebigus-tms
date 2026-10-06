@@ -4,7 +4,8 @@
  * pendientes. Sin React ni mapa: se prueba con vitest.
  */
 import type { JornadaPlan, VueltaPlan } from '@shared/optimizador/tipos'
-import type { AsignacionJornada, DestinoPlan, ItemAsignacion, PedidoPlan } from '@shared/planes/tipos'
+import type { FueraDelMapa, TipoEntrega } from '@shared/alcance'
+import type { AsignacionJornada, DestinoFueraDelMapa, DestinoPlan, ItemAsignacion, PedidoPlan } from '@shared/planes/tipos'
 
 export type Asig = AsignacionJornada[]
 
@@ -303,18 +304,32 @@ export function tramos(plan: JornadaPlan): Tramo[] {
 
 // ───────────────────────────── Filtros de pendientes ─────────────────────────────
 
+/** Por tipo de entrega (quién lo lleva según Odoo). */
+export type FiltroTipo = 'todos' | Exclude<TipoEntrega, 'retiro'>
+
 export type Filtros = {
   texto: string
   /** Sólo los cargados en los últimos 3 días hábiles (hasta la fecha del plan). */
   recientes: boolean
-  tipo: 'todos' | 'expresos' | 'clientes'
+  tipo: FiltroTipo
+  /** Qué se lista: lo que entra al mapa o lo que quedó afuera (retiros, fuera de zona). */
+  vista: 'mapa' | FueraDelMapa
   bultosMin: number
   orden: 'bultos' | 'antiguedad' | 'nombre'
   /** Sólo lo que salió otro día y no se entregó (para volver a asignarlo). */
   noEntregados: boolean
 }
 
-export const FILTROS_INICIALES: Filtros = { texto: '', recientes: true, tipo: 'todos', bultosMin: 0, orden: 'bultos', noEntregados: false }
+export const FILTROS_INICIALES: Filtros = { texto: '', recientes: true, tipo: 'todos', vista: 'mapa', bultosMin: 0, orden: 'bultos', noEntregados: false }
+
+const TIPOS_FILTRO: FiltroTipo[] = ['todos', 'reparto_propio', 'expreso', 'sin_transportista']
+
+/** El tipo del filtro, aunque venga uno viejo guardado en el navegador ('expresos', 'clientes'). */
+export function tipoFiltro(f: Pick<Filtros, 'tipo'>): FiltroTipo {
+  const t = f.tipo as string
+  if (t === 'expresos') return 'expreso'
+  return TIPOS_FILTRO.includes(t as FiltroTipo) ? (t as FiltroTipo) : 'todos'
+}
 
 /** La fecha (aaaa-mm-dd) que queda `n` días hábiles atrás contando la del plan (n = 3 → hoy y los 2 hábiles anteriores). */
 export function desdeDiasHabiles(fecha: string, n: number): string {
@@ -356,8 +371,8 @@ export function filtrar(destinos: DestinoPlan[], f: Filtros, fecha: string, indi
     if (f.noEntregados && !d.noEntregados) return false
     // Lo que no se entregó se ofrece siempre, aunque se haya cargado hace días.
     if (limite && !d.noEntregados && d.cargaMasNueva && diaBA(d.cargaMasNueva) < limite) return false
-    if (f.tipo === 'expresos' && !d.esExpreso) return false
-    if (f.tipo === 'clientes' && d.esExpreso) return false
+    const tipo = tipoFiltro(f)
+    if (tipo !== 'todos' && !d.tipos.includes(tipo)) return false
     if (d.bultos < f.bultosMin) return false
     if (palabras.length) {
       const texto = indice.get(d.id) ?? ''
@@ -371,6 +386,23 @@ export function filtrar(destinos: DestinoPlan[], f: Filtros, fecha: string, indi
   else lista.sort((a, b) => b.bultos - a.bultos || porNombre(a, b))
   // Los reintentos (no entregados) arriba de todo.
   return lista.sort((a, b) => Number(b.noEntregados > 0) - Number(a.noEntregados > 0))
+}
+
+/** Lo que no entra al mapa (retiros o fuera de zona), con la búsqueda y "últimos 3 días" de la lista. */
+export function filtrarFuera(lista: DestinoFueraDelMapa[], f: Pick<Filtros, 'texto' | 'recientes'>, fecha: string, motivo?: FueraDelMapa): DestinoFueraDelMapa[] {
+  const limite = f.recientes ? desdeDiasHabiles(fecha, 3) : null
+  const palabras = normalizar(f.texto).split(/s+/).filter(Boolean)
+  return lista.filter((x) => {
+    if (motivo && x.motivo !== motivo) return false
+    if (limite && x.cargaMasNueva && diaBA(x.cargaMasNueva) < limite) return false
+    if (palabras.length) {
+      const texto = normalizar(
+        `${x.destino.nombre} ${x.destino.direccion} ${x.destino.localidad ?? ''} ${x.pedidos.map((p) => `${p.nombre} ${p.clienteNombre} ${p.transportista ?? ''}`).join(' ')}`,
+      )
+      if (!palabras.every((p) => texto.includes(p))) return false
+    }
+    return true
+  })
 }
 
 /** Días corridos desde la carga más vieja hasta la fecha del plan. */

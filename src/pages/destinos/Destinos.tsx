@@ -11,6 +11,7 @@ import { post } from '@/lib/api'
 import { useSesion } from '@/lib/auth'
 import { useDatos } from '@/lib/useDatos'
 import { useVivo } from '@/lib/vivo'
+import { CapaZona, useZona } from '@/mapa/CapaZona'
 import { Mapa, useMapa } from '@/mapa/Mapa'
 import { MensajeError } from '@/ui/Estados'
 import { CapaCandidatos, CapasDestinos, PinArrastrable } from './CapasDestinos'
@@ -37,6 +38,7 @@ export function Destinos() {
   const [resaltado, setResaltado] = useState<number | null>(null)
   const [ubicando, setUbicando] = useState(false)
   const mapa = useRef<MapaML | null>(null)
+  const zona = useZona()
 
   // En vivo: lo que geocodifica el servidor o editan otros analistas aparece solo.
   const recarga = useRef<ReturnType<typeof setTimeout> | null>(null)
@@ -46,7 +48,7 @@ export function Destinos() {
       setDatos((filas) => filas?.map((f) => (f.destino.id === d.id ? { ...f, destino: d } : f)) ?? filas)
       return
     }
-    if (e.tipo === 'destino-ubicado' || e.tipo === 'sincronizado') {
+    if (e.tipo === 'destino-ubicado' || e.tipo === 'sincronizado' || e.tipo === 'zona-cambiada') {
       if (recarga.current) clearTimeout(recarga.current)
       recarga.current = setTimeout(() => void recargar(), 800)
     }
@@ -118,6 +120,7 @@ export function Destinos() {
   return (
     <div className="relative h-full w-full">
       <Mapa alCrear={(m) => (mapa.current = m)}>
+        <CapaZona poligonos={zona.datos?.zona.poligonos} />
         <CapasDestinos filas={filas} elegidoId={elegidoId} alElegir={elegir} />
         {candidatos.length > 0 && <CapaCandidatos candidatos={candidatos} resaltado={resaltado} />}
         {elegida && punto && <PinArrastrable posicion={punto} color={pendiente ? '#df1484' : ESTADOS_GEO[estadoGeo(elegida.destino)].color} editable={puedeEditar} alSoltar={(p) => setPendiente(p)} />}
