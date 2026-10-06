@@ -20,6 +20,7 @@ import type { Objetivo } from './datos'
 import type { Capas } from './filtros'
 import { colorGrupo, grupoDe } from './filtros'
 import { ChipCamion } from './ChipCamion'
+import { estadoParadaEn } from './repetir'
 
 type Movimiento = { desde: Objetivo; hasta: Objetivo; t0: number; dur: number }
 
@@ -168,7 +169,7 @@ export function CapasVivo({
               .filter((p) => p.lat != null && p.lng != null)
               .map((p, i) => {
                 // En "repetir", el estado de la parada a esa hora.
-                const estado = tCorte == null ? p.estado : p.salidaReal && Date.parse(p.salidaReal) <= tCorte ? p.estado : p.llegadaAuto && Date.parse(p.llegadaAuto) <= tCorte ? 'en_destino' : 'pendiente'
+                const estado = tCorte == null ? p.estado : estadoParadaEn(p, tCorte, d.finReal ? Date.parse(d.finReal) : null)
                 return { type: 'Feature' as const, properties: { j: d.id, estado, color: colorDe(d.id, d), n: String(i + 1), nombre: p.nombre }, geometry: { type: 'Point' as const, coordinates: [p.lng!, p.lat!] } }
               }),
           )

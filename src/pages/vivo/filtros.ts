@@ -8,6 +8,7 @@
  */
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import type { JornadaVivo } from '@shared/chofer'
+import type { EstadoSeguimiento } from '@shared/seguimiento'
 
 export type GrupoEstado = 'sin_iniciar' | 'cargando' | 'en_ruta' | 'en_cliente' | 'detenido' | 'sin_senal' | 'termino'
 
@@ -27,6 +28,12 @@ export function grupoDe(j: JornadaVivo): GrupoEstado {
   if (j.estado === 'terminada') return 'termino'
   const e = j.seguimiento?.estado
   if (!e || e === 'sin_datos') return j.estado === 'confirmada' ? 'sin_iniciar' : j.ultimaPosicion ? 'en_ruta' : 'sin_iniciar'
+  return grupoDeEstado(e)
+}
+
+/** El grupo de un estado del seguimiento (también el de una hora pasada, al repetir el día). */
+export function grupoDeEstado(e: EstadoSeguimiento): GrupoEstado {
+  if (e === 'sin_datos') return 'sin_iniciar'
   if (e === 'en_deposito') return 'cargando'
   if (e === 'manejando') return 'en_ruta'
   if (e === 'en_cliente') return 'en_cliente'

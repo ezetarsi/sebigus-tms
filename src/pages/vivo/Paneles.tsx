@@ -15,6 +15,7 @@ import {
   Crosshair,
   Flag,
   Gauge,
+  History,
   Info,
   Layers,
   MapPin,
@@ -43,6 +44,7 @@ import { TEXTO_ESTADO } from '@shared/seguimiento'
 import { horaCorta, nombreCorto, reloj } from './ChipCamion'
 import { useAhora, type Aviso } from './datos'
 import { CAPAS, colorGrupo, GRUPOS, grupoDe, hayFiltros, type Capas, type Filtros, type GrupoEstado } from './filtros'
+import type { FotoRepeticion } from './repetir'
 import { LineaTiempo } from './LineaTiempo'
 
 // ───────────────────────────── Filtros ─────────────────────────────
@@ -208,9 +210,14 @@ export function hace(ms: number | null | undefined, ahora: number): string {
   return m < 60 ? `hace ${m} min` : `hace ${duracion(m)}`
 }
 
-export function TarjetaCamion({ j, elegida, alElegir, grande = false }: { j: JornadaVivo; elegida: boolean; alElegir: () => void; grande?: boolean }) {
+/**
+ * La tarjeta de cada camión. `compacta`: la de la pantalla de control (entran los ~4 camiones del día
+ * enteros, con lo que importa de lejos). `foto`: cómo estaba a la hora que se está repitiendo (no lo
+ * de ahora).
+ */
+export function TarjetaCamion({ j, elegida, alElegir, compacta = false, foto = null }: { j: JornadaVivo; elegida: boolean; alElegir: () => void; compacta?: boolean; foto?: FotoRepeticion | null }) {
   const ahora = useAhora(1000)
-  const g = grupoDe(j)
+  const g = foto ? foto.grupo : grupoDe(j)
   const s = j.seguimiento
   const terminada = g === 'termino'
   const senal = s?.ultimaSenal ?? (j.ultimaPosicion ? Date.parse(j.ultimaPosicion.ts) : null)
@@ -219,106 +226,140 @@ export function TarjetaCamion({ j, elegida, alElegir, grande = false }: { j: Jor
   const atraso = j.atrasoMin
   const pagado = Math.min(1.4, j.pagoConsumidoMin / j.pagasMin)
   const fin = j.finProyectado != null ? Math.min(1.4, (j.finProyectado - j.inicioMin) / j.pagasMin) : null
+  const conteo = foto ?? { entregadas: j.paradas.entregadas + j.paradas.parciales, noEntregadas: j.paradas.noEntregadas, cerradas: j.paradas.cerradas, total: j.paradas.total }
+  const atrasoChip =
+    !foto && atraso != null && Math.abs(atraso) > 5 && !terminada ? (
+      <span className={cn('numeros shrink-0 font-semibold', atraso > 20 ? 'text-rojo' : atraso > 0 ? 'text-naranja' : 'text-celeste')}>
+        {atraso > 0 ? '+' : '−'}
+        {duracion(Math.abs(atraso))}
+      </span>
+    ) : null
   return (
     <button
       onClick={alElegir}
       className={cn(
-        'relative w-full overflow-hidden rounded-xl border bg-superficie/70 p-2.5 pl-3.5 text-left transition hover:bg-superficie',
+        'relative w-full overflow-hidden rounded-xl border bg-superficie/70 text-left transition hover:bg-superficie',
+        compacta ? 'p-2 pl-3.5' : 'p-2.5 pl-3.5',
         elegida ? 'border-transparent ring-2 ring-magenta/70' : 'border-borde',
-        grande && 'p-3.5 pl-5',
       )}
     >
       <span className="absolute inset-y-0 left-0 w-1.5" style={{ background: j.color }} />
       <div className="flex items-start gap-2">
         <div className="min-w-0 flex-1">
-          <div className={cn('truncate font-display font-semibold', grande ? 'text-base' : 'text-sm')}>{j.vehiculo}</div>
+          <div className={cn('truncate font-display font-semibold', compacta ? 'text-[15px] leading-tight' : 'text-sm')}>{j.vehiculo}</div>
           <div className="truncate text-[11px] text-suave">
             {j.chofer ?? 'Chofer sin nombre'}
             {j.transportista ? ` · ${j.transportista}` : ''}
-            {j.zona ? ` · ${j.zona}` : ''}
+            {j.zona && !compacta ? ` · ${j.zona}` : ''}
           </div>
         </div>
         <span className="flex shrink-0 items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-semibold" style={{ background: `${colorGrupo(g)}26`, color: colorGrupo(g) }}>
-          <span className={cn('size-1.5 rounded-full', g !== 'termino' && g !== 'sin_iniciar' && 'latido')} style={{ background: colorGrupo(g) }} />
-          {GRUPOS.find((x) => x.id === g)!.texto}
-          {s?.velocidadKmh != null && g === 'en_ruta' && <span className="numeros font-normal">· {s.velocidadKmh} km/h</span>}
+          <span className={cn('size-1.5 rounded-full', !foto && g !== 'termino' && g !== 'sin_iniciar' && 'latido')} style={{ background: colorGrupo(g) }} />
+          {foto ? foto.estado : GRUPOS.find((x) => x.id === g)!.texto}
+          {!foto && s?.velocidadKmh != null && g === 'en_ruta' && <span className="numeros font-normal">· {s.velocidadKmh} km/h</span>}
         </span>
       </div>
 
-      <div className="mt-2 flex items-center gap-2">
+      <div className={cn('flex items-center gap-2', compacta ? 'mt-1.5' : 'mt-2')}>
         <div className="flex h-1.5 flex-1 overflow-hidden rounded-full bg-superficie-2">
-          <div className="h-full bg-verde" style={{ width: `${((j.paradas.entregadas + j.paradas.parciales) / Math.max(1, j.paradas.total)) * 100}%` }} />
-          <div className="h-full bg-rojo" style={{ width: `${(j.paradas.noEntregadas / Math.max(1, j.paradas.total)) * 100}%` }} />
+          <div className="h-full bg-verde" style={{ width: `${(conteo.entregadas / Math.max(1, conteo.total)) * 100}%` }} />
+          <div className="h-full bg-rojo" style={{ width: `${(conteo.noEntregadas / Math.max(1, conteo.total)) * 100}%` }} />
         </div>
         <span className="numeros text-[11px] font-semibold">
-          {j.paradas.cerradas}/{j.paradas.total}
+          {conteo.cerradas}/{conteo.total}
         </span>
+        {compacta && atrasoChip && <span className="text-[11px]">{atrasoChip}</span>}
       </div>
 
-      {!terminada && (
-        <div className="mt-1.5 flex items-center gap-1.5 text-[11px]">
-          {g === 'en_cliente' && j.actual ? (
-            <span className="flex min-w-0 items-center gap-1 text-naranja">
-              <MapPin className="size-3.5 shrink-0" /> <span className="numeros">{reloj((ahora - (s?.estadoDesde ?? ahora)) / 1000)}</span> <span className="truncate">en {j.actual.nombre}</span>
-            </span>
-          ) : j.proximaVivo ? (
-            <span className={cn('flex min-w-0 items-center gap-1', (j.proximaVivo.atrasoMin ?? 0) > 10 || j.proximaVivo.fueraDeVentana ? 'text-rojo' : 'text-texto')}>
-              <Timer className="size-3.5 shrink-0" />
-              <span className="numeros font-semibold">{j.proximaVivo.etaVivo ? (j.proximaVivo.etaVivo > ahora ? reloj((j.proximaVivo.etaVivo - ahora) / 1000) : 'llegando') : '—'}</span>
-              <span className="truncate">→ {j.proximaVivo.nombre}</span>
-              {j.proximaVivo.etaVivo && <span className="numeros shrink-0 text-suave">({horaCorta(j.proximaVivo.etaVivo)})</span>}
-            </span>
-          ) : null}
-        </div>
-      )}
-
-      <div className="mt-1.5 grid grid-cols-[1fr_auto] items-center gap-x-3 gap-y-1 text-[11px] text-suave">
-        <div className="min-w-0">
-          <div className="flex items-center justify-between">
-            <span className="numeros">
-              {terminada ? (
-                <>Terminó {j.finReal ? horaCorta(Date.parse(j.finReal)) : ''}</>
-              ) : (
-                <>
-                  Fin {j.finProyectado != null ? hhmm(j.finProyectado) : '—'}
-                  {j.finPlan != null && <span className="text-tenue"> (plan {hhmm(j.finPlan)})</span>}
-                </>
-              )}
-            </span>
-            {atraso != null && Math.abs(atraso) > 5 && !terminada && (
-              <span className={cn('numeros font-semibold', atraso > 20 ? 'text-rojo' : atraso > 0 ? 'text-naranja' : 'text-celeste')}>
-                {atraso > 0 ? '+' : '−'}
-                {duracion(Math.abs(atraso))}
-              </span>
-            )}
-          </div>
-          <BandaPagas pagado={pagado} fin={terminada ? null : fin} />
-        </div>
-        <div className="flex flex-col items-end gap-0.5">
-          <span className={cn('flex items-center gap-1', viejo && !terminada ? 'font-semibold text-rojo' : '')}>
-            {viejo && !terminada ? <SignalZero className="size-3" /> : <Signal className="size-3" />}
-            <span className="numeros">{senal ? hace(senal, ahora) : 'sin GPS'}</span>
+      {foto ? (
+        <div className="mt-1.5 flex items-center gap-1.5 text-[11px] text-suave">
+          <History className="size-3.5 shrink-0" />
+          <span className="numeros">
+            A las {horaCorta(foto.t)}
+            {foto.termino != null && <> · terminó {horaCorta(foto.termino)}</>}
           </span>
-          {bateria != null && (
-            <span className={cn('flex items-center gap-1', bateria <= 20 && 'font-semibold text-rojo')}>
-              {bateria <= 20 ? <BatteryLow className="size-3" /> : <BatteryMedium className="size-3" />}
-              <span className="numeros">{Math.round(bateria)} %</span>
-            </span>
+        </div>
+      ) : (
+        <>
+          {!terminada && (
+            <div className="mt-1.5 flex items-center gap-1.5 text-[11px]">
+              <LineaProxima j={j} g={g} ahora={ahora} />
+              {compacta && (
+                <span className="numeros ml-auto shrink-0 text-suave">
+                  Fin {j.finProyectado != null ? hhmm(j.finProyectado) : '—'}
+                  {j.extraPagaProyectadaMin > 0 && <b className="text-rojo"> · +{duracion(j.extraPagaProyectadaMin)}</b>}
+                </span>
+              )}
+            </div>
           )}
-        </div>
-      </div>
+          {compacta && terminada && <div className="numeros mt-1.5 text-[11px] text-suave">Terminó {j.finReal ? horaCorta(Date.parse(j.finReal)) : ''}</div>}
 
-      {j.alertas.length > 0 && !terminada && (
-        <div className="mt-1.5 flex flex-wrap gap-1">
-          {j.alertas.slice(0, grande ? 4 : 2).map((a) => (
-            <Insignia key={a.clave} tono={a.nivel === 'grave' ? 'rojo' : a.nivel === 'atencion' ? 'naranja' : 'celeste'} className="max-w-full">
-              <IconoAlerta a={a} /> <span className="truncate">{a.texto}</span>
-            </Insignia>
-          ))}
-          {j.alertas.length > (grande ? 4 : 2) && <Insignia>+{j.alertas.length - (grande ? 4 : 2)}</Insignia>}
-        </div>
+          {!compacta && (
+            <div className="mt-1.5 grid grid-cols-[1fr_auto] items-center gap-x-3 gap-y-1 text-[11px] text-suave">
+              <div className="min-w-0">
+                <div className="flex items-center justify-between">
+                  <span className="numeros">
+                    {terminada ? (
+                      <>Terminó {j.finReal ? horaCorta(Date.parse(j.finReal)) : ''}</>
+                    ) : (
+                      <>
+                        Fin {j.finProyectado != null ? hhmm(j.finProyectado) : '—'}
+                        {j.finPlan != null && <span className="text-tenue"> (plan {hhmm(j.finPlan)})</span>}
+                      </>
+                    )}
+                  </span>
+                  {atrasoChip}
+                </div>
+                <BandaPagas pagado={pagado} fin={terminada ? null : fin} />
+              </div>
+              <div className="flex flex-col items-end gap-0.5">
+                <span className={cn('flex items-center gap-1', viejo && !terminada ? 'font-semibold text-rojo' : '')}>
+                  {viejo && !terminada ? <SignalZero className="size-3" /> : <Signal className="size-3" />}
+                  <span className="numeros">{senal ? hace(senal, ahora) : 'sin GPS'}</span>
+                </span>
+                {bateria != null && (
+                  <span className={cn('flex items-center gap-1', bateria <= 20 && 'font-semibold text-rojo')}>
+                    {bateria <= 20 ? <BatteryLow className="size-3" /> : <BatteryMedium className="size-3" />}
+                    <span className="numeros">{Math.round(bateria)} %</span>
+                  </span>
+                )}
+              </div>
+            </div>
+          )}
+
+          {j.alertas.length > 0 && !terminada && (
+            <div className="mt-1.5 flex flex-wrap gap-1">
+              {j.alertas.slice(0, 2).map((a) => (
+                <Insignia key={a.clave} tono={a.nivel === 'grave' ? 'rojo' : a.nivel === 'atencion' ? 'naranja' : 'celeste'} className="max-w-full">
+                  <IconoAlerta a={a} /> <span className="truncate">{a.texto}</span>
+                </Insignia>
+              ))}
+              {j.alertas.length > 2 && <Insignia>+{j.alertas.length - 2}</Insignia>}
+            </div>
+          )}
+        </>
       )}
     </button>
+  )
+}
+
+/** A dónde va y en cuánto llega (o cuánto lleva en el cliente). */
+function LineaProxima({ j, g, ahora }: { j: JornadaVivo; g: GrupoEstado; ahora: number }) {
+  const s = j.seguimiento
+  if (g === 'en_cliente' && j.actual)
+    return (
+      <span className="flex min-w-0 items-center gap-1 text-naranja">
+        <MapPin className="size-3.5 shrink-0" /> <span className="numeros">{reloj((ahora - (s?.estadoDesde ?? ahora)) / 1000)}</span> <span className="truncate">en {j.actual.nombre}</span>
+      </span>
+    )
+  if (!j.proximaVivo) return null
+  return (
+    <span className={cn('flex min-w-0 items-center gap-1', (j.proximaVivo.atrasoMin ?? 0) > 10 || j.proximaVivo.fueraDeVentana ? 'text-rojo' : 'text-texto')}>
+      <Timer className="size-3.5 shrink-0" />
+      <span className="numeros font-semibold">{j.proximaVivo.etaVivo ? (j.proximaVivo.etaVivo > ahora ? reloj((j.proximaVivo.etaVivo - ahora) / 1000) : 'llegando') : '—'}</span>
+      <span className="truncate">→ {j.proximaVivo.nombre}</span>
+      {j.proximaVivo.etaVivo && <span className="numeros shrink-0 text-suave">({horaCorta(j.proximaVivo.etaVivo)})</span>}
+    </span>
   )
 }
 
@@ -587,8 +628,12 @@ function Dato({ icono, etiqueta, children }: { icono: React.ReactNode; etiqueta:
 
 // ───────────────────────────── Alertas ─────────────────────────────
 
-export function ListaAlertas({ feed, porId, alElegir, grande = false }: { feed: Aviso[]; porId: Map<number, JornadaVivo>; alElegir: (id: number) => void; grande?: boolean }) {
-  const [soloAlertas, setSoloAlertas] = useState(false)
+/**
+ * El feed de alertas y eventos. `soloAlertasAlAbrir`: la pantalla de control arranca mostrando sólo
+ * las alertas (en letra grande, las llegadas y salidas tapan lo que importa).
+ */
+export function ListaAlertas({ feed, porId, alElegir, grande = false, soloAlertasAlAbrir = false }: { feed: Aviso[]; porId: Map<number, JornadaVivo>; alElegir: (id: number) => void; grande?: boolean; soloAlertasAlAbrir?: boolean }) {
+  const [soloAlertas, setSoloAlertas] = useState(soloAlertasAlAbrir)
   const lista = feed.filter((a) => porId.has(a.jornadaId) && (!soloAlertas || a.clase === 'alerta'))
   const activas = feed.filter((a) => a.activa && a.clase === 'alerta' && porId.has(a.jornadaId)).length
   return (

@@ -6,10 +6,10 @@
 import { MapPin, Timer, WifiOff } from 'lucide-react'
 import { cn } from '@/lib/cn'
 import type { DetalleJornada, JornadaVivo } from '@shared/chofer'
-import type { SegmentoEstado } from '@shared/seguimiento'
 import { TEXTO_ESTADO } from '@shared/seguimiento'
 import { useAhora } from './datos'
 import { colorGrupo, grupoDe } from './filtros'
+import { fotoEn } from './repetir'
 
 /** 754 s → "12:34"; 3725 s → "1:02:05". */
 export function reloj(seg: number): string {
@@ -43,7 +43,9 @@ export function ChipCamion({
   alTocar: () => void
 }) {
   const ahora = useAhora(1000)
-  const g = grupoDe(j)
+  // Repitiendo el día: cómo estaba a esa hora (después de su último tramo, si ya había terminado, "Terminó").
+  const f = repetir != null ? fotoEn(j, detalle, repetir) : null
+  const g = f ? f.grupo : grupoDe(j)
   const s = j.seguimiento
   const vel = s?.velocidadKmh ?? (j.ultimaPosicion?.velocidad != null ? Math.round(j.ultimaPosicion.velocidad * 3.6) : null)
   const atraso = j.atrasoMin
@@ -51,11 +53,10 @@ export function ChipCamion({
 
   let linea: React.ReactNode
   let rojo = false
-  if (repetir != null) {
-    const seg = detalle?.segmentos.find((x: SegmentoEstado) => x.desde <= repetir && x.hasta >= repetir)
+  if (f && repetir != null) {
     linea = (
       <span className="numeros">
-        {horaSeg(repetir)} · {seg ? TEXTO_ESTADO[seg.estado] : 'sin datos'}
+        {horaSeg(repetir)} · {f.termino != null ? `Terminó ${horaCorta(f.termino)}` : f.estado}
       </span>
     )
   } else if (g === 'termino') {

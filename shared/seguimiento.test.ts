@@ -691,7 +691,8 @@ describe('lo que parece y no es: pasar cerca del depósito, un corte de señal, 
     expect(r.vueltas[0].salida).not.toBeNull()
     expect(r.vueltas[0].cargaMin).toBeLessThan(47)
     // Y la ETA no vuelve a sumar la carga del plan: no hay depósito pendiente.
-    expect(pendientesEta({ paradas: entrada([]).paradas, analisis: r, deposito: DEP, finModo: 'ultima_entrega', cargaMin: 45, cargaMinPorBulto: 0, citacion: T(420), ahora: ahoraDe(v) }).nodos[0]).toMatchObject({ tipo: 'parada', id: 1 })
+    const paradas = entrada([]).paradas.map((p) => ({ ...p, atencionMin: 10, ventanas: [], bultos: 10 }))
+    expect(pendientesEta({ paradas, analisis: r, deposito: DEP, finModo: 'ultima_entrega', cargaMin: 45, cargaMinPorBulto: 0, citacion: T(420), ahora: ahoraDe(v) }).nodos[0]).toMatchObject({ tipo: 'parada', id: 1 })
   })
 
   it('pasar despacio por al lado después de haber manejado de verdad tampoco (y la vuelta a la manzana sigue siendo la misma estadía)', () => {

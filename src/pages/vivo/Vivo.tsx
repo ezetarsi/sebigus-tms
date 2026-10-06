@@ -13,7 +13,7 @@
  */
 import { Filter, History, Maximize, Minimize, Radio, Truck } from 'lucide-react'
 import { AnimatePresence, motion } from 'motion/react'
-import { useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { cn } from '@/lib/cn'
 import { duracion, fechaCorta, pct, pesosCorto } from '@/lib/formato'
 import { encuadrar, Mapa, useMapa } from '@/mapa/Mapa'
@@ -23,6 +23,8 @@ import type { DetalleJornada } from '@shared/chofer'
 import { horaCorta } from './ChipCamion'
 import { useAhora, useEnVivo } from './datos'
 import { eleccionFecha, fechaVisible, useHoy } from './dia'
+import { claveListas, encuadraSolo, puntosDelDia, REENCUADRE_CONTROL_MS } from './encuadre'
+import { fotoEn, kpiEn } from './repetir'
 import { filtrar, hayFiltros, sanearFiltros, useCapas, useFiltros } from './filtros'
 import { CapasVivo } from './MapaVivo'
 import { BarraFiltros, BarraRepetir, BotonCapas, ListaAlertas, PanelCamion, TarjetaCamion } from './Paneles'
@@ -46,6 +48,7 @@ export function Vivo() {
   useEffect(() => setRepetir(null), [fecha])
 
   const visibles = useMemo(() => filtrar(v.jornadas, filtros), [v.jornadas, filtros])
+  const idsVisibles = useMemo(() => visibles.map((j) => j.id), [visibles])
   const sel = seleccion != null ? v.porId.get(seleccion) : undefined
   const elegir = (id: number | null) => {
     setSeleccion((s) => (id === s ? s : id))
@@ -108,12 +111,18 @@ export function Vivo() {
     }
   }, [control])
 
+  // Repitiendo el día: cómo estaba cada camión a esa hora (la lista y los números de arriba la siguen).
+  const tRepetir = repetir?.t ?? null
+  const fotos = useMemo(() => (tRepetir == null ? null : new Map(visibles.map((j) => [j.id, fotoEn(j, v.detalles.get(j.id), tRepetir)]))), [tRepetir, visibles, v.detalles])
+
   const kpi = useMemo(() => {
     const js = visibles
-    const total = js.reduce((s, j) => s + j.paradas.total, 0)
-    const cerradas = js.reduce((s, j) => s + j.paradas.cerradas, 0)
+    const enElTiempo = fotos ? kpiEn([...fotos.values()]) : null
+    const total = enElTiempo?.total ?? js.reduce((s, j) => s + j.paradas.total, 0)
+    const cerradas = enElTiempo?.cerradas ?? js.reduce((s, j) => s + j.paradas.cerradas, 0)
     return {
-      enRuta: js.filter((j) => j.estado === 'en_curso').length,
+      repitiendo: !!enElTiempo,
+      enRuta: enElTiempo?.enRuta ?? js.filter((j) => j.estado === 'en_curso').length,
       total,
       cerradas,
       atrasados: js.filter((j) => j.estado !== 'terminada' && (j.atrasoMin ?? 0) > 20).length,
@@ -121,10 +130,13 @@ export function Vivo() {
       extra: js.reduce((s, j) => s + j.costoExtraProyectado, 0),
       extraMin: js.reduce((s, j) => s + j.extraPagaProyectadaMin, 0),
     }
-  }, [visibles])
+  }, [visibles, fotos])
 
+  // Lo que tapan los paneles (para encuadrar y para ubicar lo de abajo): a la derecha, el panel
+  // (w 330/450) más los botones de zoom (right-14); arriba, la barra (en la de control, dos renglones).
   const margenIzq = control ? 16 : 412
-  const margenDer = control ? 476 : 360
+  const margenDer = control ? 516 : 360
+  const margen = { top: control ? 112 : 70, bottom: seleccion != null ? 350 : 60, left: control ? 32 : 420, right: control ? 530 : 410 }
 
   return (
     <div ref={raiz} className={cn('relative h-full w-full bg-fondo', control && 'fixed inset-0 z-[60]')}>
@@ -140,7 +152,7 @@ export function Vivo() {
           repetir={repetir?.t ?? null}
           alElegir={elegir}
         />
-        <Encuadre detalles={v.detalles} visibles={visibles.map((j) => j.id)} seleccion={seleccion} deposito={v.estado?.deposito ?? null} margen={{ top: 70, bottom: seleccion != null ? 350 : 70, left: margenIzq, right: margenDer }} seguir={seguir} />
+        <Encuadre detalles={v.detalles} visibles={idsVisibles} objetivos={v.objetivos} seleccion={seleccion} deposito={v.estado?.deposito ?? null} margen={margen} seguir={seguir} control={control} />
       </Mapa>
 
       {/* Arriba: capas, repetir y pantalla de control (en la de control no se mete debajo del panel de la derecha: baja de línea). */}
@@ -161,8 +173,9 @@ export function Vivo() {
           <div className="vidrio flex h-9 items-center gap-4 rounded-xl px-4 text-xs shadow-flota">
             <KpiLinea etiqueta="En ruta" valor={`${kpi.enRuta}/${visibles.length}`} />
             <KpiLinea etiqueta="Paradas" valor={kpi.total ? pct(kpi.cerradas / kpi.total) : '—'} />
-            <KpiLinea etiqueta="Atrasados" valor={String(kpi.atrasados)} tono={kpi.atrasados ? 'text-naranja' : undefined} />
-            <KpiLinea etiqueta="Extra" valor={kpi.extra ? pesosCorto(kpi.extra) : '$ 0'} tono={kpi.extra ? 'text-rojo' : 'text-verde'} />
+            {/* Repitiendo, el atraso y la extra de esa hora no se saben: no se muestran los de ahora. */}
+            <KpiLinea etiqueta="Atrasados" valor={kpi.repitiendo ? '—' : String(kpi.atrasados)} tono={kpi.atrasados && !kpi.repitiendo ? 'text-naranja' : undefined} />
+            <KpiLinea etiqueta="Extra" valor={kpi.repitiendo ? '—' : kpi.extra ? pesosCorto(kpi.extra) : '$ 0'} tono={kpi.repitiendo ? undefined : kpi.extra ? 'text-rojo' : 'text-verde'} />
           </div>
         )}
         {control && hayFiltros(filtros) && v.jornadas.length > 0 && (
@@ -190,8 +203,17 @@ export function Vivo() {
             <div className="mt-3 grid grid-cols-4 gap-2">
               <Mini etiqueta="En ruta" valor={`${kpi.enRuta}/${visibles.length}`} />
               <Mini etiqueta="Paradas" valor={kpi.total ? pct(kpi.cerradas / kpi.total) : '—'} detalle={`${kpi.cerradas}/${kpi.total}`} />
-              <Mini etiqueta="Atrasados" valor={String(kpi.atrasados)} tono={kpi.atrasados ? 'naranja' : undefined} detalle={`${kpi.alertas} alertas`} />
-              <Mini etiqueta="Extra" valor={kpi.extra ? pesosCorto(kpi.extra) : '$ 0'} detalle={kpi.extraMin ? duracion(kpi.extraMin) : 'nada'} tono={kpi.extra ? 'rojo' : 'verde'} />
+              {kpi.repitiendo ? (
+                <>
+                  <Mini etiqueta="Atrasados" valor="—" detalle="repitiendo" />
+                  <Mini etiqueta="Extra" valor="—" detalle="repitiendo" />
+                </>
+              ) : (
+                <>
+                  <Mini etiqueta="Atrasados" valor={String(kpi.atrasados)} tono={kpi.atrasados ? 'naranja' : undefined} detalle={`${kpi.alertas} alertas`} />
+                  <Mini etiqueta="Extra" valor={kpi.extra ? pesosCorto(kpi.extra) : '$ 0'} detalle={kpi.extraMin ? duracion(kpi.extraMin) : 'nada'} tono={kpi.extra ? 'rojo' : 'verde'} />
+                </>
+              )}
             </div>
             <div className="mt-3">
               <BarraFiltros jornadas={v.jornadas} filtros={filtros} cambiar={cambiarFiltros} limpiar={limpiarFiltros} visibles={visibles.length} />
@@ -213,7 +235,7 @@ export function Vivo() {
                 </button>
               </Vacio>
             ) : (
-              visibles.map((j) => <TarjetaCamion key={j.id} j={j} elegida={seleccion === j.id} alElegir={() => elegir(seleccion === j.id ? null : j.id)} />)
+              visibles.map((j) => <TarjetaCamion key={j.id} j={j} foto={fotos?.get(j.id) ?? null} elegida={seleccion === j.id} alElegir={() => elegir(seleccion === j.id ? null : j.id)} />)
             )}
           </div>
         </Panel>
@@ -223,19 +245,20 @@ export function Vivo() {
       <Panel className={cn('absolute top-3 right-14 z-10 flex flex-col overflow-hidden', control ? 'bottom-3 w-[450px]' : 'max-h-[calc(100%-1.5rem)] w-[330px]', !control && sel && 'max-h-[calc(100%-25rem)]')}>
         {control ? (
           <div className="flex h-full min-h-0 flex-col">
-            <div className="max-h-[46%] min-h-0 overflow-y-auto border-b border-borde p-3">
+            {/* Los camiones del día enteros (tarjetas compactas); las alertas, con lo que queda. */}
+            <div className="max-h-[64%] min-h-0 shrink-0 overflow-y-auto border-b border-borde p-3">
               <div className="mb-2 flex items-center gap-2 px-1 text-sm font-semibold">
                 <Truck className="size-4 text-magenta" /> Camiones
                 <span className="numeros text-xs font-normal text-suave">{visibles.length}</span>
               </div>
-              <div className="space-y-2">
+              <div className="space-y-1.5">
                 {visibles.map((j) => (
-                  <TarjetaCamion key={j.id} j={j} elegida={seleccion === j.id} alElegir={() => elegir(seleccion === j.id ? null : j.id)} />
+                  <TarjetaCamion key={j.id} j={j} compacta foto={fotos?.get(j.id) ?? null} elegida={seleccion === j.id} alElegir={() => elegir(seleccion === j.id ? null : j.id)} />
                 ))}
               </div>
             </div>
-            <div className="min-h-0 flex-1">
-              <ListaAlertas feed={v.feed} porId={v.porId} alElegir={elegir} grande />
+            <div className="min-h-[30%] flex-1">
+              <ListaAlertas feed={v.feed} porId={v.porId} alElegir={elegir} grande soloAlertasAlAbrir />
             </div>
           </div>
         ) : (
@@ -274,48 +297,129 @@ export function Vivo() {
   )
 }
 
-/** Encuadra todo al cargar y la jornada elegida al elegirla (si no se la está siguiendo). */
+/**
+ * El encuadre del mapa: todos los camiones (recorridos, paradas, dónde están y el depósito) a medida
+ * que llegan sus detalles, al entrar y al salir de la pantalla de control y, en ésta, cada minuto (es
+ * para un monitor que nadie toca). Si alguien mueve el mapa a mano no se le encuadra encima; un camión
+ * elegido se encuadra al elegirlo (si no se lo está siguiendo).
+ */
 function Encuadre({
   detalles,
   visibles,
+  objetivos,
   seleccion,
   deposito,
   margen,
   seguir,
+  control,
 }: {
   detalles: Map<number, DetalleJornada>
   visibles: number[]
+  objetivos: Map<number, { lat: number; lng: number }>
   seleccion: number | null
   deposito: { lat: number; lng: number } | null
   margen: { top: number; bottom: number; left: number; right: number }
   seguir: boolean
+  control: boolean
 }) {
   const { mapa } = useMapa()
-  const hecho = useRef(false)
-  const pad = () => {
+  /** La última vez que alguien movió el mapa a mano (null = nunca, o desde el último cambio de modo). */
+  const tocado = useRef<number | null>(null)
+  const ultimo = useRef({ detalles, visibles, objetivos, deposito, margen, seleccion, seguir, control })
+  ultimo.current = { detalles, visibles, objetivos, deposito, margen, seleccion, seguir, control }
+
+  const pad = useCallback(() => {
+    const m = ultimo.current.margen
     const ancho = mapa?.getContainer().clientWidth ?? 1400
-    return ancho > margen.left + margen.right + 300 ? margen : 30
-  }
-  useEffect(() => {
-    if (!mapa || hecho.current || !detalles.size) return
-    const pts = [...detalles.values()]
-      .filter((d) => visibles.includes(d.id))
-      .flatMap((d) => [...(d.geometria ?? []).flat(), ...d.paradas.filter((p) => p.lat != null).map((p) => [p.lng!, p.lat!] as [number, number])])
-    if (deposito) pts.push([deposito.lng, deposito.lat])
-    if (pts.length) {
-      encuadrar(mapa, pts, pad())
-      hecho.current = true
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [mapa, detalles, deposito])
-  useEffect(() => {
-    if (!mapa || seleccion == null || seguir) return
-    const d = detalles.get(seleccion)
-    if (!d) return
+    return ancho > m.left + m.right + 300 ? m : 30
+  }, [mapa])
+  const todo = useCallback(() => {
+    if (!mapa) return
+    const u = ultimo.current
+    const pts = puntosDelDia(u.detalles, u.visibles, u.objetivos, u.deposito)
+    if (pts.length) encuadrar(mapa, pts, pad())
+  }, [mapa, pad])
+  const elegido = useCallback(() => {
+    const u = ultimo.current
+    const d = u.seleccion != null ? u.detalles.get(u.seleccion) : undefined
+    if (!mapa || !d || u.seguir) return
     const pts = [...d.paradas.filter((p) => p.lat != null).map((p) => [p.lng!, p.lat!] as [number, number]), ...d.recorrido.slice(-400).map(([lng, lat]) => [lng, lat] as [number, number])]
     if (pts.length) encuadrar(mapa, pts, pad())
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [mapa, seleccion])
+  }, [mapa, pad])
+  const siCorresponde = useCallback(() => {
+    const u = ultimo.current
+    if (encuadraSolo({ control: u.control, seleccion: u.seleccion, tocado: tocado.current, ahora: Date.now() })) todo()
+  }, [todo])
+
+  // Lo que mueve la persona (arrastrar, la ruedita, los botones de zoom) trae el evento original.
+  useEffect(() => {
+    if (!mapa) return
+    const alMover = (e: { originalEvent?: unknown }) => {
+      if (e.originalEvent) tocado.current = Date.now()
+    }
+    mapa.on('movestart', alMover)
+    return () => {
+      mapa.off('movestart', alMover)
+    }
+  }, [mapa])
+
+  // Llega el detalle de otro camión (al abrir llegan de a uno): se encuadra con todos los que hay.
+  const listas = claveListas(detalles, visibles)
+  useEffect(() => {
+    if (!mapa || !listas) return
+    const t = setTimeout(siCorresponde, 200)
+    return () => clearTimeout(t)
+  }, [mapa, listas, siCorresponde])
+
+  // Entrar o salir de la pantalla de control: cambia el tamaño del mapa (y la pantalla completa tarda
+  // un poco); se encuadra de nuevo todo, o el elegido, cuando ya tiene su tamaño nuevo.
+  const primera = useRef(true)
+  useEffect(() => {
+    if (!mapa) return
+    if (primera.current) {
+      primera.current = false
+      return
+    }
+    tocado.current = null
+    const t = setTimeout(() => {
+      mapa.resize()
+      if (ultimo.current.seleccion != null) elegido()
+      else todo()
+    }, 350)
+    return () => clearTimeout(t)
+  }, [mapa, control, todo, elegido])
+
+  // Cambió el tamaño del mapa (pantalla completa, la ventana): de nuevo, si nadie lo movió a mano.
+  useEffect(() => {
+    if (!mapa) return
+    let t: ReturnType<typeof setTimeout> | undefined
+    const ro = new ResizeObserver(() => {
+      clearTimeout(t)
+      t = setTimeout(siCorresponde, 400)
+    })
+    ro.observe(mapa.getContainer())
+    return () => {
+      clearTimeout(t)
+      ro.disconnect()
+    }
+  }, [mapa, siCorresponde])
+
+  // La pantalla de control se reencuadra sola cada tanto (un camión que se fue lejos sigue entrando).
+  useEffect(() => {
+    if (!mapa || !control) return
+    const t = setInterval(siCorresponde, REENCUADRE_CONTROL_MS)
+    return () => clearInterval(t)
+  }, [mapa, control, siCorresponde])
+
+  // Elegir un camión lo encuadra; en la pantalla de control, soltarlo vuelve a mostrar todos.
+  const antes = useRef(seleccion)
+  useEffect(() => {
+    const habia = antes.current
+    antes.current = seleccion
+    if (!mapa) return
+    if (seleccion != null) elegido()
+    else if (habia != null && ultimo.current.control) todo()
+  }, [mapa, seleccion, elegido, todo])
   return null
 }
 
