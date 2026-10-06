@@ -113,7 +113,8 @@ async function escribirPlan(ctx: Contexto, planId: number): Promise<ResultadoOdo
         const lista = porVuelta.get(parada.vuelta) ?? []
         const ids = pedidosPorVuelta.get(parada.vuelta) ?? []
         for (const p of susPedidos.filter((x) => x.paradaId === parada.id)) {
-          if (p.estado === 'anulado') continue
+          // Lo que Odoo anuló o que ya se entregó no va en la hoja de ruta.
+          if (p.estado === 'anulado' || p.estado === 'entregado') continue
           if (!p.odooId) {
             r.avisos.push(`El remito ${p.nombre} no viene de Odoo: no va en la hoja de ruta.`)
             continue

@@ -1,6 +1,8 @@
 /**
  * Odoo → TMS: trae transportistas, vehículos, destinos y remitos. Idempotente (upserts por id de
- * Odoo). Lo que el TMS ya planificó (pedido con parada) no lo pisa con el "pendiente" de Odoo.
+ * Odoo). Lo que el TMS ya planificó (pedido con parada) no lo pisa con el "pendiente" de Odoo, y un
+ * remito que el TMS soltó no pasa a "planificado" por la hoja de ruta que escribió el propio TMS.
+ * Lo que Odoo anula o entrega antes de que salga el camión sale de su parada.
  *
  * El punto de entrega es `direccion_entrega` del remito: para los clientes del interior ya es la
  * dirección del EXPRESO que se lo lleva (no la del cliente). Varios remitos con la misma dirección
@@ -9,9 +11,9 @@
  * Cada remito se clasifica por su transportista (shared/alcance.ts): reparto propio, expreso, retiro o
  * sin transportista. Los retiros no entran al mapa de Planificar.
  */
-import { and, eq, inArray, isNull, sql } from 'drizzle-orm'
+import { and, eq, inArray, isNotNull, isNull, sql } from 'drizzle-orm'
 import type { Db } from '../db/client'
-import { destinos, pedidos, sincronizaciones, transportistas, vehiculos, type EstadoPedido } from '../db/schema'
+import { destinos, jornadas, pedidos, sincronizaciones, transportistas, vehiculos, type EstadoPedido } from '../db/schema'
 import type { Logger } from '../log'
 import { normalizarClave, partirDireccion } from '../geo/geocodificador'
 import { clasificarEntrega, fueraDeZona, RX_RETIRO } from '../../shared/alcance'
@@ -184,11 +186,20 @@ export async function aplicarLectura(db: Db, l: LecturaOdoo): Promise<ResumenSyn
     return nuevo.id
   }
 
+  // Las citaciones que escribió el propio TMS (jornadas del planificador, también las que se sacaron del plan y
+  // esperan que se cancele su citación). Un remito en una hoja de ruta de esas está "planificado" porque lo puso el
+  // TMS: si el TMS ya lo soltó (no tiene parada), sigue pendiente hasta que la próxima confirmación limpie Odoo.
+  const citacionesTms = new Set(
+    (await db.select({ id: jornadas.odooCitacionId }).from(jornadas).where(and(eq(jornadas.origen, 'tms'), isNotNull(jornadas.odooCitacionId)))).map((f) => f.id!),
+  )
+
   let pendientes = 0
   for (const r of l.remitos) {
     const destinoId = await destinoDe(r)
     const cliente = contactos.get(r.partner_id ?? -1)
-    const estado = estadoDesdeOdoo(r)
+    const segunOdoo = estadoDesdeOdoo(r)
+    const deHojaDelTms = segunOdoo === 'planificado' && r.tms_citation_id != null && citacionesTms.has(r.tms_citation_id)
+    const estado: EstadoPedido = deHojaDelTms ? 'pendiente' : segunOdoo
     if (estado === 'pendiente') pendientes++
     const valores = {
       nombre: r.name,
@@ -210,6 +221,17 @@ export async function aplicarLectura(db: Db, l: LecturaOdoo): Promise<ResumenSyn
       odooHojaRutaId: r.tms_roadmap_id,
       actualizado: new Date(),
     }
+    // ¿Se suelta de su parada? Si Odoo lo anuló o ya se entregó y el camión todavía no salió hacia esa parada; o si
+    // Odoo le cambió la dirección (otro destino) y el plan está en borrador (el analista lo vuelve a ubicar). Con el
+    // camión confirmado o en la calle, el remito sigue en su parada y con su destino: la hoja de ruta, la carga y
+    // Odoo tienen que decir lo mismo. (La parada de un día que ya pasó es historia: ahí el destino sigue a Odoo.)
+    const cierra = estado === 'anulado' || estado === 'entregado'
+    const otroDestino = sql`${pedidos.destinoId} is distinct from ${destinoId}::int`
+    const enBorrador = sql`exists (select 1 from paradas pa join jornadas jo on jo.id = pa.jornada_id where pa.id = ${pedidos.paradaId} and jo.estado = 'borrador')`
+    const enViaje = sql`exists (select 1 from paradas pa join jornadas jo on jo.id = pa.jornada_id where pa.id = ${pedidos.paradaId} and jo.estado in ('confirmada', 'en_curso'))`
+    const sinSalir = sql`exists (select 1 from paradas pa join jornadas jo on jo.id = pa.jornada_id where pa.id = ${pedidos.paradaId} and pa.estado = 'pendiente' and jo.estado in ('borrador', 'confirmada'))`
+    const suelta = cierra ? sql`((${otroDestino} and ${enBorrador}) or ${sinSalir})` : sql`(${otroDestino} and ${enBorrador})`
+    const queda = sql`(${pedidos.paradaId} is not null and not ${suelta})`
     await db
       .insert(pedidos)
       .values({ odooId: r.id, ...valores, estado })
@@ -217,8 +239,10 @@ export async function aplicarLectura(db: Db, l: LecturaOdoo): Promise<ResumenSyn
         target: pedidos.odooId,
         set: {
           ...valores,
+          paradaId: sql`case when ${queda} then ${pedidos.paradaId} else null end`,
+          destinoId: sql`case when ${queda} and ${enViaje} then ${pedidos.destinoId} else ${destinoId}::int end`,
           // Lo que el TMS ya tiene en una parada manda, salvo que Odoo lo haya anulado o entregado.
-          estado: sql`case when ${pedidos.paradaId} is not null and ${estado} not in ('anulado','entregado') then ${pedidos.estado} else ${estado} end`,
+          estado: sql`case when ${queda} and ${estado} not in ('anulado','entregado') then ${pedidos.estado} else ${estado} end`,
         },
       })
   }

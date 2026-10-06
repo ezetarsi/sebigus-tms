@@ -167,7 +167,8 @@ export async function cargarDia(db: Executor, fecha: string, usuarioId: number |
     .from(pedidos)
     .where(
       or(
-        paradaIds.length ? inArray(pedidos.paradaId, paradaIds) : undefined,
+        // Un remito que Odoo anuló no viaja aunque siga colgado de la parada (la sincronización lo suelta).
+        paradaIds.length ? and(inArray(pedidos.paradaId, paradaIds), ne(pedidos.estado, 'anulado')) : undefined,
         and(isNull(pedidos.paradaId), eq(pedidos.estado, 'pendiente'), isNotNull(pedidos.destinoId)),
         // Lo que salió otro día antes y no se entregó vuelve a ofrecerse.
         and(eq(pedidos.estado, 'no_entregado'), isNotNull(pedidos.destinoId), or(isNull(pedidos.paradaId), inArray(pedidos.paradaId, paradasAnteriores(db, fecha)))),

@@ -2,7 +2,7 @@
  * Hoja de ruta (paradas en orden, para el chofer) y hoja de carga (orden inverso por vuelta: lo
  * último que se entrega entra primero al camión; también la usa el WMS) de una jornada.
  */
-import { asc, eq, inArray } from 'drizzle-orm'
+import { and, asc, eq, inArray, ne } from 'drizzle-orm'
 import type { JornadaPlan } from '../../shared/optimizador/tipos'
 import type { HojaJornada, ParadaHoja } from '../../shared/planes/tipos'
 import type { Executor } from '../db/client'
@@ -31,10 +31,14 @@ export async function hojaJornada(db: Executor, fecha: string, jornadaId: number
     ? await db
         .select()
         .from(pedidos)
+        // Lo que Odoo anuló no se carga ni se entrega (igual que la salida para el WMS).
         .where(
-          inArray(
-            pedidos.paradaId,
-            ps.map((x) => x.parada.id),
+          and(
+            inArray(
+              pedidos.paradaId,
+              ps.map((x) => x.parada.id),
+            ),
+            ne(pedidos.estado, 'anulado'),
           ),
         )
         .orderBy(asc(pedidos.nombre))

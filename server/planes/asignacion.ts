@@ -3,7 +3,7 @@
  * El servidor recalcula con evaluarJornada, guarda las ETAs en las paradas y el plan de cada jornada,
  * enlaza los remitos con su parada y encola el dibujo por calle de las vueltas que cambiaron.
  */
-import { eq, inArray, sql, type SQL } from 'drizzle-orm'
+import { and, eq, inArray, sql, type SQL } from 'drizzle-orm'
 import { z } from 'zod'
 import type { JornadaPlan } from '../../shared/optimizador/tipos'
 import { destinosAsignados, normalizarAsignacion, vuelveAlDeposito } from '../../shared/planes/armar'
@@ -13,7 +13,7 @@ import type { Executor } from '../db/client'
 import { jornadas, paradas, pedidos } from '../db/schema'
 import type { LatLng } from '../geo/tipos'
 import { evaluar, matrizDelPlan, planificables } from './calculo'
-import { anotar, exigirBorrador, publicarPlan, subirVersion, type Autor } from './comun'
+import { anotar, exigirBorrador, publicarPlan, soltarParadas, subirVersion, type Autor } from './comun'
 import { cargarDia, ErrorPlan, paradasAnteriores } from './dia'
 import { dibujarPlan, geometriaVigente } from './geometria'
 
@@ -94,10 +94,15 @@ export async function escribirAsignacion(
   const borrar = dto.paradas.filter((p) => !quedan.has(clave(p.jornadaId, p.destinoId))).map((p) => p.id)
 
   // Lo que sale del plan vuelve a pendiente.
-  if (borrar.length) {
-    await tx.update(pedidos).set({ paradaId: null, estado: 'pendiente', actualizado: new Date() }).where(inArray(pedidos.paradaId, borrar))
-    await tx.delete(paradas).where(inArray(paradas.id, borrar))
-  }
+  await soltarParadas(tx, borrar)
+  // Un remito que Odoo anuló (o que ya se entregó) mientras estaba en una parada de este plan sale de la parada: no
+  // viaja, no se carga y no va en la hoja de ruta. (La sincronización ya los suelta; esto cubre lo que quedó de antes.)
+  const siguen = dto.paradas.filter((p) => !borrar.includes(p.id)).map((p) => p.id)
+  if (siguen.length)
+    await tx
+      .update(pedidos)
+      .set({ paradaId: null, actualizado: new Date() })
+      .where(and(inArray(pedidos.paradaId, siguen), inArray(pedidos.estado, ['anulado', 'entregado'])))
 
   const ids = new Map<string, number>()
   const actualizar = deseadas.filter((d) => existentes.has(clave(d.jornadaId, d.destinoId)))
@@ -119,14 +124,14 @@ export async function escribirAsignacion(
   }
 
   // Los remitos de cada destino asignado van en su parada (incluidos los pendientes nuevos), salvo los retiros:
-  // esos no van en nuestros camiones (shared/alcance.ts).
+  // esos no van en nuestros camiones (shared/alcance.ts). Lo que Odoo anuló o ya se entregó nunca vuelve a planificado.
   if (deseadas.length) {
     await tx.execute(sql`
       update pedidos set parada_id = v.parada_id, estado = 'planificado', actualizado = now()
       from (values ${valores(deseadas.map((d) => sql`(${d.destinoId}::int, ${ids.get(clave(d.jornadaId, d.destinoId))}::int)`))}) as v(destino_id, parada_id)
       where pedidos.destino_id = v.destino_id
         and ((pedidos.parada_id is null and pedidos.estado in ('pendiente', 'no_entregado') and pedidos.tipo_entrega <> 'retiro')
-          or pedidos.parada_id = v.parada_id
+          or (pedidos.parada_id = v.parada_id and pedidos.estado in ('pendiente', 'planificado', 'no_entregado'))
           or (pedidos.estado = 'no_entregado' and pedidos.tipo_entrega <> 'retiro' and pedidos.parada_id in (${paradasAnteriores(tx, dto.plan.fecha)})))`)
   }
 

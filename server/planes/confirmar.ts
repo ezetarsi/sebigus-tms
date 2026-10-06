@@ -4,7 +4,7 @@
  * confirmado, y mandarlo a Odoo (escribirPlanEnOdoo). Mientras ninguna jornada haya arrancado se
  * puede volver a borrador (los códigos se conservan).
  */
-import { eq, inArray } from 'drizzle-orm'
+import { and, eq, inArray } from 'drizzle-orm'
 import type { JornadaPlan } from '../../shared/optimizador/tipos'
 import { duracion, hhmm } from '../../shared/tiempo'
 import type { AsignacionJornada, PlanDia, ResultadoConfirmar, Validacion } from '../../shared/planes/tipos'
@@ -14,7 +14,7 @@ import { jornadas, paradas, pedidos, planes } from '../db/schema'
 import { escribirPlanEnOdoo } from '../odoo/escribir'
 import { escribirAsignacion, prepararAsignacion } from './asignacion'
 import { evaluar, matrizDelPlan } from './calculo'
-import { anotar, publicarPlan, subirVersion, type Autor } from './comun'
+import { anotar, ESTADOS_MOVIBLES, publicarPlan, subirVersion, type Autor } from './comun'
 import { asignacionGuardada, cargarDia, ErrorPlan, jornadaOpt } from './dia'
 
 const pesos = new Intl.NumberFormat('es-AR', { style: 'currency', currency: 'ARS', maximumFractionDigits: 0 })
@@ -97,14 +97,18 @@ export async function confirmarPlan(ctx: Contexto, fecha: string, version: numbe
           filas.map((j) => j.id),
         ),
       )
+    // Lo que Odoo anuló o ya se entregó no vuelve a planificado (no va en la hoja de ruta ni se carga).
     if (ps.length)
       await tx
         .update(pedidos)
         .set({ estado: 'planificado', actualizado: new Date() })
         .where(
-          inArray(
-            pedidos.paradaId,
-            ps.map((p) => p.id),
+          and(
+            inArray(
+              pedidos.paradaId,
+              ps.map((p) => p.id),
+            ),
+            inArray(pedidos.estado, [...ESTADOS_MOVIBLES]),
           ),
         )
     await tx.update(planes).set({ estado: 'confirmado', confirmado: new Date(), confirmadoPor: autor.usuario.id }).where(eq(planes.id, plan.id))
