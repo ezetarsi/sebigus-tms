@@ -4,7 +4,7 @@
  * teléfonos uno por uno (en Odoo suele haber dos o tres en el mismo campo: "4941-0763 / 11 3158-9100").
  */
 
-const sinAcentos = (t: string) => t.normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase()
+const sinAcentos = (t: string) => t.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase()
 
 /** Las formas de escribir la Ciudad de Buenos Aires que trae Odoo. */
 const CABA = /(?:^|(?<=[\s,(]))(?:c(?:iu)?dad\.?\s+aut[oó]noma\s+de\s+(?:buenos\s+aires|bs\.?\s*as\.?)|ciudad\s+de\s+buenos\s+aires|capital\s+federal|cap\.?\s+fed\.?|c\.\s?a\.\s?b\.\s?a\.?|caba)(?=$|[\s,.;)])/gi
@@ -12,20 +12,31 @@ const CABA = /(?:^|(?<=[\s,(]))(?:c(?:iu)?dad\.?\s+aut[oó]noma\s+de\s+(?:buenos
 /** Código postal nuevo (C1437, C1437EOF, B1636ABC): no le sirve al chofer y en Odoo aparece repetido. */
 const CPA = /\b[A-Z]\d{4}[A-Z]{0,3}\b/g
 
+/** Un pedazo escrito dos o más veces seguidas ("JOSE C. PAZ JOSE C. PAZ"). */
+const REPETIDO = /(\S.{2,}?)(?:\s+\1)+(?=\s|$)/gi
+
 /**
  * "LUJAN 2968, -, BARRACAS" → "LUJAN 2968, BARRACAS"; "Gral. Cerri 690, C1168ADB Cdad. Autónoma de
  * Buenos Aires" → "Gral. Cerri 690, CABA"; "CONSTITUCION 2523 , 1137, Capital Federal" → "CONSTITUCION
- * 2523, CABA". Un número de 4 cifras solo entre comas es el código postal viejo; pegado a la calle es la altura.
+ * 2523, CABA". Un número solo entre comas es el código postal viejo (o un "0"); pegado a la calle es la altura.
  */
 export function limpiarDireccion(direccion: string | null | undefined): string {
   if (!direccion) return ''
   const partes: string[] = []
+  let enCaba = false
   for (const cruda of direccion.split(',')) {
-    const parte = cruda.replace(CPA, ' ').replace(CABA, 'CABA').replace(/\s+/g, ' ').trim()
-    if (!parte || /^[-–.\s]*$/.test(parte) || /^\d{4}$/.test(parte)) continue
+    // "Capital Federal Capital Federal", "3100 CABA, 1427, CABA": CABA va una sola vez, al final.
+    const parte = cruda
+      .replace(CPA, ' ')
+      .replace(CABA, () => ((enCaba = true), ' '))
+      .replace(/\s+/g, ' ')
+      .trim()
+      .replace(REPETIDO, '$1')
+    if (!parte || /^[-–.\s]*$/.test(parte) || /^\d{1,5}$/.test(parte)) continue
     if (partes.some((p) => sinAcentos(p) === sinAcentos(parte))) continue
     partes.push(parte)
   }
+  if (enCaba) partes.push('CABA')
   return partes.join(', ')
 }
 

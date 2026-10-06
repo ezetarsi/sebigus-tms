@@ -8,6 +8,8 @@ import { hhmm } from '@shared/tiempo'
 import { textoMotivo, type MiJornada, type OpChofer, type ParadaChofer } from '@shared/chofer'
 import type { ItemCola } from './almacen'
 import { direccionLegible } from './destino'
+import { paradaActual } from './estado'
+import { CLASE_ESTADO, estadoVisible } from './puntos'
 import { cola, esperaConfirmacion, pausaDe, rechazadasDeVerdad, type EstadoCola } from './cola'
 import { pesosExactos } from './numeros'
 import { fmtBultos, horaDe } from './TarjetaParada'
@@ -24,6 +26,7 @@ const ESTADO: Record<string, { texto: string; clase: string }> = {
 
 export function HojaParadas({ j, abierta, alCerrar, alElegir }: { j: MiJornada; abierta: boolean; alCerrar: () => void; alElegir: (p: ParadaChofer) => void }) {
   let n = 0
+  const actualId = paradaActual(j)?.id ?? null
   return (
     <Hoja abierta={abierta} alCerrar={alCerrar} titulo="Ruta del día" subtitulo={`${j.vueltas.reduce((s, v) => s + v.paradas.length, 0)} paradas`}>
       <div className="space-y-5">
@@ -43,13 +46,8 @@ export function HojaParadas({ j, abierta, alCerrar, alElegir }: { j: MiJornada; 
                 return (
                   <li key={p.id}>
                     <button onClick={() => alElegir(p)} className={cn('flex w-full items-start gap-3 rounded-2xl border-2 border-borde bg-superficie p-3 text-left active:scale-[0.99]', cerrada && 'opacity-75')}>
-                      <span
-                        className={cn(
-                          'flex size-10 shrink-0 items-center justify-center rounded-full font-display text-lg font-bold text-white',
-                          p.estado === 'entregada' || p.estado === 'parcial' ? 'bg-verde' : p.estado === 'no_entregada' ? 'bg-rojo' : '',
-                        )}
-                        style={cerrada ? undefined : { background: j.color }}
-                      >
+                      {/* El color dice el estado (como en el mapa), nunca el color de la jornada. */}
+                      <span className={cn('flex size-10 shrink-0 items-center justify-center rounded-full font-display text-lg font-bold', CLASE_ESTADO[estadoVisible(p, actualId)])}>
                         {n}
                       </span>
                       <span className="min-w-0 flex-1">

@@ -21,6 +21,15 @@ describe('la dirección del destino, como la lee el chofer', () => {
     expect(limpiarDireccion('Av. Corrientes 1234, C.A.B.A.')).toBe('Av. Corrientes 1234, CABA')
   })
 
+  it('lo que Odoo repite va una sola vez', () => {
+    expect(limpiarDireccion('Bartolomé Mitre 2316 Capital Federal Capital Federal Capital Federal, -, Capital Federal')).toBe('Bartolomé Mitre 2316, CABA')
+    expect(limpiarDireccion('DE LOS CONSTITUYENTES AV. 3100 CABA, 1427, CABA')).toBe('DE LOS CONSTITUYENTES AV. 3100, CABA')
+    expect(limpiarDireccion('HIPOLITO IRIGOYEN 1851 JOSE C. PAZ JOSE C. PAZ, 1665, JOSE C. PAZ')).toBe('HIPOLITO IRIGOYEN 1851 JOSE C. PAZ, JOSE C. PAZ')
+    expect(limpiarDireccion('VIAMONTE 630, 0, SAN NICOLAS')).toBe('VIAMONTE 630, SAN NICOLAS')
+    expect(limpiarDireccion('Corrientes 1170, 1043, caba')).toBe('Corrientes 1170, CABA')
+    expect(limpiarDireccion('CALLE 12 1212')).toBe('CALLE 12 1212')
+  })
+
   it('la localidad no se repite si ya está (aunque esté escrita distinto)', () => {
     expect(direccionLegible('CONSTITUCION 2523 , 1137, Capital Federal', 'CABA')).toBe('CONSTITUCION 2523, CABA')
     expect(direccionLegible('Gral. Daniel Cerri 690, C1168ADB Cdad. Autónoma de Buenos Aires', 'Capital Federal')).toBe('Gral. Daniel Cerri 690, CABA')

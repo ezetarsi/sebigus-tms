@@ -325,7 +325,7 @@ function PantallaJornada({ sesion, oscuro, alternarTema, alVencer, alSalir }: { 
 
       {/* Mapa */}
       <div className="relative min-h-[20dvh] flex-1">
-        <MapaRuta j={j} actualId={actual?.id ?? null} yo={gps.posicion} />
+        <MapaRuta j={j} actualId={actual?.id ?? null} yo={gps.posicion} oscuro={oscuro} />
         <AnimatePresence>
           {aviso && (
             <motion.div
