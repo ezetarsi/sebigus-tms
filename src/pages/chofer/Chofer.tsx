@@ -389,7 +389,7 @@ function PantallaJornada({ sesion, oscuro, alternarTema, alVencer, alSalir }: { 
         alGastos={() => setHoja('gastos')}
         alTerminar={() => setHoja('terminar')}
         alSalir={() => {
-          if (c.items.length && !window.confirm(confirmarSalida(cosas(c.items.length)))) return
+          if (c.items.length && !window.confirm(confirmarSalida(cosas(c.items.length), !!pausaDe(c, sesion.jornadaId)))) return
           alSalir()
         }}
         puedeTerminar={j.estado === 'en_curso' && !todoCerrado && !espera}
@@ -404,8 +404,8 @@ function PantallaJornada({ sesion, oscuro, alternarTema, alVencer, alSalir }: { 
 
 /** Al salir con cosas sin mandar: no se pierden (salen solas), pero que lo sepa. */
 const cosas = (n: number) => (n === 1 ? '1 cosa' : `${n} cosas`)
-const confirmarSalida = (falta: string) =>
-  `Falta enviar ${falta}. Queda guardado en el teléfono y se manda solo cuando haya señal (dejá la app abierta un rato). ¿Salir de la jornada?`
+const confirmarSalida = (falta: string, esperaLogistica = false) =>
+  `Falta enviar ${falta}. Queda guardado en el teléfono y se manda solo ${esperaLogistica ? 'cuando logística confirme la jornada' : 'cuando haya señal'} (dejá la app abierta un rato). ¿Salir de la jornada?`
 
 /** Logística volvió la jornada a borrador (la está cambiando) o sacó el camión del plan: se espera, sin marcar nada. */
 function TarjetaEspera({ j, alVerRuta }: { j: MiJornada; alVerRuta: () => void }) {
