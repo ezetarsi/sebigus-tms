@@ -5,6 +5,7 @@
  */
 import { MapPin, Timer, WifiOff } from 'lucide-react'
 import { cn } from '@/lib/cn'
+import { contraPlan } from '@/lib/formato'
 import type { DetalleJornada, JornadaVivo } from '@shared/chofer'
 import type { SegmentoEstado } from '@shared/seguimiento'
 import { TEXTO_ESTADO } from '@shared/seguimiento'
@@ -113,9 +114,15 @@ export function ChipCamion({
         <span className="truncate">{nombreCorto(j.vehiculo, 16)}</span>
         {vel != null && g !== 'termino' && repetir == null && <span className="numeros shrink-0 font-normal opacity-80">{vel} km/h</span>}
         {atraso != null && Math.abs(atraso) > 5 && g !== 'termino' && repetir == null && (
-          <span className={cn('numeros shrink-0 rounded px-1 text-[10px] font-bold', atraso > 20 ? 'bg-rojo text-white' : atraso > 0 ? 'bg-naranja text-white' : 'bg-celeste/80 text-white')}>
-            {atraso > 0 ? '+' : '−'}
-            {Math.abs(atraso)}′
+          // "106′ antes" / "12′ tarde": el signo solo no decía si era antes o después de lo planeado.
+          <span
+            className={cn('numeros shrink-0 rounded px-1 text-[10px] font-bold whitespace-nowrap', atraso > 20 ? 'bg-rojo text-white' : atraso > 0 ? 'bg-naranja text-white' : 'bg-celeste/80 text-white')}
+            title={contraPlan(atraso, 'lo planeado')}
+          >
+            <span aria-hidden>
+              {Math.abs(atraso)}′ {atraso > 0 ? 'tarde' : 'antes'}
+            </span>
+            <span className="sr-only">{contraPlan(atraso, 'lo planeado')}</span>
           </span>
         )}
       </span>
