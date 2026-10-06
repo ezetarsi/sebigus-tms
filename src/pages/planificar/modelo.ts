@@ -5,7 +5,7 @@
  */
 import type { JornadaPlan, VueltaPlan } from '@shared/optimizador/tipos'
 import type { FueraDelMapa, TipoEntrega } from '@shared/alcance'
-import type { AsignacionJornada, DestinoFueraDelMapa, DestinoPlan, ItemAsignacion, PedidoPlan } from '@shared/planes/tipos'
+import type { AsignacionJornada, DestinoFueraDelMapa, DestinoPlan, ItemAsignacion, ParadaDia, PedidoPlan } from '@shared/planes/tipos'
 
 export type Asig = AsignacionJornada[]
 
@@ -190,13 +190,33 @@ export function vaciar(a: Asig, jornadaId: number): Asig {
   return a.map((j) => (j.jornadaId === jornadaId ? { ...j, vueltas: [] } : j))
 }
 
-/** La asignación sin vueltas vacías (lo que se guarda y se compara). */
+/**
+ * La asignación sin vueltas vacías y con cada parada en la misma forma que la devuelve el servidor
+ * (`fija` y `ordenFijo` siempre presentes; el orden fijo implica fijar): lo que se guarda y se compara.
+ */
 export function limpia(a: Asig): Asig {
-  return a.map((j) => ({ jornadaId: j.jornadaId, vueltas: j.vueltas.filter((v) => v.length) }))
+  return a.map((j) => ({
+    jornadaId: j.jornadaId,
+    vueltas: j.vueltas.filter((v) => v.length).map((v) => v.map((it) => ({ destinoId: it.destinoId, fija: !!(it.fija || it.ordenFijo), ordenFijo: !!it.ordenFijo }))),
+  }))
 }
 
+/** ¿Es la misma asignación? (sin mirar vueltas vacías ni la forma de cada parada). */
 export function iguales(a: Asig, b: Asig): boolean {
   return JSON.stringify(limpia(a)) === JSON.stringify(limpia(b))
+}
+
+/** Deja la asignación alineada con las jornadas del plan (agrega las nuevas, saca las que no están). */
+export function alinear(a: Asig, jornadas: { id: number }[]): Asig {
+  return jornadas.map((j) => a.find((x) => x.jornadaId === j.id) ?? { jornadaId: j.id, vueltas: [] })
+}
+
+// ───────────────────────────── Plan guardado ─────────────────────────────
+
+/** El plan de una jornada como lo guarda el servidor: con el id de la parada en vez del destino. */
+export function planConIdsDeParada(plan: JornadaPlan, jornadaId: number, paradas: Pick<ParadaDia, 'id' | 'jornadaId' | 'destinoId'>[]): JornadaPlan {
+  const parada = new Map(paradas.filter((p) => p.jornadaId === jornadaId).map((p) => [String(p.destinoId), String(p.id)]))
+  return { ...plan, vueltas: plan.vueltas.map((v) => ({ ...v, paradas: v.paradas.map((p) => ({ ...p, id: parada.get(p.id) ?? p.id })) })) }
 }
 
 // ───────────────────────────── Orden más corto (lazo) ─────────────────────────────

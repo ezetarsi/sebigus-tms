@@ -1,63 +1,43 @@
 /**
- * El estado de la pantalla Planificar para una fecha: el plan del servidor, la matriz, el dibujo por
- * calle, la asignación con deshacer/rehacer, el guardado automático (con control de versión) y lo
- * que llega en vivo (otro analista, el geocodificador, Odoo).
+ * El estado de la pantalla Planificar para una fecha: el plan y su sincronización con el servidor
+ * (SincroPlan: asignación con deshacer/rehacer, guardado automático con control de versión, camiones,
+ * conflicto, propuesta), la matriz, el dibujo por calle y lo que llega en vivo (otro analista, el
+ * geocodificador, Odoo).
  *
  * La asignación es la verdad de la pantalla; el servidor la recibe completa (PUT) un rato después
  * de cada cambio. Los números se recalculan en el navegador con evaluarJornada (misma cuenta que el
  * servidor) en cada cambio.
+
  */
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react'
 import { toast } from 'sonner'
 import type { JornadaPlan } from '@shared/optimizador/tipos'
-import { asignacionDeParadas, claveVuelta, contextoEvaluacion, evaluarAsignacionDia, resumir, vuelveAlDeposito } from '@shared/planes/armar'
-import type { GeometriaVuelta, MatrizPlan, PlanDia, Propuesta, RespuestaAsignacion, ResumenPlan } from '@shared/planes/tipos'
-import { api, ErrorApi } from '@/lib/api'
+import { claveVuelta, contextoEvaluacion, evaluarAsignacionDia, resumir, vuelveAlDeposito } from '@shared/planes/armar'
+import type { GeometriaVuelta, MatrizPlan, ResumenPlan } from '@shared/planes/tipos'
+import { api } from '@/lib/api'
 import { ID_PESTANA, useVivo } from '@/lib/vivo'
-import { iguales, limpia, ubicaciones, type Asig, type Ubicacion } from './modelo'
+import { ubicaciones, type Ubicacion } from './modelo'
+import { SincroPlan, type Metodo } from './sincro'
 
-export type EstadoGuardado = 'guardado' | 'pendiente' | 'guardando' | 'error' | 'conflicto'
-
-type Historia = { pasado: Asig[]; presente: Asig; futuro: Asig[] }
-
-const ESPERA_GUARDADO_MS = 700
-const MAX_HISTORIA = 150
+export type { EstadoGuardado } from './sincro'
 
 /** Pedido a la API con la pestaña (para que el servidor no nos rebote nuestro propio cambio). */
-export function pedir<T>(ruta: string, metodo: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE' = 'GET', body?: unknown): Promise<T> {
+export function pedir<T>(ruta: string, metodo: Metodo = 'GET', body?: unknown): Promise<T> {
   return api<T>(ruta, { method: metodo, body: metodo === 'GET' ? undefined : (body ?? {}), headers: { 'X-Pestana': ID_PESTANA } })
 }
 
-/** Deja la asignación alineada con las jornadas del plan (agrega las nuevas, saca las que no están). */
-function alinear(a: Asig, jornadas: { id: number }[]): Asig {
-  return jornadas.map((j) => a.find((x) => x.jornadaId === j.id) ?? { jornadaId: j.id, vueltas: [] })
-}
+const avisos = { info: (t: string) => toast.info(t), aviso: (t: string) => toast.warning(t), error: (t: string) => toast.error(t) }
 
 export function usePlan(fecha: string) {
-  const [dia, setDia] = useState<PlanDia | null>(null)
-  const [error, setError] = useState<string | null>(null)
+  const [sincro] = useState(() => new SincroPlan(fecha, { pedir, avisos }))
+  const { dia, error, hist, guardado, conflicto, propuesta } = useSyncExternalStore(sincro.suscribir, sincro.obtener)
   const [matriz, setMatriz] = useState<MatrizPlan | null>(null)
   const [geoms, setGeoms] = useState<Map<string, [number, number][]>>(() => new Map())
-  const [hist, setHist] = useState<Historia>({ pasado: [], presente: [], futuro: [] })
-  const [guardado, setGuardado] = useState<EstadoGuardado>('guardado')
-  const [propuesta, setPropuesta] = useState<Propuesta | null>(null)
-  const [conflicto, setConflicto] = useState<{ version: number | null; por?: string } | null>(null)
 
-  const version = useRef(0)
-  const ultimoGuardado = useRef<Asig>([])
-  const presente = useRef<Asig>([])
-  presente.current = hist.presente
-  const diaRef = useRef<PlanDia | null>(null)
-  diaRef.current = dia
-  const matrizRef = useRef<MatrizPlan | null>(null)
-  matrizRef.current = matriz
-  const timer = useRef<ReturnType<typeof setTimeout> | null>(null)
-  const enVuelo = useRef<Promise<void> | null>(null)
   const vivo = useRef(true)
 
-  const sucio = useCallback(() => !iguales(presente.current, ultimoGuardado.current), [])
-
-  // ── Carga
+  const matrizRef = useRef<MatrizPlan | null>(null)
+  matrizRef.current = matriz
   const cargarMatriz = useCallback(async () => {
     try {
       const m = await pedir<MatrizPlan>(`/api/planes/${fecha}/matriz`)
@@ -67,6 +47,7 @@ export function usePlan(fecha: string) {
     }
   }, [fecha])
 
+  // ── Dibujo por calle de las vueltas guardadas (lo que el servidor ya tiene dibujado)
   const cargarGeometria = useCallback(async () => {
     try {
       const gs = await pedir<GeometriaVuelta[]>(`/api/planes/${fecha}/geometria`)
@@ -86,188 +67,39 @@ export function usePlan(fecha: string) {
     }
   }, [fecha])
 
-  /** Pone lo que vino del servidor. Si la asignación del servidor es la misma que la de pantalla, se conserva el historial. */
-  const aplicarServidor = useCallback((d: PlanDia, forzar = false) => {
-    setDia(d)
-    version.current = d.plan.version
-    const delServidor = asignacionDeParadas(d.jornadas, d.paradas)
-    ultimoGuardado.current = limpia(delServidor)
-    setHist((h) => {
-      const alineada = alinear(h.presente, d.jornadas)
-      if (!forzar && iguales(alineada, delServidor)) {
-        return { pasado: h.pasado.map((x) => alinear(x, d.jornadas)), presente: alineada, futuro: h.futuro.map((x) => alinear(x, d.jornadas)) }
-      }
-      return { pasado: [], presente: delServidor, futuro: [] }
-    })
-    setGuardado('guardado')
-  }, [])
-
-  const cargar = useCallback(
-    async (forzar = true) => {
-      try {
-        const d = await pedir<PlanDia>(`/api/planes/${fecha}`)
-        if (!vivo.current) return
-        aplicarServidor(d, forzar)
-        setError(null)
-        return d
-      } catch (e) {
-        if (vivo.current) setError((e as Error).message)
-      }
-    },
-    [fecha, aplicarServidor],
-  )
-
-  /** Datos nuevos (destinos, remitos) sin tocar la asignación de pantalla. */
-  const refrescar = useCallback(async () => {
-    try {
-      const d = await pedir<PlanDia>(`/api/planes/${fecha}`)
-      if (!vivo.current) return
-      if (d.plan.version !== version.current && !sucio()) {
-        aplicarServidor(d, true)
-      } else {
-        setDia((prev) => (prev ? { ...d, plan: { ...d.plan, version: version.current }, paradas: prev.paradas } : d))
-      }
-      return d
-    } catch {
-      /* se reintenta con el próximo aviso */
-    }
-  }, [fecha, aplicarServidor, sucio])
-
   useEffect(() => {
     vivo.current = true
-    void cargar().then(() => {
+    void sincro.abrir().then(() => {
+      if (!vivo.current) return
       void cargarMatriz()
       void cargarGeometria()
     })
-    return () => {
-      vivo.current = false
+    // Al cerrar la pestaña: avisar si queda algo sin guardar, y mandarlo recién cuando la salida es
+    // segura (si el analista elige quedarse, no sale nada que después dé un conflicto falso).
+    const alAntesDeSalir = (e: BeforeUnloadEvent) => {
+      if (sincro.hayPendiente()) e.preventDefault()
     }
-  }, [cargar, cargarMatriz, cargarGeometria])
-
-  // ── Guardado automático
-  const guardar = useCallback(async (): Promise<void> => {
-    if (timer.current) {
-      clearTimeout(timer.current)
-      timer.current = null
-    }
-    if (enVuelo.current) await enVuelo.current
-    if (diaRef.current?.plan.estado !== 'borrador') return
-    const asig = limpia(presente.current)
-    if (iguales(asig, ultimoGuardado.current)) {
-      setGuardado((g) => (g === 'conflicto' ? g : 'guardado'))
-      return
-    }
-    setGuardado('guardando')
-    const tarea = (async () => {
-      try {
-        const r = await pedir<RespuestaAsignacion>(`/api/planes/${fecha}/asignacion`, 'PUT', { version: version.current, jornadas: asig })
-        version.current = r.version
-        ultimoGuardado.current = asig
-        setDia((d) => (d ? { ...d, plan: { ...d.plan, version: r.version }, paradas: r.paradas } : d))
-        if (r.descartados.length) toast.warning(`${r.descartados.length} destino(s) ya no se pueden planificar (entregados, anulados o sin punto): los saqué.`)
-        setGuardado(iguales(limpia(presente.current), asig) ? 'guardado' : 'pendiente')
-      } catch (e) {
-        if (e instanceof ErrorApi && e.status === 409) {
-          const v = (e.detalle as { version?: number } | undefined)?.version ?? null
-          setConflicto((c) => ({ version: v, por: c?.por }))
-          setGuardado('conflicto')
-        } else {
-          setGuardado('error')
-          toast.error(`No pude guardar: ${(e as Error).message}. Reintento en unos segundos.`)
-          timer.current = setTimeout(() => void guardar(), 5000)
-        }
-      }
-    })()
-    enVuelo.current = tarea
-    await tarea
-    enVuelo.current = null
-    if (!iguales(limpia(presente.current), ultimoGuardado.current) && vivo.current) {
-      setGuardado((g) => {
-        if (g === 'pendiente' && !timer.current) timer.current = setTimeout(() => void guardar(), ESPERA_GUARDADO_MS)
-        return g
-      })
-    }
-  }, [fecha])
-
-  const programar = useCallback(() => {
-    if (timer.current) clearTimeout(timer.current)
-    setGuardado((g) => (g === 'conflicto' ? g : 'pendiente'))
-    timer.current = setTimeout(() => void guardar(), ESPERA_GUARDADO_MS)
-  }, [guardar])
-
-  /** Guarda ya lo pendiente (antes de sugerir, confirmar, cambiar de camión…). Falla si hay conflicto. */
-  const guardarYa = useCallback(async () => {
-    await guardar()
-    if (sucio() && diaRef.current?.plan.estado === 'borrador') throw new Error('Hay cambios sin guardar: resolvé el aviso de arriba primero.')
-  }, [guardar, sucio])
-
-  // Al irse (otra fecha, otra sección, cerrar la pestaña) se manda lo pendiente.
-  useEffect(() => {
-    const alSalir = (e: BeforeUnloadEvent) => {
-      if (!sucio()) return
+    const alSalir = () => {
+      const cuerpo = sincro.cuerpoParaSalir()
+      if (!cuerpo) return
       void fetch(`/api/planes/${fecha}/asignacion`, {
         method: 'PUT',
         keepalive: true,
         credentials: 'same-origin',
         headers: { 'Content-Type': 'application/json', 'X-Pestana': ID_PESTANA },
-        body: JSON.stringify({ version: version.current, jornadas: limpia(presente.current) }),
-      })
-      e.preventDefault()
+        body: JSON.stringify(cuerpo),
+      }).catch(() => {})
     }
-    window.addEventListener('beforeunload', alSalir)
+    window.addEventListener('beforeunload', alAntesDeSalir)
+    window.addEventListener('pagehide', alSalir)
     return () => {
-      window.removeEventListener('beforeunload', alSalir)
-      if (timer.current) clearTimeout(timer.current)
-      if (sucio() && diaRef.current?.plan.estado === 'borrador') {
-        void pedir(`/api/planes/${fecha}/asignacion`, 'PUT', { version: version.current, jornadas: limpia(presente.current) }).catch(() => {})
-      }
+      vivo.current = false
+      window.removeEventListener('beforeunload', alAntesDeSalir)
+      window.removeEventListener('pagehide', alSalir)
+      // A otra fecha u otra sección: se guarda lo pendiente.
+      sincro.cerrar()
     }
-  }, [fecha, sucio])
-
-  // ── Cambios de la asignación (con historial)
-  const cambiar = useCallback(
-    (fn: (a: Asig) => Asig) => {
-      if (diaRef.current?.plan.estado !== 'borrador') return
-      setHist((h) => {
-        const nuevo = fn(h.presente)
-        if (nuevo === h.presente || JSON.stringify(nuevo) === JSON.stringify(h.presente)) return h
-        return { pasado: [...h.pasado.slice(-MAX_HISTORIA), h.presente], presente: nuevo, futuro: [] }
-      })
-      programar()
-    },
-    [programar],
-  )
-
-  const deshacer = useCallback(() => {
-    if (diaRef.current?.plan.estado !== 'borrador') return
-    setHist((h) => (h.pasado.length ? { pasado: h.pasado.slice(0, -1), presente: h.pasado[h.pasado.length - 1], futuro: [h.presente, ...h.futuro] } : h))
-    programar()
-  }, [programar])
-
-  const rehacer = useCallback(() => {
-    if (diaRef.current?.plan.estado !== 'borrador') return
-    setHist((h) => (h.futuro.length ? { pasado: [...h.pasado, h.presente], presente: h.futuro[0], futuro: h.futuro.slice(1) } : h))
-    programar()
-  }, [programar])
-
-  // ── Conflicto: traer lo del otro o pisar con lo mío
-  const resolverConflicto = useCallback(
-    async (como: 'suyo' | 'mio') => {
-      setConflicto(null)
-      if (como === 'suyo') {
-        await cargar(true)
-        void cargarMatriz()
-        return
-      }
-      const d = await pedir<PlanDia>(`/api/planes/${fecha}`)
-      setDia({ ...d, paradas: diaRef.current?.paradas ?? d.paradas })
-      version.current = d.plan.version
-      setHist((h) => ({ ...h, presente: alinear(h.presente, d.jornadas) }))
-      setGuardado('pendiente')
-      setTimeout(() => void guardar(), 0)
-    },
-    [cargar, cargarMatriz, fecha, guardar],
-  )
+  }, [sincro, fecha, cargarMatriz, cargarGeometria])
 
   // ── En vivo
   const refrescoPendiente = useRef<ReturnType<typeof setTimeout> | null>(null)
@@ -276,21 +108,14 @@ export function usePlan(fecha: string) {
       if (e.tipo === 'plan-geometria') void cargarGeometria()
       if (e.origen === ID_PESTANA) return
       const datos = e.datos as { version?: number; por?: string }
-      if (e.tipo === 'plan-actualizado' && (datos.version ?? 0) > version.current) {
-        if (sucio() || guardado === 'guardando') {
-          setConflicto({ version: datos.version ?? null, por: datos.por })
-        } else {
-          void cargar(true).then(() => void cargarMatriz())
-          toast.info(`${datos.por ?? 'Otro analista'} actualizó el plan.`)
-        }
-      }
+      if (e.tipo === 'plan-actualizado' && datos.version != null) sincro.avisoDeOtro(datos.version, datos.por)
       if (e.tipo === 'plan-optimizando') toast.info(`${datos.por ?? 'Otro analista'} está pidiendo un sugerido…`)
       return
     }
     // Odoo o el geocodificador: datos nuevos. Se agrupan los avisos.
     if (refrescoPendiente.current) clearTimeout(refrescoPendiente.current)
     refrescoPendiente.current = setTimeout(() => {
-      void refrescar().then((d) => {
+      void sincro.refrescar().then((d) => {
         if (!d) return
         const m = matrizRef.current
         const conPunto = d.destinos.filter((x) => x.lat != null).map((x) => x.id)
@@ -298,9 +123,11 @@ export function usePlan(fecha: string) {
       })
     }, 1200)
   })
+  useEffect(() => () => void (refrescoPendiente.current && clearTimeout(refrescoPendiente.current)), [])
 
   // ── Lo que se muestra: la propuesta (vista previa) o la asignación
   const vista = propuesta?.asignacion ?? hist.presente
+  const destinosPorId = useMemo(() => new Map((dia?.destinos ?? []).map((d) => [d.id, d])), [dia?.destinos])
 
   // Dibujo por calle de lo que se ve, apenas cambia (sin esperar a que se guarde): cada vuelta nueva
   // se pide aparte y se dibuja en cuanto llega; mientras tanto, línea recta punteada.
@@ -347,7 +174,6 @@ export function usePlan(fecha: string) {
   }, [cx, vista, dia])
 
   const ubic = useMemo<Map<number, Ubicacion>>(() => ubicaciones(vista), [vista])
-  const destinosPorId = useMemo(() => new Map((dia?.destinos ?? []).map((d) => [d.id, d])), [dia?.destinos])
   const pendientes = useMemo(() => (dia?.destinos ?? []).filter((d) => !ubic.has(d.id) && d.remitos > 0), [dia?.destinos, ubic])
   const resumen = useMemo<ResumenPlan | null>(() => {
     if (!dia) return null
@@ -359,6 +185,29 @@ export function usePlan(fecha: string) {
   useEffect(() => {
     ;(window as unknown as { __planificar?: unknown }).__planificar = { evaluarMs: () => ultimaMedicion.current, paradas: ubic.size }
   }, [ubic])
+
+  // Acciones estables (no cambian entre renders).
+  const acciones = useMemo(
+    () => ({
+      cambiar: (fn: Parameters<SincroPlan['cambiar']>[0]) => sincro.cambiar(fn),
+      deshacer: () => sincro.deshacer(),
+      rehacer: () => sincro.rehacer(),
+      guardarYa: () => sincro.guardarYa(),
+      cargar: () => sincro.cargar(),
+      refrescar: () => sincro.refrescar(),
+      mutar: sincro.mutar.bind(sincro) as SincroPlan['mutar'],
+      confirmar: () => sincro.confirmar(),
+      resolverConflicto: async (como: 'suyo' | 'mio') => {
+        await sincro.resolverConflicto(como)
+        if (como === 'suyo') void cargarMatriz()
+      },
+      proponer: (p: Parameters<SincroPlan['proponer']>[0], base: Parameters<SincroPlan['proponer']>[1]) => sincro.proponer(p, base),
+      descartarPropuesta: () => sincro.descartarPropuesta(),
+      aplicarPropuesta: () => sincro.aplicarPropuesta(),
+      asignacionActual: () => sincro.asignacionActual(),
+    }),
+    [sincro, cargarMatriz],
+  )
 
   return {
     fecha,
@@ -373,23 +222,15 @@ export function usePlan(fecha: string) {
     guardado,
     conflicto,
     propuesta,
-    setPropuesta,
     planes,
     ubic,
     destinosPorId,
     pendientes,
     resumen,
     editable: dia?.plan.estado === 'borrador',
-    cambiar,
-    deshacer,
-    rehacer,
-    guardarYa,
-    cargar,
-    refrescar,
+    ...acciones,
     cargarMatriz,
     cargarGeometria,
-    aplicarServidor,
-    resolverConflicto,
     medicion: ultimaMedicion,
   }
 }

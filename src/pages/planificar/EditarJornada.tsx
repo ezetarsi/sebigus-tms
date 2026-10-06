@@ -12,6 +12,7 @@ import { Campo, Etiqueta } from '@/ui/Campo'
 import { Dialogo } from '@/ui/Dialogo'
 import { escribirNumero, leerNumero, leerNumerosJornada } from './numeros'
 import { Segmentado } from './piezas'
+import type { Mutar } from './sincro'
 import { pedir } from './usePlan'
 
 function Grupo({ titulo, children }: { titulo: string; children: ReactNode }) {
@@ -28,13 +29,14 @@ export function EditarJornada({
   fecha,
   editable,
   alCerrar,
-  alGuardar,
+  mutar,
 }: {
   jornada: JornadaDia
   fecha: string
   editable: boolean
   alCerrar: () => void
-  alGuardar: (d: PlanDia) => void
+  /** Va por la cola del plan: guarda antes lo del mapa y no pisa lo que se toque mientras tanto. */
+  mutar: Mutar
 }) {
   const [f, setF] = useState({
     inicio: hhmm(jornada.inicioMin),
@@ -71,7 +73,7 @@ export function EditarJornada({
     }
     setGuardando(true)
     try {
-      alGuardar(await pedir<PlanDia>(`/api/planes/${fecha}/jornadas/${jornada.id}`, 'PATCH', cuerpo))
+      await mutar(() => pedir<PlanDia>(`/api/planes/${fecha}/jornadas/${jornada.id}`, 'PATCH', cuerpo))
       alCerrar()
     } catch (e) {
       toast.error((e as Error).message)

@@ -15,6 +15,7 @@ import { Campo } from '@/ui/Campo'
 import { Dialogo } from '@/ui/Dialogo'
 import { linkChofer } from './Hojas'
 import { Qr } from './Qr'
+import type { Mutar } from './sincro'
 import { pedir } from './usePlan'
 
 export function Confirmar({
@@ -24,8 +25,9 @@ export function Confirmar({
   resultado: resultadoInicial,
   puedeEditar,
   antesDeConfirmar,
+  confirmarPlan,
   alConfirmado,
-  alCambiarDia,
+  mutar,
   alHojas,
   alCerrar,
 }: {
@@ -35,8 +37,10 @@ export function Confirmar({
   resultado?: ResultadoConfirmar | null
   puedeEditar: boolean
   antesDeConfirmar: () => Promise<void>
+  /** Confirma con la versión que dejó la última escritura (después del chofer que se acaba de escribir). */
+  confirmarPlan: () => Promise<ResultadoConfirmar>
   alConfirmado: (r: ResultadoConfirmar) => Promise<void>
-  alCambiarDia: (d: PlanDia) => void
+  mutar: Mutar
   alHojas: (jornadaIds: number[], tipo: 'ruta' | 'carga') => void
   alCerrar: () => void
 }) {
@@ -66,8 +70,7 @@ export function Confirmar({
   const confirmar = async () => {
     setConfirmando(true)
     try {
-      await antesDeConfirmar()
-      const r = await pedir<ResultadoConfirmar>(`/api/planes/${fecha}/confirmar`, 'POST', { version: dia.plan.version })
+      const r = await confirmarPlan()
       setResultado(r)
       await alConfirmado(r)
       setFase('listo')
@@ -241,7 +244,7 @@ export function Confirmar({
                       </span>
                     </td>
                     <td className="py-1 pr-2">
-                      <Chofer fecha={fecha} jornadaId={j.id} inicial={j.choferNombre ?? ''} alCambiarDia={alCambiarDia} deshabilitado={!puedeEditar} />
+                      <Chofer fecha={fecha} jornadaId={j.id} inicial={j.choferNombre ?? ''} mutar={mutar} deshabilitado={!puedeEditar} />
                     </td>
                     <td className="py-1.5 text-right">{p?.paradas ?? 0}</td>
                     <td className="py-1.5 text-right">{entero(p?.bultos ?? 0)}</td>
@@ -265,15 +268,12 @@ export function Confirmar({
   )
 }
 
-function Chofer({ fecha, jornadaId, inicial, alCambiarDia, deshabilitado }: { fecha: string; jornadaId: number; inicial: string; alCambiarDia: (d: PlanDia) => void; deshabilitado: boolean }) {
+function Chofer({ fecha, jornadaId, inicial, mutar, deshabilitado }: { fecha: string; jornadaId: number; inicial: string; mutar: Mutar; deshabilitado: boolean }) {
   const [v, setV] = useState(inicial)
-  const guardar = async () => {
+  const guardar = () => {
     if (v.trim() === inicial.trim()) return
-    try {
-      alCambiarDia(await pedir<PlanDia>(`/api/planes/${fecha}/jornadas/${jornadaId}`, 'PATCH', { choferNombre: v.trim() || null }))
-    } catch (e) {
-      toast.error((e as Error).message)
-    }
+    // Por la cola del plan: si enseguida se toca «Confirmar plan», sale después de esto y con la versión nueva.
+    mutar(() => pedir<PlanDia>(`/api/planes/${fecha}/jornadas/${jornadaId}`, 'PATCH', { choferNombre: v.trim() || null })).catch((e: Error) => toast.error(e.message))
   }
-  return <Campo value={v} onChange={(e) => setV(e.target.value)} onBlur={() => void guardar()} placeholder="Nombre (opcional)" className="h-8 text-xs" disabled={deshabilitado} />
+  return <Campo value={v} onChange={(e) => setV(e.target.value)} onBlur={guardar} placeholder="Nombre (opcional)" className="h-8 text-xs" disabled={deshabilitado} />
 }

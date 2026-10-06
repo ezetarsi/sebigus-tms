@@ -15,6 +15,7 @@ import { Boton } from '@/ui/Boton'
 import { Vacio } from '@/ui/Estados'
 import type { Asig } from './modelo'
 import { BarraCarga, BarraTiempo, Tecla } from './piezas'
+import type { Mutar } from './sincro'
 import { pedir } from './usePlan'
 
 export function Camiones({
@@ -24,7 +25,7 @@ export function Camiones({
   sel,
   editable,
   alElegir,
-  alCambiarDia,
+  mutar,
 }: {
   dia: PlanDia
   vista: Asig
@@ -32,7 +33,8 @@ export function Camiones({
   sel: number | null
   editable: boolean
   alElegir: (id: number | null) => void
-  alCambiarDia: (d: PlanDia) => void
+  /** Las escrituras del plan van por la cola del plan (no pisan lo que se está armando en el mapa). */
+  mutar: Mutar
 }) {
   return (
     <div className="flex min-h-0 flex-1 flex-col">
@@ -78,7 +80,7 @@ export function Camiones({
       </div>
       {editable && (
         <div className="border-t border-borde p-3">
-          <AgregarCamion dia={dia} alCambiarDia={alCambiarDia} />
+          <AgregarCamion dia={dia} mutar={mutar} />
         </div>
       )}
     </div>
@@ -185,12 +187,12 @@ const Tarjeta = memo(function Tarjeta({
 
 export function AgregarCamion({
   dia,
-  alCambiarDia,
+  mutar,
   disparador,
   lado = 'right',
 }: {
   dia: PlanDia
-  alCambiarDia: (d: PlanDia) => void
+  mutar: Mutar
   /** El botón que lo abre (por defecto, "Agregar camión" a lo ancho). */
   disparador?: ReactNode
   lado?: 'right' | 'bottom'
@@ -208,7 +210,8 @@ export function AgregarCamion({
   const sumar = async (vehiculoId: number) => {
     setOcupado(vehiculoId)
     try {
-      alCambiarDia(await pedir<PlanDia>(`/api/planes/${dia.plan.fecha}/jornadas`, 'POST', { vehiculoId }))
+      // Primero se guarda lo pendiente del mapa; lo que se toque mientras tanto se conserva.
+      await mutar(() => pedir<PlanDia>(`/api/planes/${dia.plan.fecha}/jornadas`, 'POST', { vehiculoId }))
       setAbierto(false)
     } catch (e) {
       toast.error((e as Error).message)
@@ -220,12 +223,15 @@ export function AgregarCamion({
   const citaciones = async (desdeFecha?: string) => {
     setOcupado('odoo')
     try {
-      const r = await pedir<{ resultado: { creadas: number; omitidas: { citacion: string; motivo: string }[]; ultimaFecha: string | null; encontradas: number }; dia: PlanDia }>(
-        `/api/planes/${dia.plan.fecha}/citaciones`,
-        'POST',
-        desdeFecha ? { desdeFecha } : {},
+      const r = await mutar(
+        () =>
+          pedir<{ resultado: { creadas: number; omitidas: { citacion: string; motivo: string }[]; ultimaFecha: string | null; encontradas: number }; dia: PlanDia }>(
+            `/api/planes/${dia.plan.fecha}/citaciones`,
+            'POST',
+            desdeFecha ? { desdeFecha } : {},
+          ),
+        (x) => x.dia,
       )
-      alCambiarDia(r.dia)
       const { creadas, omitidas, encontradas, ultimaFecha } = r.resultado
       if (!encontradas) {
         setSinCitaciones(ultimaFecha)

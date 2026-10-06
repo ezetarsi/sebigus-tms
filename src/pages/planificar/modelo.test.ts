@@ -4,7 +4,7 @@
  */
 import { describe, expect, it } from 'vitest'
 import { evaluarJornada } from '@shared/optimizador/evaluar'
-import type { JornadaOpt, ParadaOpt } from '@shared/optimizador/tipos'
+import type { JornadaOpt, JornadaPlan, ParadaOpt } from '@shared/optimizador/tipos'
 import type { DestinoFueraDelMapa, DestinoPlan, PedidoPlan } from '@shared/planes/tipos'
 import {
   adentro,
@@ -20,6 +20,7 @@ import {
   nuevaVuelta,
   numeroDeVuelta,
   ordenMasCorto,
+  planConIdsDeParada,
   quitar,
   reemplazarVueltas,
   sumar,
@@ -81,7 +82,11 @@ describe('operaciones de la asignación', () => {
     const a = reemplazarVueltas(base, 1, [[it_(12), it_(10)], [], [it_(11)]])
     expect(a[0].vueltas.map((v) => v.map((x) => x.destinoId))).toEqual([[12, 10], [11]])
     expect(iguales([{ jornadaId: 1, vueltas: [[it_(1)], []] }], [{ jornadaId: 1, vueltas: [[it_(1)]] }])).toBe(true)
-    expect(limpia([{ jornadaId: 1, vueltas: [[], [it_(1)]] }])).toEqual([{ jornadaId: 1, vueltas: [[it_(1)]] }])
+    expect(limpia([{ jornadaId: 1, vueltas: [[], [it_(1)]] }])).toEqual([{ jornadaId: 1, vueltas: [[it_(1, { fija: false, ordenFijo: false })]] }])
+    // Lo armado en pantalla ({ destinoId }) es igual a lo que devuelve el servidor (fija y ordenFijo explícitos).
+    expect(iguales([{ jornadaId: 1, vueltas: [[it_(1)]] }], [{ jornadaId: 1, vueltas: [[it_(1, { fija: false, ordenFijo: false })]] }])).toBe(true)
+    expect(iguales([{ jornadaId: 1, vueltas: [[it_(1, { ordenFijo: true })]] }], [{ jornadaId: 1, vueltas: [[it_(1, { fija: true, ordenFijo: true })]] }])).toBe(true)
+    expect(iguales([{ jornadaId: 1, vueltas: [[it_(1, { fija: true })]] }], [{ jornadaId: 1, vueltas: [[it_(1)]] }])).toBe(false)
   })
 
   it('una vuelta nueva y vacía al final lleva el número siguiente (no repite el de la anterior)', () => {
@@ -269,3 +274,18 @@ describe('arrastrar sobre otra parada en el mapa', () => {
   })
 })
 
+
+describe('plan guardado', () => {
+  const parada = (id: number, jornadaId: number, destinoId: number, orden: number) => ({ id, jornadaId, destinoId, vuelta: 1, orden, fija: false, ordenFijo: false, etaLlegada: null, etaSalida: null, estado: 'pendiente' })
+  const plan = (jornadaId: number, ids: string[]) =>
+    ({
+      jornadaId: String(jornadaId),
+      vueltas: [{ numero: 1, paradas: ids.map((id, i) => ({ id, llegada: 480 + i * 30, inicio: 480 + i * 30, salida: 490 + i * 30 })) }],
+    }) as unknown as JornadaPlan
+  // El servidor guarda el plan con el id de la PARADA (501, 502), no el del destino (10, 11).
+  const dia = { paradas: [parada(501, 1, 10, 1), parada(502, 1, 11, 2), parada(601, 2, 20, 1)] }
+  it('al guardar, el plan que devuelve el servidor (por destino) queda como lo guarda él (por parada)', () => {
+    const conIds = planConIdsDeParada(plan(1, ['10', '11']), 1, dia.paradas)
+    expect(conIds.vueltas[0].paradas.map((p) => p.id)).toEqual(['501', '502'])
+  })
+})
