@@ -29,6 +29,7 @@ import { enSegundoPlano, seEstaCerrando } from '../trabajos'
 import { ErrorChofer, MAX_FOTO_BYTES } from './fotos'
 import { escribirPendientesEnOdoo } from './odoo'
 import { cargarMiJornada, cerrarJornadasVencidas, guardarLatido, guardarPosiciones, procesarOperacion, type OpServidor } from './servicio'
+import { registrarTelefonos } from './telefonos'
 
 const idOp = z.string().regex(/^[A-Za-z0-9_-]{8,64}$/, 'id inválido')
 const tsDisp = z.number().int().min(1_500_000_000_000).max(4_000_000_000_000)
@@ -158,6 +159,9 @@ export function registrarChofer(app: Hono<AppEnv>, ctx: Contexto): void {
     }
     return c.json({ ok: true, servidor: Date.now() })
   })
+
+  // Logística: los teléfonos de cada jornada y el código (telefonos.ts).
+  registrarTelefonos(app, ctx)
 
   if (!process.env.VITEST) iniciarVigilanteChofer(ctx)
 }
