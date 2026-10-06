@@ -172,7 +172,9 @@ bash scripts/deploy.sh
 ```
 
 Antes de cambiar de versión hace un `pg_dump` (`/mnt/datos/tms/respaldos/deploy-<fecha>.dump`). Las pestañas abiertas
-siguen andando (se conservan los archivos de la versión anterior de la última semana). Si la versión nueva no
+siguen andando: `scripts/conservar-assets.sh` copia a la versión nueva **todos** los archivos de la que estaba en uso
+(sin importar cuándo se compiló) y los heredados de versiones anteriores durante una semana; si igual falta uno (una
+pestaña abierta hace semanas), la web se recarga sola una vez y queda en la versión nueva. Si la versión nueva no
 arranca en 60 s, **vuelve sola a la anterior** y muestra las últimas líneas del log. La base no se restaura sola
 (las migraciones suman tablas y columnas; la versión anterior anda igual): el comando para volverla atrás queda
 impreso.

@@ -37,7 +37,7 @@ fi
 T="$(mktemp -d)"
 printf '%s\n' "$VERSION" >"$T/VERSION"
 PKG="$T/tms-app.tgz"
-tar -czf "$PKG" dist dist-server server/db/migrations package.json package-lock.json -C "$T" VERSION
+tar -czf "$PKG" dist dist-server server/db/migrations package.json package-lock.json scripts/conservar-assets.sh -C "$T" VERSION
 echo "› Subiendo ($(du -h "$PKG" | cut -f1))…"
 scp -q -i "$KEY" -o BatchMode=yes "$PKG" "$HOST:/tmp/tms-app.tgz"
 rm -rf "$T"
@@ -76,11 +76,9 @@ sudo -n rm -rf $R/app.new $R/app.old
 sudo -n install -d -o tms -g tms $R/app.new
 sudo -n tar -xzf /tmp/tms-app.tgz -C $R/app.new
 rm -f /tmp/tms-app.tgz
-# Las pestañas abiertas desde antes del deploy siguen pidiendo los archivos de la versión anterior (/assets con hash):
-# se conservan los de la última semana para que no den 404.
-if [ -d $R/app/dist/assets ]; then
-  sudo -n find $R/app/dist/assets -maxdepth 1 -type f -mtime -7 -exec cp -np {} $R/app.new/dist/assets/ \;
-fi
+# Las pestañas abiertas desde antes del deploy siguen pidiendo los archivos de la versión en uso (/assets con hash):
+# se conservan todos (y los heredados de antes, una semana) para que no den 404 al cambiar de sección.
+sudo -n bash $R/app.new/scripts/conservar-assets.sh $R/app $R/app.new 7
 sudo -n chown -R tms:tms $R/app.new
 cd $R/app.new
 sudo -n -u tms env HOME=$R PATH=$R/node/bin:/usr/bin:/bin npm ci --omit=dev --no-audit --no-fund --loglevel=error
