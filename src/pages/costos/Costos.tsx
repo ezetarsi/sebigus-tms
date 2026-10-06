@@ -10,7 +10,8 @@ import { AlertTriangle, ArrowDownToLine, Boxes, Calculator, Clock, FileSpreadshe
 import { motion } from 'motion/react'
 import { useRef, useState, type ReactNode } from 'react'
 import { cn } from '@/lib/cn'
-import { duracion, entero, fechaBA, numero, pct, pesos, pesosCorto } from '@/lib/formato'
+import { duracion, entero, numero, pct, pesos, pesosCorto } from '@/lib/formato'
+import { hoyBA } from '@/lib/reloj'
 import { useDatos } from '@/lib/useDatos'
 import { useVivo } from '@/lib/vivo'
 import { Boton } from '@/ui/Boton'
@@ -40,7 +41,7 @@ function leerGuardado(hoy: string): Guardado {
 }
 
 export function Costos() {
-  const hoy = fechaBA()
+  const hoy = hoyBA()
   const [f, setF] = useState<Guardado>(() => leerGuardado(hoy))
   const [abierta, setAbierta] = useState<number | null>(null)
   const [filtroTabla, setFiltroTabla] = useState<Filtro>('todas')
@@ -314,7 +315,7 @@ function Tarjeta({ etiqueta, icono, valor, pie, children, className, ayuda, i = 
 
 function Tarjetas({ d }: { d: ResumenCostos }) {
   const t = d.totales
-  const hoy = fechaBA()
+  const hoy = hoyBA()
   const serie = serieVisible(d, hoy).filter((p) => p.jornadas)
   const porBultoDia = serie.map((p) => (p.bultos > 0 ? p.total / p.bultos : null))
   const r = t.regreso

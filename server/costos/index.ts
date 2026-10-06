@@ -19,7 +19,7 @@ import type { AppEnv, Contexto } from '../contexto'
 import { destinos, eventos, gastos, jornadas, odooHojasRuta, odooHojasRutaLineas, paradas, pedidos, planes, vehiculos } from '../db/schema'
 import { leerParametros } from '../parametros'
 import { ultimaLectura } from '../odoo/sincronizar'
-import { enSegundoPlano, seEstaCerrando } from '../trabajos'
+import { enSegundoPlano, seEstaCerrando, unaPorBase } from '../trabajos'
 import { deHhmm, fechaBA, hhmm, instanteBA } from '../../shared/tiempo'
 import { AREAS, rangoTemporada, type Agrupacion, type Area, type FilaCosto, type Grupo, type ResumenCostos } from '../../shared/costos'
 import { filasDeCostos, type FiltroCostos } from './consultas'
@@ -90,31 +90,27 @@ export async function resumenCostos(ctx: Contexto, f: FiltroCostos & { por?: Agr
 
 // ───────────────────────────── Historia de Odoo ─────────────────────────────
 
-let importando: Promise<ResumenHistoria | null> | null = null
+/** Una importación a la vez por base (la real y la de la demo, cada una la suya). */
+const importando = new WeakMap<object, Promise<ResumenHistoria | null>>()
 
 /**
  * Después de cada sincronización: importa las citaciones despachadas de la última lectura de Odoo y
  * estima en segundo plano el regreso al depósito de las nuevas.
  */
 export function importarHistoria(ctx: Contexto): Promise<ResumenHistoria | null> {
-  importando ??= (async () => {
-    try {
-      const lectura = ultimaLectura.get(ctx.odoo) ?? (ctx.odoo.modo === 'apagado' ? null : await ctx.odoo.leer())
-      if (!lectura || !lectura.citaciones.length) return null
-      const r = await importarHistoriaOdoo(ctx.database.db, lectura, await leerParametros(ctx.database.db))
-      if (r.nuevas || r.quitadas) ctx.log.info(`Costos: ${r.nuevas} citación(es) nueva(s) de Odoo, ${r.actualizadas} actualizada(s), ${r.conDudas} con datos dudosos (${r.ms} ms)`)
-      ctx.bus.publicar({ canal: 'costos', tipo: 'historia-importada', datos: r })
-      enSegundoPlano(
-        ctx,
-        'Costos: estimando regresos',
-        estimarRegresos(ctx).then((n) => n && ctx.bus.publicar({ canal: 'costos', tipo: 'regresos-estimados', datos: { jornadas: n } })),
-      )
-      return r
-    } finally {
-      importando = null
-    }
-  })()
-  return importando
+  return unaPorBase(importando, ctx.database, async () => {
+    const lectura = ultimaLectura.get(ctx.odoo) ?? (ctx.odoo.modo === 'apagado' ? null : await ctx.odoo.leer())
+    if (!lectura || !lectura.citaciones.length) return null
+    const r = await importarHistoriaOdoo(ctx.database.db, lectura, await leerParametros(ctx.database.db))
+    if (r.nuevas || r.quitadas) ctx.log.info(`Costos: ${r.nuevas} citación(es) nueva(s) de Odoo, ${r.actualizadas} actualizada(s), ${r.conDudas} con datos dudosos (${r.ms} ms)`)
+    ctx.bus.publicar({ canal: 'costos', tipo: 'historia-importada', datos: r })
+    enSegundoPlano(
+      ctx,
+      'Costos: estimando regresos',
+      estimarRegresos(ctx).then((n) => n && ctx.bus.publicar({ canal: 'costos', tipo: 'regresos-estimados', datos: { jornadas: n } })),
+    )
+    return r
+  })
 }
 
 // ───────────────────────────── Planilla ─────────────────────────────

@@ -76,11 +76,11 @@ export class ErrorTelefonos extends Error {
 }
 
 /** Código nuevo para una jornada viva: el anterior deja de servir y todos los teléfonos quedan desconectados. */
-export async function cambiarCodigo(db: Db, jornadaId: number, usuarioId: number | null): Promise<{ codigo: string; desconectados: number; estado: string }> {
+export async function cambiarCodigo(db: Db, jornadaId: number, usuarioId: number | null, demo = false): Promise<{ codigo: string; desconectados: number; estado: string }> {
   const [j] = await db.select({ estado: jornadas.estado }).from(jornadas).where(eq(jornadas.id, jornadaId))
   if (!j) throw new ErrorTelefonos(404, 'No existe esa jornada.')
   if (j.estado !== 'confirmada' && j.estado !== 'en_curso') throw new ErrorTelefonos(409, 'El código sólo se cambia en una jornada confirmada o en curso.')
-  const codigo = await nuevoCodigoJornada(db)
+  const codigo = await nuevoCodigoJornada(db, demo)
   await db.update(jornadas).set({ codigo }).where(eq(jornadas.id, jornadaId))
   await db.insert(eventos).values({ usuarioId, jornadaId, tipo: 'chofer.codigo_nuevo', entidad: 'jornada', entidadId: String(jornadaId), datos: {} })
   const desconectados = await desconectarTelefonos(db, jornadaId, usuarioId, undefined, 'codigo_nuevo')
@@ -110,7 +110,7 @@ export function registrarTelefonos(app: Hono<AppEnv>, ctx: Contexto): void {
     const id = jornadaDe(c.req.param('id'))
     if (id == null) return c.json({ error: 'Jornada inválida' }, 400)
     try {
-      const r = await cambiarCodigo(db, id, c.get('usuario')!.id)
+      const r = await cambiarCodigo(db, id, c.get('usuario')!.id, ctx.esDemo)
       // En vivo vuelve a leer la jornada (y muestra el código nuevo).
       ctx.bus.publicar({ canal: 'vivo', tipo: 'jornada', datos: { jornadaId: id, estado: r.estado, ts: new Date().toISOString() } })
       return c.json({ codigo: r.codigo, desconectados: r.desconectados })

@@ -20,7 +20,7 @@ import { toast } from 'sonner'
 import type { JornadaPlan } from '@shared/optimizador/tipos'
 import { contextoEvaluacion, evaluarAsignacionDia, resumir, vuelveAlDeposito } from '@shared/planes/armar'
 import type { GeometriaVuelta, MatrizPlan, ResumenPlan } from '@shared/planes/tipos'
-import { fechaBA } from '@shared/tiempo'
+import { hoyBA } from '@/lib/reloj'
 import { api } from '@/lib/api'
 import { ID_PESTANA, useVivo } from '@/lib/vivo'
 import { claveDibujo, estadoTiempos, firmaPuntos, leerClaveVuelta, matrizVigente, planesDesactualizados, planesGuardados, reintentarTiempos, ubicaciones, type EstadoMatriz, type FirmaPuntos, type Ubicacion } from './modelo'
@@ -265,7 +265,7 @@ export function usePlan(fecha: string, { puedeEditar = false }: { puedeEditar?: 
   // coincidiera, no insiste).
   const recalculadoCon = useRef<MatrizPlan | null>(null)
   useEffect(() => {
-    if (!puedeEditar || !dia || dia.plan.estado !== 'borrador' || dia.plan.fecha < fechaBA()) return
+    if (!puedeEditar || !dia || dia.plan.estado !== 'borrador' || dia.plan.fecha < hoyBA()) return
     if (!matriz || matriz.estimada || recalculadoCon.current === matriz || !matrizVigente(matriz, firmaMatriz.current, firmaPuntos(dia))) return
     if (propuesta || conflicto || guardado !== 'guardado') return
     if (!planesDesactualizados(planesGuardados(dia, vista), planes).length) return

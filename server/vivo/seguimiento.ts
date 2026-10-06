@@ -14,7 +14,7 @@
  */
 import { and, asc, eq, inArray, notInArray, sql } from 'drizzle-orm'
 import { z } from 'zod'
-import type { Contexto } from '../contexto'
+import { ahoraDe, type Contexto } from '../contexto'
 import { config as tablaConfig, depositos, destinos, hitos, jornadas, latidos, paradas, pedidos, planes, posiciones } from '../db/schema'
 import { atencionEstimada, leerParametros, type Parametros } from '../parametros'
 import { enSegundoPlano, seEstaCerrando } from '../trabajos'
@@ -257,6 +257,8 @@ export class Seguimiento {
     const espera = Math.max(0, this.intervaloMs - (Date.now() - c.ultimoAnalisis))
     c.timer = setTimeout(() => {
       c.timer = null
+      // Apagándose (el servidor, o la base de la demo al reiniciarla): no se empieza contra una base que se cierra.
+      if (seEstaCerrando(this.ctx)) return
       enSegundoPlano(this.ctx, `Seguimiento de la jornada ${jornadaId}`, this.analizar(jornadaId))
     }, espera)
     c.timer.unref?.()
@@ -283,8 +285,13 @@ export class Seguimiento {
     return this.caches.get(jornadaId)?.ruta ?? null
   }
 
+  /** La hora del contexto (la de la demo, acelerada, en su base). */
+  private ahora(): number {
+    return ahoraDe(this.ctx).getTime()
+  }
+
   /** Analiza ya (los tests y el vigilante lo llaman directo). */
-  async analizar(jornadaId: number, ahora = Date.now()): Promise<ResumenSeguimiento | null> {
+  async analizar(jornadaId: number, ahora = this.ahora()): Promise<ResumenSeguimiento | null> {
     const c = this.cache(jornadaId)
     if (c.corriendo) {
       c.otraVez = true
@@ -492,7 +499,7 @@ export class Seguimiento {
    * sin aparecer, así no se vuelve a avisar cada vez que el valor cruza el umbral (y sigue siendo la
    * misma, con el mismo "desde").
    */
-  publicarAlertas(jornadaId: number, alertas: AlertaVivo[], ahora = Date.now()) {
+  publicarAlertas(jornadaId: number, alertas: AlertaVivo[], ahora = this.ahora()) {
     const vistas = new Set<string>()
     for (const a of alertas) {
       vistas.add(a.clave)
@@ -602,7 +609,7 @@ export class Seguimiento {
         if (d < 30) break
       }
       const c = this.cache(id)
-      c.ruta = { calculado: Date.now(), clave, origen: pos, geometria, acum, idxPrimera, segundos }
+      c.ruta = { calculado: this.ahora(), clave, origen: pos, geometria, acum, idxPrimera, segundos }
       this.ctx.bus.publicar({ canal: 'vivo', tipo: 'ruta-viva', datos: { jornadaId: id, geometria, origen: pos } })
       this.programar(id)
     })

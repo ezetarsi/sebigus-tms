@@ -9,7 +9,7 @@
  */
 import { and, asc, eq, gt, gte, inArray, isNotNull, lt, lte, max, min, ne, notInArray, sql } from 'drizzle-orm'
 import { revocarDispositivos } from '../auth'
-import type { ChoferSesion, Contexto } from '../contexto'
+import { ahoraDe, type ChoferSesion, type Contexto } from '../contexto'
 import type { Db, Executor, Tx } from '../db/client'
 import { depositos, destinos, dispositivos, eventos, gastos, jornadas, latidos, operacionesChofer, paradas, pedidos, planes, posiciones, transportistas, vehiculos } from '../db/schema'
 import { seguimiento } from '../vivo/seguimiento'
@@ -365,7 +365,7 @@ export async function procesarOperacion(
   sesion: Pick<ChoferSesion, 'desfaseMs'> = {},
 ): Promise<ResultadoOp> {
   const db = ctx.database.db
-  const ts = horaDispositivo(op.ts, Date.now(), sesion.desfaseMs ?? null)
+  const ts = horaDispositivo(op.ts, ahoraDe(ctx).getTime(), sesion.desfaseMs ?? null)
   const paradaId = 'paradaId' in op ? op.paradaId : null
   const ef: Efectos = { paradas: [], odooParadas: [], cerrarOdoo: false }
 
@@ -759,7 +759,7 @@ export async function guardarPosiciones(
   sesion: SesionTelefono = {},
 ): Promise<{ recibidas: number; nuevas: number; despues: number; atipicas: number }> {
   const db = ctx.database.db
-  const ahora = Date.now()
+  const ahora = ahoraDe(ctx).getTime()
   const dispositivo = dispositivoDeSesion(sesion)
   const corregido = corregirHorasDelLote(
     lote.filter((p) => Number.isFinite(p.lat) && Number.isFinite(p.lng) && Math.abs(p.lat) <= 90 && Math.abs(p.lng) <= 180 && !(p.lat === 0 && p.lng === 0)),
@@ -794,6 +794,8 @@ export async function guardarPosiciones(
         rumbo: p.rumbo ?? null,
         bateria: p.bateria ?? null,
         dispositivo,
+        // Con el reloj del contexto (el de la demo, acelerado), cuándo llegó es la hora de ese reloj; si no, la de la base.
+        ...(ctx.reloj ? { recibido: new Date(ahora) } : {}),
       })),
     )
     .onConflictDoNothing()
@@ -850,11 +852,11 @@ export async function guardarLatido(
   sesion: SesionTelefono = {},
 ) {
   if (sesion.revocado) throw new ErrorChofer(410, 'Tu jornada terminó: el teléfono ya no la sigue.')
-  const ahora = Date.now()
+  const ahora = ahoraDe(ctx).getTime()
   const dispositivo = dispositivoDeSesion(sesion)
   const desfase = sesion.tokenHash ? await medirDesfase(ctx.database.db, sesion.tokenHash, l.ts, ahora) : null
   const ts = horaDispositivo(l.ts, ahora, desfase)
-  await ctx.database.db.insert(latidos).values({ jornadaId, ts, bateria: l.bateria ?? null, cargando: l.cargando ?? null, red: l.red ?? null, gps: l.gps ?? null, primerPlano: l.primerPlano ?? null, app: l.app ?? null, version: l.version ?? null, dispositivo })
+  await ctx.database.db.insert(latidos).values({ jornadaId, ts, bateria: l.bateria ?? null, cargando: l.cargando ?? null, red: l.red ?? null, gps: l.gps ?? null, primerPlano: l.primerPlano ?? null, app: l.app ?? null, version: l.version ?? null, dispositivo, ...(ctx.reloj ? { recibido: new Date(ahora) } : {}) })
   const datos = { jornadaId, ts: ts.toISOString(), bateria: l.bateria ?? null, cargando: l.cargando ?? null, red: l.red ?? null, gps: l.gps ?? null, primerPlano: l.primerPlano ?? null, app: l.app ?? null }
   // Al mapa, sólo el del celular que se sigue (con dos, la batería no salta entre uno y otro).
   if (seguimiento(ctx).esPrincipal(jornadaId, dispositivo)) ctx.bus.publicar({ canal: 'vivo', tipo: 'latido', datos })

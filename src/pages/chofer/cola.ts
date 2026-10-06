@@ -19,6 +19,7 @@
  */
 import { useSyncExternalStore } from 'react'
 import { api, ErrorApi } from '@/lib/api'
+import { ahoraMs } from '@/lib/reloj'
 import { OPS_CON_FOTO, rutaDeOp, type MiJornada, type OpChofer, type PosicionChofer } from '@shared/chofer'
 import { colaActualizar, colaAgregar, colaListar, colaQuitar, type ItemCola } from './almacen'
 import { baseApi, nuevoId } from './conexion'
@@ -185,7 +186,7 @@ export class Cola {
         await colaActualizar(nuevo)
         this.cambiar({ items: this.estado.items.map((x) => (x.seq === nuevo.seq ? nuevo : x)) })
       } else {
-        const op: OpChofer = { tipo: 'posiciones', id: nuevoId(), ts: Date.now(), posiciones: ps }
+        const op: OpChofer = { tipo: 'posiciones', id: nuevoId(), ts: ahoraMs(), posiciones: ps }
         const item = await colaAgregar({ jornadaId: de.jornadaId, token: de.token, op, foto: null, creado: Date.now(), intentos: 0 })
         this.cambiar({ items: [...this.estado.items, item] })
       }

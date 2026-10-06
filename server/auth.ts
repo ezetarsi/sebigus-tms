@@ -14,7 +14,7 @@ import { CIERRE_DEL_DIA_MIN } from '../shared/chofer'
 import { fechaBA } from '../shared/tiempo'
 import type { Db, Executor } from './db/client'
 import { dispositivos, jornadas, planes, sesiones, usuarios, type Rol } from './db/schema'
-import type { AppEnv, ChoferSesion, Contexto, UsuarioSesion } from './contexto'
+import { ahoraDe, type AppEnv, type ChoferSesion, type Contexto, type UsuarioSesion } from './contexto'
 import { getDummyHash, hashPassword, verifyPassword } from './passwords'
 
 export const COOKIE = 'tms_sesion'
@@ -22,6 +22,12 @@ const DURACION_SESION_MS = 30 * 24 * 60 * 60 * 1000
 const DURACION_DISPOSITIVO_MS = 36 * 60 * 60 * 1000
 
 export const hashToken = (t: string) => createHash('sha256').update(t).digest('hex')
+
+/**
+ * Los tokens de los teléfonos de las jornadas del modo demo empiezan con esto ('~' no sale en base64url: un token real
+ * nunca lo tiene). Con eso el despachador (server/demo) manda /api/chofer/* a la base de la demo.
+ */
+export const PREFIJO_TOKEN_DEMO = 'demo~'
 
 function nuevoToken(): string {
   return randomBytes(32).toString('base64url')
@@ -83,7 +89,8 @@ export async function usuarioDeCookie(db: Db, token: string | undefined): Promis
 export function cargarIdentidad(ctx: Contexto): MiddlewareHandler<AppEnv> {
   return async (c, next) => {
     const db = ctx.database.db
-    const u = await usuarioDeCookie(db, getCookie(c, COOKIE))
+    // La base de la demo no tiene sesiones: al usuario lo autenticó la app real (server/demo/despachador.ts).
+    const u = ctx.identidad ? ctx.identidad.deLaPeticion(c) : await usuarioDeCookie(db, getCookie(c, COOKIE))
     if (u) c.set('usuario', u)
     const auth = c.req.header('authorization')
     if (auth?.startsWith('Chofer ')) {
@@ -97,7 +104,8 @@ export function cargarIdentidad(ctx: Contexto): MiddlewareHandler<AppEnv> {
       if (chofer) {
         c.set('chofer', { ...chofer, tokenHash })
         // Sin await: no frena la petición por actualizar "visto por última vez" (un teléfono de una jornada cerrada no cuenta).
-        if (!chofer.revocado) void db.update(dispositivos).set({ ultimo: new Date() }).where(eq(dispositivos.tokenHash, tokenHash)).catch(() => {})
+        // Con la hora del contexto: en la demo, la de su reloj (con la que En vivo mide el último contacto).
+        if (!chofer.revocado) void db.update(dispositivos).set({ ultimo: ahoraDe(ctx) }).where(eq(dispositivos.tokenHash, tokenHash)).catch(() => {})
       }
     }
     await next()
@@ -195,10 +203,13 @@ export function requiereChofer(): MiddlewareHandler<AppEnv> {
   }
 }
 
-/** Código de 6 dígitos único entre las jornadas que tienen código. */
-export async function nuevoCodigoJornada(db: Db): Promise<string> {
+/**
+ * Código de 6 dígitos único entre las jornadas que tienen código. Los de la base del modo demo empiezan con 9 y los
+ * reales nunca (100000–899999): así el despachador sabe a qué base va el ingreso del chofer.
+ */
+export async function nuevoCodigoJornada(db: Db, demo = false): Promise<string> {
   for (let i = 0; i < 50; i++) {
-    const codigo = String(randomInt(100000, 1000000))
+    const codigo = String(demo ? randomInt(900000, 1000000) : randomInt(100000, 900000))
     const [ya] = await db.select({ id: jornadas.id }).from(jornadas).where(eq(jornadas.codigo, codigo))
     if (!ya) return codigo
   }
@@ -419,7 +430,7 @@ export function registrarAuth(app: Hono<AppEnv>, ctx: Contexto): void {
         .set({ choferNombre: nombre })
         .where(otro ? and(eq(jornadas.id, j.id), isNull(jornadas.choferNombre)) : eq(jornadas.id, j.id))
     }
-    const token = nuevoToken()
+    const token = ctx.esDemo ? PREFIJO_TOKEN_DEMO + nuevoToken() : nuevoToken()
     await db.insert(dispositivos).values({
       tokenHash: hashToken(token),
       jornadaId: j.id,

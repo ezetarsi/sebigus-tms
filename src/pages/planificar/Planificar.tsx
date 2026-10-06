@@ -27,6 +27,7 @@ import { fechaBA, minutoBA } from '@shared/tiempo'
 import type { ModoSugerir, PedidoPlan, PlanDia, Propuesta, ResultadoConfirmar } from '@shared/planes/tipos'
 import { patch, post } from '@/lib/api'
 import { useSesion } from '@/lib/auth'
+import { ahora as ahoraPantalla, hoyBA } from '@/lib/reloj'
 import { cn } from '@/lib/cn'
 import { duracion, entero, fechaCorta } from '@/lib/formato'
 import { CapaZona, useZona } from '@/mapa/CapaZona'
@@ -68,8 +69,8 @@ function medir(): boolean {
 const IZQ = 372
 const MARGEN = 12
 
-/** Hoy; pasado el mediodía, el próximo día hábil (se planifica el día siguiente). */
-export function fechaPorDefecto(ahora = new Date()): string {
+/** Hoy; pasado el mediodía, el próximo día hábil (se planifica el día siguiente). Con el modo demo, el hoy de la demo. */
+export function fechaPorDefecto(ahora = ahoraPantalla()): string {
   const hoy = fechaBA(ahora)
   if (minutoBA(ahora) < 13 * 60) return hoy
   return proximoHabil(hoy, 1)
@@ -819,7 +820,7 @@ function Encabezado({
   alLeerOdoo?: () => void
   alVerConflicto: () => void
 }) {
-  const hoy = fechaBA()
+  const hoy = hoyBA()
   const relativo = fecha === hoy ? 'hoy' : fecha === proximoHabil(hoy, 1) ? 'próximo hábil' : fecha < hoy ? 'pasado' : null
   const estado = dia?.plan.estado
   return (

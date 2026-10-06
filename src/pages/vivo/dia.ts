@@ -4,7 +4,7 @@
  * muestra siempre hoy.
  */
 import { useEffect, useState } from 'react'
-import { fechaBA } from '@shared/tiempo'
+import { hoyBA } from '@/lib/reloj'
 
 /** La fecha en pantalla: la elegida a mano o, si no, hoy. En la pantalla de control, siempre hoy. */
 export function fechaVisible(elegida: string | null, hoy: string, control: boolean): string {
@@ -16,12 +16,12 @@ export function eleccionFecha(valor: string, hoy: string): string | null {
   return !valor || valor === hoy ? null : valor
 }
 
-/** Hoy en Buenos Aires, que cambia solo a la medianoche. */
+/** Hoy en Buenos Aires, que cambia solo a la medianoche (con el modo demo, el hoy de la demo). */
 export function useHoy(cadaMs = 30_000): string {
-  const [hoy, setHoy] = useState(() => fechaBA())
+  const [hoy, setHoy] = useState(() => hoyBA())
   useEffect(() => {
-    const t = setInterval(() => setHoy(fechaBA()), cadaMs)
-    const alVolver = () => document.visibilityState === 'visible' && setHoy(fechaBA())
+    const t = setInterval(() => setHoy(hoyBA()), cadaMs)
+    const alVolver = () => document.visibilityState === 'visible' && setHoy(hoyBA())
     document.addEventListener('visibilitychange', alVolver)
     return () => {
       clearInterval(t)

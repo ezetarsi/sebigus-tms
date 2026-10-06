@@ -19,13 +19,14 @@ import { dentroDeAmba, normalizarClave } from '../geo/geocodificador'
 import { esEstimada } from '../geo/motores'
 import type { LatLng } from '../geo/tipos'
 import { leerParametros } from '../parametros'
-import { seEstaCerrando } from '../trabajos'
+import { seEstaCerrando, unaPorBase } from '../trabajos'
 import { factorTrafico } from '../../shared/optimizador/evaluar'
 import { deHoraOdoo } from '../../shared/tiempo'
 import type { PuntoParada, RegresoEstimado } from '../../shared/costos'
 import { claveDireccion } from './consultas'
 
-let corriendo: Promise<number> | null = null
+/** Una estimación a la vez por base (la real y la de la demo, cada una la suya). */
+const corriendo = new WeakMap<object, Promise<number>>()
 
 export async function depositoPrincipal(db: Executor) {
   const [d] = await db.select().from(depositos).orderBy(desc(depositos.principal), depositos.id).limit(1)
@@ -120,14 +121,7 @@ export function fueraDelRecorrido(deposito: LatLng, puntos: Punto[]): boolean[] 
 
 /** Estima (o recalcula) el regreso de las jornadas de Odoo que no lo tienen al día. Devuelve cuántas calculó. */
 export function estimarRegresos(ctx: Contexto, opciones: { geocodificar?: boolean } = {}): Promise<number> {
-  corriendo ??= (async () => {
-    try {
-      return await estimar(ctx, opciones.geocodificar ?? true)
-    } finally {
-      corriendo = null
-    }
-  })()
-  return corriendo
+  return unaPorBase(corriendo, ctx.database, () => estimar(ctx, opciones.geocodificar ?? true))
 }
 
 async function estimar(ctx: Contexto, geocodificar: boolean): Promise<number> {

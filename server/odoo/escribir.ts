@@ -17,7 +17,7 @@ import { fechaBA, minutoBA } from '../../shared/tiempo'
 import type { Contexto } from '../contexto'
 import { destinos, eventos, gastos, jornadas, paradas, pedidos, planes, transportistas, vehiculos } from '../db/schema'
 import { citacionDelError, ErrorOdooDefinitivo } from './escrituraRpc'
-import type { JornadaParaOdoo, RemitoParaOdoo } from './tipos'
+import type { JornadaParaOdoo, OdooTms, RemitoParaOdoo } from './tipos'
 
 /**
  * `reintentar`: hay que volver a intentarlo más tarde (`caido`: porque Odoo falló —caído, timeout, clave vencida—; si
@@ -56,17 +56,23 @@ const mensaje = (err: unknown) => String((err as Error)?.message ?? err)
  * Lo que se está escribiendo en Odoo de cada plan: una cosa a la vez por plan. Dos clics seguidos en "Confirmar"
  * esperan la misma escritura (no crean dos citaciones); una cancelación de camiones sacados espera a lo anterior.
  */
-const enCurso = new Map<number, { tipo: 'plan' | 'cancelaciones'; tarea: Promise<ResultadoOdoo> }>()
+type EnCurso = Map<number, { tipo: 'plan' | 'cancelaciones'; tarea: Promise<ResultadoOdoo> }>
+/** Por Odoo (el real y el del modo demo tienen cada uno sus planes: el plan 5 de uno no es el 5 del otro). */
+const enCurso = new Map<OdooTms, EnCurso>()
 
-function enFila(planId: number, tipo: 'plan' | 'cancelaciones', hacer: () => Promise<ResultadoOdoo>): Promise<ResultadoOdoo> {
-  const previa = enCurso.get(planId)
+function enFila(odoo: OdooTms, planId: number, tipo: 'plan' | 'cancelaciones', hacer: () => Promise<ResultadoOdoo>): Promise<ResultadoOdoo> {
+  let delOdoo = enCurso.get(odoo)
+  if (!delOdoo) enCurso.set(odoo, (delOdoo = new Map()))
+  const fila = delOdoo
+  const previa = fila.get(planId)
   if (previa && previa.tipo === tipo) return previa.tarea
   const tarea = (previa?.tarea ?? Promise.resolve()).catch(() => undefined).then(hacer)
   const registro = { tipo, tarea }
-  enCurso.set(planId, registro)
+  fila.set(planId, registro)
   void tarea
     .finally(() => {
-      if (enCurso.get(planId) === registro) enCurso.delete(planId)
+      if (fila.get(planId) === registro) fila.delete(planId)
+      if (!fila.size && enCurso.get(odoo) === fila) enCurso.delete(odoo)
     })
     .catch(() => undefined)
   return tarea
@@ -74,17 +80,19 @@ function enFila(planId: number, tipo: 'plan' | 'cancelaciones', hacer: () => Pro
 
 /**
  * ¿Se está escribiendo ese plan en Odoo? Mientras tanto el plan no vuelve a borrador (planes/confirmar.ts): la
- * escritura en curso leyó el plan al empezar, y lo que se cambie en el medio no le llegaría a Odoo.
+ * escritura en curso leyó el plan al empezar, y lo que se cambie en el medio no le llegaría a Odoo. Sin `odoo`, en
+ * cualquiera.
  */
-export function escribiendoEnOdoo(planId: number): boolean {
-  return enCurso.has(planId)
+export function escribiendoEnOdoo(planId: number, odoo?: OdooTms): boolean {
+  if (odoo) return enCurso.get(odoo)?.has(planId) ?? false
+  return [...enCurso.values()].some((m) => m.has(planId))
 }
 
 /** Al confirmar el plan: una citación por jornada y su hoja de ruta. */
 export async function escribirPlanEnOdoo(ctx: Contexto, planId: number): Promise<ResultadoOdoo> {
   const motivo = apagada(ctx)
   if (motivo) return { escrito: false, motivo }
-  return enFila(planId, 'plan', () => escribirPlan(ctx, planId))
+  return enFila(ctx.odoo, planId, 'plan', () => escribirPlan(ctx, planId))
 }
 
 /**
@@ -95,7 +103,7 @@ export async function escribirPlanEnOdoo(ctx: Contexto, planId: number): Promise
 export async function cancelarSacadosEnOdoo(ctx: Contexto, planId: number): Promise<ResultadoOdoo> {
   const motivo = apagada(ctx)
   if (motivo) return { escrito: false, motivo }
-  return enFila(planId, 'cancelaciones', async () => {
+  return enFila(ctx.odoo, planId, 'cancelaciones', async () => {
     const filas = await ctx.database.db
       .select({ jornada: jornadas, vehiculo: vehiculos.nombre })
       .from(jornadas)

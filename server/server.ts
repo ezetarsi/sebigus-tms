@@ -13,6 +13,8 @@ import type { Config } from './config'
 import type { Contexto } from './contexto'
 import { openDatabase, type Database } from './db/client'
 import { depositos, pedidos } from './db/schema'
+import { crearDespachador } from './demo/despachador'
+import { ModoDemo } from './demo/modo'
 import { GeocodificadorEncadenado } from './geo/geocodificador'
 import { MotorDistancia, MotorOsrm, OSRM_DEMO } from './geo/motores'
 import { repasarAlArrancar } from './geo/ubicar'
@@ -97,9 +99,16 @@ export async function startServer({ config, log }: { config: Config; log: Logger
   const zona = await marcarZona(database.db)
   if (zona.cambiados) log.info(`Zona de reparto: ${zona.fuera} destinos fuera (${zona.cambiados} recalculados).`)
 
+  // El modo demo (server/demo): su base se abre recién cuando alguien lo prende. El despachador manda a su app lo de
+  // las sesiones que lo tienen prendido (y la app del chofer de sus jornadas); lo demás, a la real.
+  const demo = new ModoDemo({ real: ctx, dir: path.join(config.dataDir, 'demo') })
+  ctx.demo = demo
+  await demo.iniciar()
+
   const app = crearApp(ctx)
+  const despachar = crearDespachador(app, demo)
   const server = await new Promise<ReturnType<typeof serve>>((resolve, reject) => {
-    const s = serve({ fetch: app.fetch, port: config.port, hostname: config.host }, () => resolve(s))
+    const s = serve({ fetch: despachar, port: config.port, hostname: config.host }, () => resolve(s))
     s.once('error', reject)
   })
 
@@ -125,8 +134,10 @@ export async function startServer({ config, log }: { config: Config; log: Logger
       pararRepaso()
       // 1. No empieza nada nuevo: lo que llegue recibe 503 y los trabajos largos cortan en el próximo paso.
       trabajos.cerrar()
-      // 2. Los streams de /api/vivo no terminan solos (son de una pestaña abierta): se cortan ya.
+      // 2. Los streams de /api/vivo no terminan solos (son de una pestaña abierta): se cortan ya. La demo cierra lo suyo
+      //    (su simulador, sus pedidos y su base) en paralelo, antes que la base real (su identidad se mira en ésta).
       cortarVivo(ctx)
+      const cierreDemo = demo.cerrar().catch((err) => log.error('Cerrando la demo', err))
       // 3. Los pedidos en curso terminan (confirmar un plan escribe en Odoo y después guarda los ids):
       //    se esperan sus handlers, aunque el cliente ya se haya ido. Las conexiones que van quedando
       //    libres se cierran enseguida; sólo al vencer el plazo se corta lo que siga abierto.
@@ -142,6 +153,7 @@ export async function startServer({ config, log }: { config: Config; log: Logger
       // 4. Los trabajos en segundo plano (y los que lanzaron los pedidos de recién).
       const trabajosSinTerminar = await trabajos.esperarTrabajos(t0 + PLAZOS_CIERRE.totalMs)
       if (trabajosSinTerminar) log.warn(`Cierro con ${trabajosSinTerminar} trabajo(s) en segundo plano sin terminar: siguen en el próximo arranque.`)
+      await cierreDemo
       await database.close()
     },
   }

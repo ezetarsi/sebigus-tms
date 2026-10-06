@@ -11,6 +11,7 @@ import { CheckCircle2, Clock, CloudOff, Flag, Loader2, Menu, Package, Play, Refr
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { AnimatePresence, motion } from 'motion/react'
 import { cn } from '@/lib/cn'
+import { ahoraMs } from '@/lib/reloj'
 import './chofer.css'
 import { entero } from '@/lib/formato'
 import { duracion, hhmm } from '@shared/tiempo'
@@ -27,6 +28,7 @@ import { MapaRuta } from './MapaRuta'
 import { pesosExactos } from './numeros'
 import { esNativo, Rastreo } from './nativo'
 import { PantallaCodigo } from './PantallaCodigo'
+import { esTokenDemo, useRelojDemoChofer } from './relojDemo'
 import { registrarSinSenal } from './sinSenal'
 import { fmtBultos, horaDe, TarjetaDeposito, TarjetaParada } from './TarjetaParada'
 import { BotonGrande, Hoja, vibrar } from './ui'
@@ -150,7 +152,9 @@ function PantallaJornada({ sesion, oscuro, alternarTema, alVencer, alSalir }: { 
   const [errorCarga, setErrorCarga] = useState<string | null>(null)
   const [hoja, setHoja] = useState<Hojas>(null)
   const [elegida, setElegida] = useState<number | null>(null)
-  const [ahora, setAhora] = useState(Date.now())
+  const [ahora, setAhora] = useState(ahoraMs)
+  // Con una jornada de la demo, la hora es la del reloj de la demo (relojDemo.ts).
+  useRelojDemoChofer(sesion.token, () => setAhora(ahoraMs()))
   const clave = `jornada:${sesion.jornadaId}`
 
   // La cola: con este token y esta jornada. Lo que el servidor confirma se suma a la copia local.
@@ -208,7 +212,7 @@ function PantallaJornada({ sesion, oscuro, alternarTema, alVencer, alSalir }: { 
   }, [base, esperando, sesion.jornadaId])
   useEffect(() => {
     const t = setInterval(() => document.visibilityState === 'visible' && void recargar(), esperando ? 15_000 : 60_000)
-    const reloj = setInterval(() => setAhora(Date.now()), 30_000)
+    const reloj = setInterval(() => setAhora(ahoraMs()), 30_000)
     return () => {
       clearInterval(t)
       clearInterval(reloj)
@@ -325,6 +329,13 @@ function PantallaJornada({ sesion, oscuro, alternarTema, alVencer, alSalir }: { 
             <Menu className="size-6" />
           </button>
         </div>
+        {/* Una jornada del modo demo (su token lo dice: relojDemo.ts). */}
+        {esTokenDemo(sesion.token) && (
+          <div className="mt-2 flex items-center gap-2 rounded-lg bg-magenta/10 px-2.5 py-1 text-xs font-semibold text-magenta">
+            <span className="confeti h-1 w-6 shrink-0 rounded-full" />
+            MODO DEMO · nada de esto es real
+          </div>
+        )}
         <div className="mt-2.5 flex items-center gap-3">
           <div className="h-3 flex-1 overflow-hidden rounded-full bg-superficie-2" role="progressbar" aria-valuemin={0} aria-valuemax={pr.total} aria-valuenow={pr.cerradas}>
             <div className="flex h-full">
@@ -380,7 +391,7 @@ function PantallaJornada({ sesion, oscuro, alternarTema, alVencer, alSalir }: { 
         {espera ? (
           <TarjetaEspera j={j} alVerRuta={() => setHoja('paradas')} />
         ) : j.estado === 'confirmada' && !pendientes.some((o) => o.tipo === 'iniciar') ? (
-          <TarjetaInicio j={j} alIniciar={() => void hacer({ tipo: 'iniciar', id: nuevoId(), ts: Date.now(), lat: gps.posicion?.lat, lng: gps.posicion?.lng })} alVerRuta={() => setHoja('paradas')} />
+          <TarjetaInicio j={j} alIniciar={() => void hacer({ tipo: 'iniciar', id: nuevoId(), ts: ahoraMs(), lat: gps.posicion?.lat, lng: gps.posicion?.lng })} alVerRuta={() => setHoja('paradas')} />
         ) : todoCerrado ? (
           <TarjetaFinal j={j} alTerminar={() => setHoja('terminar')} />
         ) : actual ? (
@@ -393,7 +404,7 @@ function PantallaJornada({ sesion, oscuro, alternarTema, alVencer, alSalir }: { 
               numero={numeroDe(j, actual.id)}
               total={pr.total}
               ahora={ahora}
-              alLlegar={() => void hacer({ tipo: 'llegue', id: nuevoId(), ts: Date.now(), paradaId: actual.id, lat: gps.posicion?.lat, lng: gps.posicion?.lng, precision: gps.posicion?.precision })}
+              alLlegar={() => void hacer({ tipo: 'llegue', id: nuevoId(), ts: ahoraMs(), paradaId: actual.id, lat: gps.posicion?.lat, lng: gps.posicion?.lng, precision: gps.posicion?.precision })}
               alEntregar={() => abrir('entrega')}
               alNoPude={() => abrir('nopude')}
               cerca={!!gps.posicion && actual.destino.lat != null && actual.destino.lng != null && metrosEntre(gps.posicion, { lat: actual.destino.lat, lng: actual.destino.lng }) < 120}
@@ -426,7 +437,7 @@ function PantallaJornada({ sesion, oscuro, alternarTema, alVencer, alSalir }: { 
         puedeTerminar={j.estado === 'en_curso' && !todoCerrado && !espera}
       />
       <HojaDetalleParada j={j} p={elegidaP} abierta={hoja === 'parada'} alCerrar={cerrar} hacer={hacer} alEntregar={() => abrir('entrega', elegidaP?.id ?? null)} alNoPude={() => abrir('nopude', elegidaP?.id ?? null)} ahora={ahora} />
-      <HojaTerminar j={j} abierta={hoja === 'terminar'} alCerrar={cerrar} alConfirmar={() => void hacer({ tipo: 'terminar', id: nuevoId(), ts: Date.now(), lat: gps.posicion?.lat, lng: gps.posicion?.lng }).then(cerrar)} />
+      <HojaTerminar j={j} abierta={hoja === 'terminar'} alCerrar={cerrar} alConfirmar={() => void hacer({ tipo: 'terminar', id: nuevoId(), ts: ahoraMs(), lat: gps.posicion?.lat, lng: gps.posicion?.lng }).then(cerrar)} />
     </div>
   )
 }
@@ -604,7 +615,7 @@ function HojaDetalleParada({
           numero={numeroDe(j, p.id)}
           total={todasLasParadas(j).length}
           ahora={ahora}
-          alLlegar={() => void hacer({ tipo: 'llegue', id: nuevoId(), ts: Date.now(), paradaId: p.id }).then(alCerrar)}
+          alLlegar={() => void hacer({ tipo: 'llegue', id: nuevoId(), ts: ahoraMs(), paradaId: p.id }).then(alCerrar)}
           alEntregar={alEntregar}
           alNoPude={alNoPude}
         />

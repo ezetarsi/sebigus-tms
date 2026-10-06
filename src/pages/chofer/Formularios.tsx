@@ -6,6 +6,7 @@ import { AnimatePresence, motion } from 'motion/react'
 import { Camera, Check, CheckCircle2, CircleDollarSign, ImagePlus, Minus, Plus, RotateCcw } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { cn } from '@/lib/cn'
+import { ahoraMs } from '@/lib/reloj'
 import { MOTIVOS, TIPOS_GASTO, type GastoChofer, type MotivoNoEntrega, type OpChofer, type ParadaChofer, type TipoGastoChofer } from '@shared/chofer'
 import { cola } from './cola'
 import { nuevoId } from './conexion'
@@ -144,7 +145,7 @@ export function HojaEntrega({ p, abierta, alCerrar, hacer }: { p: ParadaChofer |
     setGuardando(true)
     try {
       await hacer(
-        { tipo: 'entregada', id: nuevoId(), ts: Date.now(), paradaId: p.id, bultosEntregados: valorBultos, receptor: receptor.trim() || null, nota: nota.trim() || null, remitosNoEntregados: [...noEntregados] },
+        { tipo: 'entregada', id: nuevoId(), ts: ahoraMs(), paradaId: p.id, bultosEntregados: valorBultos, receptor: receptor.trim() || null, nota: nota.trim() || null, remitosNoEntregados: [...noEntregados] },
         foto,
       )
       alCerrar()
@@ -267,7 +268,7 @@ export function HojaNoPude({ p, abierta, alCerrar, hacer }: { p: ParadaChofer | 
     if (!motivo || faltaNota) return
     setGuardando(true)
     try {
-      await hacer({ tipo: 'no_entregada', id: nuevoId(), ts: Date.now(), paradaId: p.id, motivo, nota: nota.trim() || null }, foto)
+      await hacer({ tipo: 'no_entregada', id: nuevoId(), ts: ahoraMs(), paradaId: p.id, motivo, nota: nota.trim() || null }, foto)
       alCerrar()
     } finally {
       setGuardando(false)
@@ -348,7 +349,7 @@ export function HojaGastos({ gastos, abierta, alCerrar, hacer }: { gastos: Gasto
     if (!valido) return
     setGuardando(true)
     try {
-      await hacer({ tipo: 'gasto', id: nuevoId(), ts: Date.now(), gasto: tipo, importe: valor, nota: nota.trim() || null }, foto)
+      await hacer({ tipo: 'gasto', id: nuevoId(), ts: ahoraMs(), gasto: tipo, importe: valor, nota: nota.trim() || null }, foto)
       const nombre = TIPOS_GASTO.find((t) => t.id === tipo)?.texto ?? 'Gasto'
       setGuardado({ texto: `${nombre} de ${pesosExactos(valor)}`, sinSenal: !navigator.onLine || cola.actual.sinConexion, n: Date.now() })
       setImporte('')

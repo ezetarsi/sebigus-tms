@@ -8,6 +8,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { toast } from 'sonner'
 import { get } from '@/lib/api'
 import { useDatos } from '@/lib/useDatos'
+import { ahoraMs } from '@/lib/reloj'
 import { useVivo, type EventoVivo } from '@/lib/vivo'
 import type { DetalleJornada, EstadoVivo, JornadaVivo, NivelAlerta, ProximaVivo, ResumenLiviano } from '@shared/chofer'
 import type { HitoSeguimiento, LatidoGps } from '@shared/seguimiento'
@@ -138,7 +139,7 @@ export function useEnVivo(fecha: string) {
       return m
     })
     // Las alertas de cada camión: al día con el estado (resueltas cuando ya no las trae).
-    setVivas((v) => conAlertasDelEstado(v, jornadas, estado?.ahora ?? null))
+    setVivas((v) => conAlertasDelEstado(v, jornadas, estado?.ahora ?? null, ahoraMs()))
   }, [jornadas, estado?.ahora])
 
   // El feed se arma con lo que hay (los hitos de los detalles y las alertas): igual después de recargar.
@@ -161,7 +162,7 @@ export function useEnVivo(fecha: string) {
     if (e.tipo === 'posicion') {
       const p = e.datos as EventoPosicion
       const ts = Date.parse(p.ts)
-      latencias.push(Date.now() - ts)
+      latencias.push(ahoraMs() - ts)
       if (latencias.length > 200) latencias.shift()
       setObjetivos((m) => {
         const ya = m.get(id)
@@ -271,11 +272,11 @@ function nombreDe(j: JornadaVivo, id: number): string {
   return nombres.get(id) ?? (j.proxima?.id === id ? j.proxima.nombre : j.proximaVivo?.id === id ? j.proximaVivo.nombre : '…')
 }
 
-/** Reloj que avanza solo (para "hace 4 s" y las cuentas regresivas). */
+/** Reloj que avanza solo (para "hace 4 s" y las cuentas regresivas). Con el modo demo, el de la demo (lib/reloj). */
 export function useAhora(cadaMs = 1000): number {
-  const [ahora, setAhora] = useState(Date.now())
+  const [ahora, setAhora] = useState(ahoraMs)
   useEffect(() => {
-    const t = setInterval(() => setAhora(Date.now()), cadaMs)
+    const t = setInterval(() => setAhora(ahoraMs()), cadaMs)
     return () => clearInterval(t)
   }, [cadaMs])
   return ahora

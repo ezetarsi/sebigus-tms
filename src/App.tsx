@@ -12,6 +12,7 @@ import { useSesion } from '@/lib/auth'
 import { cargarConRecarga } from '@/lib/recarga'
 import { AtajaErrores } from '@/shell/AtajaErrores'
 import { Layout } from '@/shell/Layout'
+import { ProveedorDemo } from '@/demo/demo'
 import { Ingresar } from '@/pages/Ingresar'
 import { Cargando } from '@/ui/Estados'
 
@@ -32,25 +33,28 @@ function Aplicacion() {
   if (cargando) return <Cargando className="h-full" />
   if (!usuario) return <Ingresar />
   return (
-    <Layout>
-      {/* Por sección: si una se cortó, ir a otra la vuelve a intentar. */}
-      <AtajaErrores key={ruta.split('/')[1] ?? ''}>
-        <Suspense fallback={<Cargando className="h-full" />}>
-          <Switch>
-            <Route path="/planificar" component={Planificar} />
-            <Route path="/planificar/:fecha" component={Planificar} />
-            <Route path="/vivo" component={Vivo} />
-            <Route path="/costos" component={Costos} />
-            <Route path="/destinos" component={Destinos} />
-            <Route path="/flota" component={Flota} />
-            <Route path="/configuracion" component={Configuracion} />
-            <Route>
-              <Redirect to="/planificar" />
-            </Route>
-          </Switch>
-        </Suspense>
-      </AtajaErrores>
-    </Layout>
+    // El modo demo se lee antes de dibujar las pantallas: su "hoy" y su hora valen desde el primer dibujo.
+    <ProveedorDemo>
+      <Layout>
+        {/* Por sección: si una se cortó, ir a otra la vuelve a intentar. */}
+        <AtajaErrores key={ruta.split('/')[1] ?? ''}>
+          <Suspense fallback={<Cargando className="h-full" />}>
+            <Switch>
+              <Route path="/planificar" component={Planificar} />
+              <Route path="/planificar/:fecha" component={Planificar} />
+              <Route path="/vivo" component={Vivo} />
+              <Route path="/costos" component={Costos} />
+              <Route path="/destinos" component={Destinos} />
+              <Route path="/flota" component={Flota} />
+              <Route path="/configuracion" component={Configuracion} />
+              <Route>
+                <Redirect to="/planificar" />
+              </Route>
+            </Switch>
+          </Suspense>
+        </AtajaErrores>
+      </Layout>
+    </ProveedorDemo>
   )
 }
 

@@ -16,11 +16,12 @@ import type { AppEnv, Contexto } from '../contexto'
 /** Cada cuánto se manda el latido (nginx y los celulares cortan las conexiones calladas) y cada cuánto se revisa la sesión. */
 export const AJUSTES_VIVO = { latidoMs: 25_000, revalidarMs: 5_000 }
 
-type Registro = { cortado: boolean; streams: Set<() => void> }
+/** Los streams abiertos de cada contexto, con la cookie de su sesión. */
+type Registro = { cortado: boolean; streams: Map<() => void, string | undefined> }
 const registros = new WeakMap<Contexto, Registro>()
 function registro(ctx: Contexto): Registro {
   let r = registros.get(ctx)
-  if (!r) registros.set(ctx, (r = { cortado: false, streams: new Set() }))
+  if (!r) registros.set(ctx, (r = { cortado: false, streams: new Map() }))
   return r
 }
 
@@ -28,7 +29,15 @@ function registro(ctx: Contexto): Registro {
 export function cortarVivo(ctx: Contexto): void {
   const r = registro(ctx)
   r.cortado = true
-  for (const cerrar of r.streams) cerrar()
+  for (const cerrar of r.streams.keys()) cerrar()
+}
+
+/**
+ * Termina los streams de una sesión (prendió o apagó el modo demo: lo que recibe ahora es de la otra base). La pestaña
+ * se vuelve a conectar sola y el despachador la manda a donde corresponde.
+ */
+export function cortarVivoDeSesion(ctx: Contexto, token: string): void {
+  for (const [cerrar, t] of registro(ctx).streams) if (t === token) cerrar()
 }
 
 export function registrarVivo(app: Hono<AppEnv>, ctx: Contexto): void {
@@ -47,7 +56,7 @@ export function registrarVivo(app: Hono<AppEnv>, ctx: Contexto): void {
         abierto = false
         despertar?.()
       }
-      reg.streams.add(cerrar)
+      reg.streams.set(cerrar, token)
       const quitar = ctx.bus.escuchar(canales, (e) => {
         pendientes.push(JSON.stringify(e))
         despertar?.()
@@ -58,7 +67,8 @@ export function registrarVivo(app: Hono<AppEnv>, ctx: Contexto): void {
         if (!ya && Date.now() - revisadaEn < AJUSTES_VIVO.revalidarMs) return true
         revisadaEn = Date.now()
         try {
-          return !!(await usuarioDeCookie(ctx.database.db, token))
+          // En la base de la demo no hay sesiones: la revisa la app real (que además mira que siga en modo demo).
+          return ctx.identidad ? await ctx.identidad.sigueVigente(token) : !!(await usuarioDeCookie(ctx.database.db, token))
         } catch {
           return false
         }
