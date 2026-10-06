@@ -137,7 +137,8 @@ describe('modo demo', () => {
     expect(res.dia.jornadas.length).toBeLessThanOrEqual(4)
     for (const j of res.dia.jornadas) expect(j.codigo).toMatch(/^9\d{5}$/)
     expect(res.viaje.enViaje).toBeGreaterThanOrEqual(2)
-    expect(res.viaje.enViaje).toBeLessThanOrEqual(3)
+    // Salen los citados a las 7:00: con un día que pide 4 camiones, pueden ser los 4.
+    expect(res.viaje.enViaje).toBeLessThanOrEqual(res.dia.jornadas.length)
     expect(r.json.estado.reloj.velocidad).toBe(5)
     // De fondo arma la historia (los 10 días hábiles anteriores, para Costos): se la espera para seguir sin carreras.
     expect(r.json.estado).toHaveProperty('historia')
