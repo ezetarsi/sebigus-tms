@@ -18,7 +18,7 @@ Odoo, el ERP de Walden y las otras apps. Todo se maneja desde la PC con Git Bash
 | Base | PostgreSQL 16 del servidor (el de Odoo; sus datos ya están en `/mnt/datos/postgresql`), base y rol `tms`, por socket con `peer` (sin contraseña) |
 | Datos y fotos de remitos | `/mnt/datos/tms/{data,archivos}` (disco de datos de 1 TB: el del sistema tiene 30 GB, al 74 %) |
 | Respaldos | `tms-respaldo.timer`: `pg_dump` cada hora (48 h completas + uno por día 30 días) y espejo de las fotos en `/mnt/datos/tms/respaldos`; además un `pg_dump` antes de cada deploy (`deploy-*.dump`, los últimos 30) |
-| Mapa vial | OSRM propio: `osrm.service` en **127.0.0.1:5000** (`/opt/osrm`, datos en `/mnt/datos/osrm`), `osrm-actualizar.timer` los domingos 04:30 |
+| Mapa vial | OSRM propio (v5.27.1 ya compilado, MLD): `osrm.service` en **127.0.0.1:5000**, programa y datos en `/mnt/datos/tms/osrm`, `/opt/osrm/actualizar.sh`, `osrm-actualizar.timer` los domingos 04:30 |
 | nginx | `/etc/nginx/sites-available/tms` (enlazado en `sites-enabled`), copia en `infra/nginx/tms.conf` |
 | Página de "próximamente" | `/var/www/tms/pronto.html` (copia en `infra/nginx/pronto.html`) |
 
@@ -77,21 +77,35 @@ Claves permitidas: `ODOO_*`, `TMS_API_KEY`, `OSRM_URL`, `NOMINATIM_EMAIL`, `GEOC
 ### 4. Mapa vial — `bash scripts/osrm/instalar.sh`
 
 Se puede correr antes o después del deploy (sin OSRM, el TMS estima los tiempos por distancia y lo avisa en el log).
-Tarda **~45 minutos** la primera vez, con prioridad baja (4 núcleos de 8; Odoo no lo nota):
+**No compila ni instala paquetes** (nada de `apt`): tarda **~5–10 minutos**, con prioridad baja (4 núcleos de 8; Odoo
+no lo nota):
 
-1. Paquetes de Debian para compilar OSRM (Debian 12 no lo trae empaquetado y en el servidor no hay Docker): los mismos
-   de la imagen oficial de OSRM sobre bookworm (Boost 1.81, TBB, Lua 5.4…), más `osmium-tool`. ~300 MB en el disco
-   del sistema.
-2. Compila OSRM **v6.0.0** en `/mnt/datos/osrm/compilar` (~30 min) y lo instala en `/opt/osrm`.
-3. `/opt/osrm/actualizar.sh` baja Argentina de Geofabrik (~400 MB, verifica el MD5), recorta el AMBA con margen
-   (`-59.80,-35.60,-57.60,-33.90`: Campana y Luján a Brandsen y La Plata), lo procesa con el perfil de **auto** (CH),
-   lo prueba en el puerto 5099 (Obelisco → Pompeya y una matriz con Morón y La Plata) y recién ahí lo pone en uso.
-4. `osrm.service` en 127.0.0.1:5000 con `--max-table-size 1000` (el TMS pide matrices de hasta 1000 puntos).
+1. Usuario de sistema `osrm` (sin login) y `/mnt/datos/tms/osrm` (todo en el disco de datos).
+2. Baja OSRM **v5.27.1 ya compilado** para Linux (release de GitHub, ~7,7 MB) y sus perfiles (`car.lua` y `lib/`, del
+   paquete npm `@project-osrm/osrm@5.27.1`), los dos verificados por **SHA-256**, en
+   `/mnt/datos/tms/osrm/programa/v5.27.1` (de root; `osrm` sólo los ejecuta). Traen su `libtbb.so.12` al lado y el
+   resto enlazado estático: arrancan con `LD_LIBRARY_PATH` apuntando a esa carpeta. Verificado en el servidor (Debian
+   12, glibc 2.36). Los de **v6 y v26 no sirven**: piden glibc 2.38 o más.
+3. `/opt/osrm/actualizar.sh` baja Argentina de Geofabrik (~430 MB, verifica el MD5) y recorta el AMBA con margen
+   (`-59.80,-35.60,-57.60,-33.90`: Campana y Luján a Brandsen y La Plata; cubre la zona de reparto de fábrica) **sin
+   osmium**: el perfil `scripts/osrm/tms.lua` (el de auto de OSRM) descarta las calles de afuera del recorte, que va
+   como GeoJSON con `--location-dependent-data`. Lo procesa con **MLD** (`osrm-extract` + `osrm-partition` +
+   `osrm-customize`) con `nice`/`ionice` como el usuario `osrm`, lo prueba en el puerto 5099 (Obelisco → Pompeya y
+   una matriz con Morón, La Plata, Pilar y Escobar) y recién ahí lo pone en uso.
+4. `osrm.service` en 127.0.0.1:5000 con `--algorithm mld`, `--max-table-size 1000` (el TMS pide matrices de hasta
+   1000 puntos) y el `LD_LIBRARY_PATH` en la unidad; corre como `osrm`, sin capacidades y con `ProtectSystem=strict`.
+
+Medido en desarrollo (Windows, OSRM v26, la misma Argentina y el mismo recorte): `osrm-extract` **46 s** con un pico de
+**2,4 GB** de RAM, `osrm-partition` 8 s (0,4 GB); el mapa ocupa ~470 MB en disco y **~350 MB** de RAM al servir; una
+tabla de 150×150 puntos del AMBA tarda **~0,2 s**. En el servidor, con 4 hilos y prioridad baja, el extract va a tardar
+unas 3–4 veces más. `osrm-actualizar.service` tiene un techo de 6 GB (sin recorte, `OSRM_BBOX=` vacío, pide bastante
+más).
 
 Corre como un servicio pasajero (`osrm-instalar`): si se corta la conexión, sigue; el avance se retoma con
 `sudo journalctl -u osrm-instalar -f`. Cada domingo 04:30 `osrm-actualizar.timer` rearma el mapa si Geofabrik tiene
 uno más nuevo (unos segundos sin OSRM al cambiar). A mano: `sudo systemctl start osrm-actualizar`; para forzarlo
-aunque no haya cambios: `sudo FORZAR=1 /opt/osrm/actualizar.sh`.
+aunque no haya cambios: `sudo FORZAR=1 /opt/osrm/actualizar.sh`. Ajustes en `/opt/osrm/actualizar.env`
+(`OSRM_BBOX`, `OSRM_PBF_URL`, `HILOS`).
 
 > El perfil de auto no sabe de las restricciones para camiones (horarios de carga y descarga en CABA, calles
 > prohibidas): los tiempos son de un vehículo liviano y el factor de tráfico por franja lo pone el TMS.
@@ -187,8 +201,8 @@ el arranque dice `Mapa vial: osrm`), y En vivo tiene que actualizarse solo, al i
   sudo systemctl start tms
   ```
   Los respaldos: `deploy-*.dump` (antes de cada deploy) y `cada-hora/tms-*.dump`.
-- **El mapa vial**: `/mnt/datos/osrm/versiones/` guarda la versión en uso y la anterior;
-  `sudo ln -sfn versiones/<fecha> /mnt/datos/osrm/actual && sudo systemctl restart osrm`.
+- **El mapa vial**: `/mnt/datos/tms/osrm/versiones/` guarda la versión en uso y la anterior;
+  `sudo ln -sfn versiones/<fecha> /mnt/datos/tms/osrm/actual && sudo systemctl restart osrm`.
 - **Apagar el TMS** (las pantallas muestran "próximamente"): `sudo systemctl disable --now tms`.
 - **Cortarle Odoo**: `echo 0 | sudo /opt/tms/cargar-variable.sh ODOO_ESCRITURA` (deja de escribir) o, en Odoo,
   archivar el usuario `api.tms`.
@@ -208,9 +222,9 @@ el arranque dice `Mapa vial: osrm`), y En vivo tiene que actualizarse solo, al i
 ## Espacio en disco
 
 El disco del sistema (`/`, 30 GB) está al 74 %: **nada del TMS crece ahí**. La base (PostgreSQL ya vive en
-`/mnt/datos/postgresql`), las fotos, los respaldos, el mapa vial y la compilación de OSRM van en `/mnt/datos`
-(1 TB, 11 %). En `/` sólo quedan `/opt/tms` (~250 MB con Node y las dependencias), `/opt/osrm` (~50 MB) y los paquetes de Debian para
-OSRM (~300 MB). `tms.service` y `osrm.service` tienen `ProtectSystem=strict`: sólo pueden escribir en sus carpetas de
+`/mnt/datos/postgresql`), las fotos, los respaldos y el mapa vial (programa y datos de OSRM) van en `/mnt/datos`
+(1 TB, 11 %). En `/` sólo quedan `/opt/tms` (~250 MB con Node y las dependencias) y `/opt/osrm` (el script de
+actualización y su `.env`, unos KB): OSRM no instala paquetes. `tms.service` y `osrm.service` tienen `ProtectSystem=strict`: sólo pueden escribir en sus carpetas de
 `/mnt/datos`.
 
 ## Archivos
@@ -227,7 +241,7 @@ OSRM (~300 MB). `tms.service` y `osrm.service` tienen `ProtectSystem=strict`: s�
 | `infra/systemd/tms.service`, `tms-respaldo.{service,timer}` | `/etc/systemd/system/` |
 | `infra/nginx/tms.conf` | `/etc/nginx/sites-available/tms` (+ enlace en `sites-enabled`) |
 | `infra/nginx/pronto.html` | `/var/www/tms/pronto.html` |
-| `scripts/osrm/instalar.sh` → `scripts/osrm/servidor.sh` | `/opt/osrm`, usuario `osrm`, `/mnt/datos/osrm` |
+| `scripts/osrm/instalar.sh` → `scripts/osrm/servidor.sh` | usuario `osrm`, `/mnt/datos/tms/osrm` (programa, perfiles con `tms.lua`, mapas) |
 | `scripts/osrm/actualizar.sh` | `/opt/osrm/actualizar.sh` |
 | `infra/systemd/osrm.service`, `osrm-actualizar.{service,timer}` | `/etc/systemd/system/` |
 | `scripts/foto-odoo.sh` | (no instala nada: lee `odoo_prod` y guarda `data/snapshot-odoo.json` en la PC) |
