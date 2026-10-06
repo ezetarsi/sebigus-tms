@@ -443,6 +443,8 @@ describe('citaciones de Odoo', () => {
     expect(copia.json.resultado.creadas).toBe(1)
     const d8 = (await api<PlanDia>('GET', '/api/planes/2026-10-08')).json
     expect(d8.jornadas[0].odooCitacionId).toBeNull()
+    // La nota dice de qué día se copió con la fecha corta de la pantalla, no en formato ISO.
+    expect(d8.jornadas[0].notas).toBe('Como la citación CT/900 del vie 2/10')
   })
 })
 
