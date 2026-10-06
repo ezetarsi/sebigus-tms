@@ -75,6 +75,7 @@ export function Trafico() {
     setGuardando(true)
     try {
       setDatos(await put<ParametrosNegocio>('/api/parametros', { trafico: franjas }))
+      setNueva(null)
       toast.success('Franjas guardadas')
     } catch (e) {
       toast.error((e as Error).message)
