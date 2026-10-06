@@ -11,6 +11,7 @@ import type { Feature, FeatureCollection } from 'geojson'
 import maplibregl, { type LayerSpecification, type Map as MapaML, type SourceSpecification } from 'maplibre-gl'
 import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from 'react'
 import { cn } from '@/lib/cn'
+import { creditosEnCastellano } from './creditos'
 
 export const ESTILOS = {
   dark: 'https://tiles.openfreemap.org/styles/dark',
@@ -79,9 +80,10 @@ export function Mapa({
 
   useEffect(() => {
     if (!div.current) return
+    // El estilo va con setStyle y no en el constructor, que no acepta transformStyle: así los créditos del mapa
+    // salen en castellano (ver creditos.ts).
     const m = new maplibregl.Map({
       container: div.current,
-      style: ESTILOS[temaActual()],
       center: centro,
       zoom,
       attributionControl: { compact: true },
@@ -90,13 +92,14 @@ export function Mapa({
       pitchWithRotate: false,
       fadeDuration: 150,
     })
+    m.setStyle(ESTILOS[temaActual()], { transformStyle: creditosEnCastellano })
     m.touchZoomRotate.disableRotation()
     m.addControl(new maplibregl.NavigationControl({ showCompass: false }), 'bottom-right')
     m.on('style.load', () => setEstado((e) => ({ mapa: m, version: e.version + 1 })))
     alCrear?.(m)
     const alCambiarTema = (ev: Event) => {
       const t = (ev as CustomEvent<'dark' | 'light'>).detail
-      m.setStyle(ESTILOS[t])
+      m.setStyle(ESTILOS[t], { transformStyle: creditosEnCastellano })
     }
     window.addEventListener('tms:tema', alCambiarTema)
     const ro = new ResizeObserver(() => m.resize())

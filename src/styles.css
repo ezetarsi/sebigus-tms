@@ -145,8 +145,24 @@ h3,
   font-size: 10px;
   opacity: 0.6;
 }
-[data-theme='dark'] .maplibregl-ctrl-attrib a {
-  color: #a9abb9;
+/* Los créditos: el texto suelto ("Datos de") y los enlaces, del color del tema (el negro de MapLibre no se veía en el
+   oscuro). */
+.maplibregl-ctrl.maplibregl-ctrl-attrib,
+.maplibregl-ctrl-attrib a {
+  color: var(--t-suave);
+}
+/* Y el botón (i) que los muestra u oculta, del mismo color: el de MapLibre es un círculo negro. Va en un ::before
+   con máscara para no teñir el anillo de foco. */
+.maplibregl-ctrl-attrib .maplibregl-ctrl-attrib-button {
+  background: transparent !important;
+}
+.maplibregl-ctrl-attrib .maplibregl-ctrl-attrib-button::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: var(--t-suave);
+  mask: url("data:image/svg+xml;charset=utf-8,%3Csvg xmlns='http://www.w3.org/2000/svg' width='24' height='24' fill-rule='evenodd' viewBox='0 0 20 20'%3E%3Cpath d='M4 10a6 6 0 1 0 12 0 6 6 0 1 0-12 0m5-3a1 1 0 1 0 2 0 1 1 0 1 0-2 0m0 3a1 1 0 1 1 2 0v3a1 1 0 1 1-2 0'/%3E%3C/svg%3E")
+    center / 24px no-repeat;
 }
 .maplibregl-popup-content {
   background: var(--t-superficie) !important;
