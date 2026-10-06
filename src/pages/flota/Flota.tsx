@@ -10,7 +10,7 @@ import { toast } from 'sonner'
 import { patch } from '@/lib/api'
 import { useSesion } from '@/lib/auth'
 import { cn } from '@/lib/cn'
-import { duracion, fechaCorta, hhmm, leerNumero, numero, pesos, pesosCorto, pct, textoNumero } from '@/lib/formato'
+import { duracion, fechaCorta, hhmm, numero, pesos, pesosCorto, pct, textoNumero } from '@/lib/formato'
 import { useDatos } from '@/lib/useDatos'
 import { Boton } from '@/ui/Boton'
 import { Campo, Etiqueta } from '@/ui/Campo'
@@ -21,6 +21,7 @@ import { Pista } from '@/ui/Pista'
 import type { FilaCosto, Totales } from '@shared/costos'
 import { ChipsAvisos, FondoMarca, horas } from '../costos/comun'
 import { Chispa } from '../costos/Graficos'
+import { codigoHabilidad, habilidadesNormales, habilidadesParaSumar, nombreHabilidad, patentesDe, validarVehiculo, type CampoVehiculo } from './vehiculo'
 
 type Historia = {
   jornadas: number
@@ -72,17 +73,6 @@ type RespuestaFlota = {
   colores: string[]
 }
 
-const NOMBRES_HABILIDAD: Record<string, string> = {
-  entra_caba: 'Entra a CABA',
-  once: 'Once',
-  semi: 'Semi',
-  hidrogrua: 'Hidrogrúa',
-  rampa: 'Rampa',
-  autoelevador: 'Autoelevador',
-  refrigerado: 'Refrigerado',
-}
-export const nombreHabilidad = (h: string) => NOMBRES_HABILIDAD[h] ?? h.replace(/_/g, ' ').replace(/^./, (c) => c.toUpperCase())
-
 export function Flota() {
   const { datos, cargando, error, recargar } = useDatos<RespuestaFlota>('/api/flota')
   const [buscar, setBuscar] = useState('')
@@ -94,7 +84,7 @@ export function Flota() {
     if (!datos) return []
     const q = buscar.trim().toLowerCase()
     const pasa = (v: Vehiculo, t?: Transportista) =>
-      (verTodos || (v.activo && !v.esRetiro)) && (!q || [v.nombre, v.patente, v.tipo, t?.nombre, ...v.habilidades].some((x) => x?.toLowerCase().includes(q)))
+      (verTodos || (v.activo && !v.esRetiro)) && (!q || [v.nombre, v.patente, v.patenteSemi, v.tipo, t?.nombre, ...v.habilidades, ...v.habilidades.map(nombreHabilidad)].some((x) => x?.toLowerCase().includes(q)))
     const gs = datos.transportistas
       .map((t) => ({ t, vs: t.vehiculos.filter((v) => pasa(v, t)) }))
       .filter((g) => g.vs.length || (verTodos && g.t.reparte && (!q || g.t.nombre.toLowerCase().includes(q))))
@@ -116,8 +106,8 @@ export function Flota() {
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-3">
-            <div className="w-64">
-              <Campo icono={<Search className="size-4" />} placeholder="Buscar vehículo, patente, habilidad…" value={buscar} onChange={(e) => setBuscar(e.target.value)} />
+            <div className="w-full sm:w-80">
+              <Campo icono={<Search className="size-4" />} placeholder="Buscar vehículo, patente, habilidad…" aria-label="Buscar vehículo, patente o habilidad" value={buscar} onChange={(e) => setBuscar(e.target.value)} />
             </div>
             <label className="flex cursor-pointer items-center gap-2 text-xs text-suave">
               <input type="checkbox" className="size-4 accent-[#df1484]" checked={verTodos} onChange={(e) => setVerTodos(e.target.checked)} />
@@ -212,14 +202,15 @@ function ResumenTransportista({ vs }: { vs: Vehiculo[] }) {
   )
 }
 
-function Mini({ icono, etiqueta, valor, tono }: { icono: ReactNode; etiqueta: string; valor: ReactNode; tono?: string }) {
+/** Un número chico con su etiqueta. Nunca se corta con "…": en la tarjeta va en un renglón (la fila se acomoda); con `envolver`, baja de renglón. */
+function Mini({ icono, etiqueta, valor, tono, envolver }: { icono: ReactNode; etiqueta: string; valor: ReactNode; tono?: string; envolver?: boolean }) {
   return (
     <div className="min-w-0">
-      <div className="flex items-center gap-1 text-[10px] text-tenue">
+      <div className="flex items-center gap-1 text-[10px] whitespace-nowrap text-tenue">
         {icono}
         {etiqueta}
       </div>
-      <div className={cn('truncate text-sm font-semibold numeros', tono)}>{valor}</div>
+      <div className={cn('text-sm font-semibold numeros', envolver ? 'break-words' : 'whitespace-nowrap', tono)}>{valor}</div>
     </div>
   )
 }
@@ -241,7 +232,7 @@ function TarjetaVehiculo({ v, generales, alAbrir }: { v: Vehiculo; generales: Re
       <div className="flex items-start justify-between gap-2 pl-1">
         <div className="min-w-0">
           <div className="truncate font-medium">{v.nombre}</div>
-          <div className="truncate text-[11px] text-tenue">{[v.patente, v.patenteSemi && `semi ${v.patenteSemi}`, v.tipo].filter(Boolean).join(' · ') || 'Sin patente'}</div>
+          <div className="truncate text-[11px] text-tenue">{patentesDe(v)}</div>
         </div>
         <div className="flex shrink-0 gap-1">
           {v.esRetiro && <Insignia tono="naranja">retiro</Insignia>}
@@ -250,7 +241,15 @@ function TarjetaVehiculo({ v, generales, alAbrir }: { v: Vehiculo; generales: Re
         </div>
       </div>
       <div className="flex flex-wrap gap-1 pl-1">
-        {v.habilidades.length ? v.habilidades.map((x) => <Insignia key={x} tono="celeste">{nombreHabilidad(x)}</Insignia>) : <span className="text-[11px] text-tenue">Sin habilidades cargadas</span>}
+        {v.habilidades.length ? (
+          habilidadesNormales(v.habilidades).map((x) => (
+            <Insignia key={x} tono="celeste">
+              {nombreHabilidad(x)}
+            </Insignia>
+          ))
+        ) : (
+          <span className="text-[11px] text-tenue">Sin habilidades cargadas</span>
+        )}
       </div>
       <div className="grid grid-cols-2 gap-x-3 gap-y-1 pl-1 text-xs">
         <span className="text-suave">
@@ -263,7 +262,8 @@ function TarjetaVehiculo({ v, generales, alAbrir }: { v: Vehiculo; generales: Re
           {v.pctHoraExtra != null && <span className="text-tenue numeros"> · extra {v.pctHoraExtra} %</span>}
         </span>
       </div>
-      <div className="grid grid-cols-4 gap-2 border-t border-borde/70 pt-2.5 pl-1">
+      {/* Cada número con su ancho (en 4 columnas iguales "1 h 26 min" no entraba). */}
+      <div className="flex flex-wrap justify-between gap-x-3 gap-y-2 border-t border-borde/70 pt-2.5 pl-1">
         <Mini icono={<Truck className="size-3" />} etiqueta="Jornadas" valor={h.jornadas || '—'} />
         <Mini icono={<Clock className="size-3" />} etiqueta="Extra prom." valor={h.extraPromedioMin != null ? duracion(h.extraPromedioMin) : '—'} tono={h.extraPromedioMin && h.extraPromedioMin > 30 ? 'text-naranja' : undefined} />
         <Mini icono={<Wallet className="size-3" />} etiqueta="$/bulto" valor={h.costoPorBulto != null ? pesos(h.costoPorBulto) : '—'} />
@@ -289,34 +289,35 @@ function EditarVehiculo({ v, datos, alCerrar, alGuardar }: { v: Vehiculo; datos:
     // Con coma decimal (9,5): así se vuelve a leer igual al guardar.
     pctHoraExtra: textoNumero(v.pctHoraExtra),
     color: v.color ?? v.colorSugerido,
-    habilidades: v.habilidades,
+    // Cada una en su código de siempre (un 'entra_once' de antes se ve y se guarda como 'once').
+    habilidades: habilidadesNormales(v.habilidades),
     activo: v.activo,
     esRetiro: v.esRetiro,
   })
   const [nueva, setNueva] = useState('')
   const [guardando, setGuardando] = useState(false)
-  const num = (s: string) => (s.trim() === '' ? null : Number(s.replace(/\./g, '').replace(',', '.')))
-  const sugeridas = datos.habilidades.filter((h) => !f.habilidades.includes(h))
+  /** Los avisos por campo se muestran después del primer "Guardar" (no mientras se escribe por primera vez). */
+  const [intentado, setIntentado] = useState(false)
+  const sugeridas = habilidadesParaSumar(datos.habilidades, f.habilidades)
   const ultimo = v.historia.ultimoServicio
+  // Los mismos límites que el servidor, con lo que hay que arreglar en cada campo. El % es un decimal:
+  // "9.5" (teclado del celular) o "9,5" son 9,5 %, no 95 %.
+  const { valores, errores } = validarVehiculo(f, datos.generales)
+  const error = (c: CampoVehiculo) => (intentado ? errores[c] : undefined)
 
   const guardar = async () => {
-    const capB = num(f.capacidadBultos)
-    const capK = num(f.capacidadKg)
-    const costo = num(f.costoServicio)
-    // El % es un decimal: "9.5" (teclado del celular) o "9,5" son 9,5 %, no 95 %.
-    const pctE = f.pctHoraExtra.trim() === '' ? null : (leerNumero(f.pctHoraExtra) ?? Number.NaN)
-    for (const [n, x] of [['capacidad', capB], ['kg', capK], ['costo', costo], ['% extra', pctE]] as const)
-      if (x != null && !(x >= 0)) return toast.error(`Revisá ${n}: tiene que ser un número.`)
-    if (pctE != null && pctE > 100) return toast.error('Revisá % extra: es un porcentaje del servicio, de 0 a 100.')
+    setIntentado(true)
+    const primero = Object.values(errores)[0]
+    if (primero) return toast.error(`Revisá el vehículo: ${primero}`)
     setGuardando(true)
     try {
       await patch(`/api/flota/vehiculos/${v.id}`, {
-        nombre: f.nombre.trim() !== v.nombre ? f.nombre.trim() : undefined,
+        nombre: valores.nombre !== v.nombre ? valores.nombre : undefined,
         tipo: f.tipo.trim() || null,
-        capacidadBultos: capB != null ? Math.round(capB) : null,
-        capacidadKg: capK != null ? Math.round(capK) : null,
-        costoServicio: costo,
-        pctHoraExtra: pctE,
+        capacidadBultos: valores.capacidadBultos,
+        capacidadKg: valores.capacidadKg,
+        costoServicio: valores.costoServicio,
+        pctHoraExtra: valores.pctHoraExtra,
         color: f.color,
         habilidades: f.habilidades,
         activo: f.activo !== v.activo ? f.activo : undefined,
@@ -331,17 +332,10 @@ function EditarVehiculo({ v, datos, alCerrar, alGuardar }: { v: Vehiculo; datos:
     }
   }
 
+  // El mismo código que el servidor y que los requisitos de un destino: "Entra a Once" → 'once'.
   const agregar = (h: string) => {
-    const x = h.trim()
-    if (!x) return
-    const slug = x
-      .normalize('NFD')
-      .replace(/[̀-ͯ]/g, '')
-      .toLowerCase()
-      .replace(/^entra a /, 'entra_')
-      .replace(/[^a-z0-9ñ]+/g, '_')
-      .replace(/^_+|_+$/g, '')
-    if (slug && !f.habilidades.includes(slug)) setF({ ...f, habilidades: [...f.habilidades, slug] })
+    const codigo = codigoHabilidad(h)
+    if (codigo && !f.habilidades.includes(codigo)) setF({ ...f, habilidades: [...f.habilidades, codigo] })
     setNueva('')
   }
 
@@ -358,25 +352,14 @@ function EditarVehiculo({ v, datos, alCerrar, alGuardar }: { v: Vehiculo; datos:
         </span>
       }
       descripcion={v.odooId ? 'Viene de Odoo. Lo que cambies acá no lo pisa la próxima lectura.' : 'Vehículo cargado en el TMS.'}
-      pie={
-        puedeEditar ? (
-          <>
-            <Boton variante="fantasma" onClick={alCerrar}>
-              Cancelar
-            </Boton>
-            <Boton variante="primario" icono={<Check className="size-4" />} cargando={guardando} onClick={() => void guardar()}>
-              Guardar
-            </Boton>
-          </>
-        ) : undefined
-      }
     >
       <div className="grid gap-6 lg:grid-cols-[1fr_1fr]">
         <fieldset disabled={!puedeEditar} className="space-y-4">
           <div className="grid grid-cols-2 gap-3">
             <label>
               <Etiqueta>Nombre</Etiqueta>
-              <Campo value={f.nombre} onChange={(e) => setF({ ...f, nombre: e.target.value })} />
+              <Campo value={f.nombre} aria-invalid={!!error('nombre')} className={cn(error('nombre') && 'border-rojo/60')} onChange={(e) => setF({ ...f, nombre: e.target.value })} />
+              <AvisoCampo texto={error('nombre')} />
             </label>
             <label>
               <Etiqueta>Tipo</Etiqueta>
@@ -384,15 +367,39 @@ function EditarVehiculo({ v, datos, alCerrar, alGuardar }: { v: Vehiculo; datos:
             </label>
             <label>
               <Etiqueta ayuda="por vuelta">Capacidad en bultos</Etiqueta>
-              <Campo inputMode="numeric" placeholder={`general: ${datos.generales.capacidadBultos}`} value={f.capacidadBultos} onChange={(e) => setF({ ...f, capacidadBultos: e.target.value })} />
+              <Campo
+                inputMode="numeric"
+                placeholder={`general: ${datos.generales.capacidadBultos}`}
+                value={f.capacidadBultos}
+                aria-invalid={!!error('capacidadBultos')}
+                className={cn(error('capacidadBultos') && 'border-rojo/60')}
+                onChange={(e) => setF({ ...f, capacidadBultos: e.target.value })}
+              />
+              <AvisoCampo texto={error('capacidadBultos')} />
             </label>
             <label>
               <Etiqueta>Capacidad en kg</Etiqueta>
-              <Campo inputMode="numeric" placeholder="sin límite" value={f.capacidadKg} onChange={(e) => setF({ ...f, capacidadKg: e.target.value })} />
+              <Campo
+                inputMode="numeric"
+                placeholder="sin límite"
+                value={f.capacidadKg}
+                aria-invalid={!!error('capacidadKg')}
+                className={cn(error('capacidadKg') && 'border-rojo/60')}
+                onChange={(e) => setF({ ...f, capacidadKg: e.target.value })}
+              />
+              <AvisoCampo texto={error('capacidadKg')} />
             </label>
             <label>
               <Etiqueta ayuda="8 h">Costo del servicio por día</Etiqueta>
-              <Campo inputMode="decimal" placeholder={`general: ${pesos(datos.generales.costoServicio)}`} value={f.costoServicio} onChange={(e) => setF({ ...f, costoServicio: e.target.value })} />
+              <Campo
+                inputMode="decimal"
+                placeholder={`general: ${pesos(datos.generales.costoServicio)}`}
+                value={f.costoServicio}
+                aria-invalid={!!error('costoServicio')}
+                className={cn(error('costoServicio') && 'border-rojo/60')}
+                onChange={(e) => setF({ ...f, costoServicio: e.target.value })}
+              />
+              <AvisoCampo texto={error('costoServicio')} />
               {ultimo && String(Math.round(ultimo.importe)) !== f.costoServicio && (
                 <button type="button" className="mt-1 text-[11px] text-celeste hover:underline" onClick={() => setF({ ...f, costoServicio: String(Math.round(ultimo.importe)) })}>
                   Usar lo último que se pagó: {pesos(ultimo.importe)} ({ultimo.citacion ?? fechaCorta(ultimo.fecha)})
@@ -401,7 +408,15 @@ function EditarVehiculo({ v, datos, alCerrar, alGuardar }: { v: Vehiculo; datos:
             </label>
             <label>
               <Etiqueta ayuda="del servicio">% de la hora extra</Etiqueta>
-              <Campo inputMode="decimal" placeholder={`general: ${datos.generales.pctHoraExtra} %`} value={f.pctHoraExtra} onChange={(e) => setF({ ...f, pctHoraExtra: e.target.value })} />
+              <Campo
+                inputMode="decimal"
+                placeholder={`general: ${datos.generales.pctHoraExtra} %`}
+                value={f.pctHoraExtra}
+                aria-invalid={!!error('pctHoraExtra')}
+                className={cn(error('pctHoraExtra') && 'border-rojo/60')}
+                onChange={(e) => setF({ ...f, pctHoraExtra: e.target.value })}
+              />
+              <AvisoCampo texto={error('pctHoraExtra')} />
             </label>
           </div>
           <div>
@@ -459,10 +474,28 @@ function EditarVehiculo({ v, datos, alCerrar, alGuardar }: { v: Vehiculo; datos:
             <Interruptor valor={f.esRetiro} alCambiar={(x) => setF({ ...f, esRetiro: x })} etiqueta="Es un retiro" ayuda="Cabify, remis, expresos que vienen a buscar: no rutea ni entra en los costos de reparto." />
           </div>
         </fieldset>
-        <HistoriaVehiculo det={det.datos} cargando={det.cargando} />
+        <HistoriaVehiculo det={det.datos} error={det.error} alReintentar={() => void det.recargar()} />
       </div>
+      {/* El pie queda pegado abajo: en pantallas bajas (1280×720) el diálogo scrollea y Guardar se cortaba. */}
+      {puedeEditar && (
+        <div className="sticky -bottom-5 z-10 -mx-5 mt-5 -mb-5 flex items-center justify-end gap-2 rounded-b-xl2 border-t border-borde bg-superficie/95 px-5 py-3 backdrop-blur">
+          {intentado && Object.keys(errores).length > 0 && <span className="mr-auto text-xs text-rojo">Revisá lo marcado en rojo.</span>}
+          <Boton variante="fantasma" onClick={alCerrar}>
+            Cancelar
+          </Boton>
+          <Boton variante="primario" icono={<Check className="size-4" />} cargando={guardando} onClick={() => void guardar()}>
+            Guardar
+          </Boton>
+        </div>
+      )}
     </Dialogo>
   )
+}
+
+/** Qué arreglar en un campo (debajo, en rojo). */
+function AvisoCampo({ texto }: { texto?: string }) {
+  if (!texto) return null
+  return <span className="mt-1 block text-[11px] leading-snug text-rojo">{texto}</span>
 }
 
 function Interruptor({ valor, alCambiar, etiqueta, ayuda }: { valor: boolean; alCambiar: (v: boolean) => void; etiqueta: string; ayuda: string }) {
@@ -478,8 +511,15 @@ function Interruptor({ valor, alCambiar, etiqueta, ayuda }: { valor: boolean; al
   )
 }
 
-function HistoriaVehiculo({ det, cargando }: { det: DetalleVehiculo | null; cargando: boolean }) {
-  if (!det) return cargando ? <Cargando /> : null
+function HistoriaVehiculo({ det, error, alReintentar }: { det: DetalleVehiculo | null; error: string | null; alReintentar: () => void }) {
+  if (!det)
+    return error ? (
+      <div className="self-start">
+        <MensajeError alReintentar={alReintentar}>No se pudo leer la historia: {error}</MensajeError>
+      </div>
+    ) : (
+      <Cargando texto="Leyendo la historia…" />
+    )
   const { historia: h, totales: t, jornadas } = det
   if (!jornadas.length)
     return (
@@ -493,12 +533,12 @@ function HistoriaVehiculo({ det, cargando }: { det: DetalleVehiculo | null; carg
   return (
     <div className="space-y-4">
       <div className="grid grid-cols-3 gap-3 rounded-xl bg-superficie-2/60 p-3">
-        <Mini icono={<Truck className="size-3" />} etiqueta="Jornadas" valor={`${h.jornadas} (${h.conExtra} con extra)`} />
-        <Mini icono={<Clock className="size-3" />} etiqueta="Extra pagada" valor={`${horas(t.extraPagaMin, 0)} · ${pesosCorto(t.extra)}`} tono="text-naranja" />
-        <Mini icono={<Wallet className="size-3" />} etiqueta="Costo total" valor={pesosCorto(t.total)} />
-        <Mini icono={<Wallet className="size-3" />} etiqueta="$ por bulto" valor={t.costoPorBulto != null ? pesos(t.costoPorBulto) : '—'} />
-        <Mini icono={<Truck className="size-3" />} etiqueta="Bultos promedio" valor={h.bultosPromedio != null ? numero(h.bultosPromedio) : '—'} />
-        <Mini icono={<Gauge className="size-3" />} etiqueta="Puntualidad" valor={h.puntualidad != null ? pct(h.puntualidad) : 's/d'} />
+        <Mini envolver icono={<Truck className="size-3" />} etiqueta="Jornadas" valor={`${h.jornadas} (${h.conExtra} con extra)`} />
+        <Mini envolver icono={<Clock className="size-3" />} etiqueta="Extra pagada" valor={`${horas(t.extraPagaMin, 0)} · ${pesosCorto(t.extra)}`} tono="text-naranja" />
+        <Mini envolver icono={<Wallet className="size-3" />} etiqueta="Costo total" valor={pesosCorto(t.total)} />
+        <Mini envolver icono={<Wallet className="size-3" />} etiqueta="$ por bulto" valor={t.costoPorBulto != null ? pesos(t.costoPorBulto) : '—'} />
+        <Mini envolver icono={<Truck className="size-3" />} etiqueta="Bultos promedio" valor={h.bultosPromedio != null ? numero(h.bultosPromedio) : '—'} />
+        <Mini envolver icono={<Gauge className="size-3" />} etiqueta="Puntualidad" valor={h.puntualidad != null ? pct(h.puntualidad) : 's/d'} />
       </div>
       <div>
         <div className="mb-1 flex items-center justify-between text-xs text-suave">
@@ -526,9 +566,9 @@ function HistoriaVehiculo({ det, cargando }: { det: DetalleVehiculo | null; carg
                 <td className="px-2.5 py-1.5 whitespace-nowrap numeros">
                   {hhmm(f.inicioMin)}–{f.finMin != null ? hhmm(f.finMin) : '?'}
                 </td>
-                <td className={cn('px-2.5 py-1.5 text-right numeros', f.extraPagaMin > 0 && 'text-naranja')}>{f.extraPagaMin > 0 ? horas(f.extraPagaMin, 0) : '—'}</td>
-                <td className="px-2.5 py-1.5 text-right numeros">{numero(f.bultos)}</td>
-                <td className="px-2.5 py-1.5 text-right numeros">{pesosCorto(f.total)}</td>
+                <td className={cn('px-2.5 py-1.5 text-right whitespace-nowrap numeros', f.extraPagaMin > 0 && 'text-naranja')}>{f.extraPagaMin > 0 ? horas(f.extraPagaMin, 0) : '—'}</td>
+                <td className="px-2.5 py-1.5 text-right whitespace-nowrap numeros">{numero(f.bultos)}</td>
+                <td className="px-2.5 py-1.5 text-right whitespace-nowrap numeros">{pesosCorto(f.total)}</td>
                 <td className="px-2.5 py-1.5">
                   <ChipsAvisos avisos={f.avisos} />
                 </td>
