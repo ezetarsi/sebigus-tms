@@ -2,7 +2,8 @@
  * De la base a las filas de costos: junta cada jornada con su vehículo, su transportista, lo que
  * llevó (renglones de las hojas de ruta de Odoo, o paradas y remitos del TMS) y sus gastos.
  */
-import { and, between, eq, inArray, ne, or, sql } from 'drizzle-orm'
+import { and, between, eq, inArray, ne, notExists, or, sql } from 'drizzle-orm'
+import { alias } from 'drizzle-orm/pg-core'
 import type { Executor } from '../db/client'
 import { gastos, jornadas, odooHojasRuta, odooHojasRutaLineas, paradas, pedidos, planes, transportistas, vehiculos } from '../db/schema'
 import { normalizarClave } from '../geo/geocodificador'
@@ -34,15 +35,24 @@ export function claveDireccion(d: string | null | undefined): string {
 type Volumen = EntradaFila['volumen']
 const volumenVacio = (): Volumen => ({ bultos: 0, bultosDemandados: 0, paradas: 0, remitos: 0, vueltas: 0, importe: null, remitosConImporte: 0 })
 
+/** La jornada del TMS dueña de una citación (para no contar también la de Odoo). */
+const duena = alias(jornadas, 'duena')
+
 export async function filasDeCostos(db: Executor, f: FiltroCostos): Promise<FilaCosto[]> {
   const condiciones = [
     between(planes.fecha, f.desde, f.hasta),
     or(
-      // Una citación de Odoo cuenta una sola vez: si salió con una jornada del TMS, cuenta esa.
+      // Una citación de Odoo cuenta una sola vez: si salió con una jornada del TMS, cuenta esa. Con la
+      // misma lista de estados que hace contar a la del TMS: si se suma un estado, las dos cambian juntas.
       and(
         eq(jornadas.origen, 'odoo'),
         eq(jornadas.estado, 'terminada'),
-        sql`not exists (select 1 from ${jornadas} as duena where duena.origen = 'tms' and duena.odoo_citacion_id = ${jornadas.odooCitacionId} and duena.estado in ('confirmada', 'en_curso', 'terminada'))`,
+        notExists(
+          db
+            .select({ uno: sql`1` })
+            .from(duena)
+            .where(and(eq(duena.origen, 'tms'), eq(duena.odooCitacionId, jornadas.odooCitacionId), inArray(duena.estado, ESTADOS_TMS_QUE_CUENTAN))),
+        ),
       ),
       and(eq(jornadas.origen, 'tms'), inArray(jornadas.estado, ESTADOS_TMS_QUE_CUENTAN)),
     ),

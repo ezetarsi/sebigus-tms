@@ -8,7 +8,7 @@ import { OdooJsonRpc } from '../odoo/jsonrpc'
 import { iniciarOdooFalso } from '../odoo/odooFalso'
 import { aplicarLectura } from '../odoo/sincronizar'
 import { PARAMETROS_POR_DEFECTO } from '../parametros'
-import { analizarCitacion, citacionCargada, importarHistoriaOdoo } from './importar'
+import { analizarCitacion, citacionCargada, ESTADOS_TMS_QUE_CUENTAN, importarHistoriaOdoo } from './importar'
 import { filasDeCostos } from './consultas'
 import { totalizar } from './modelo'
 import { baseDePrueba, jornadaTms, lecturaChica, leerFoto } from './prueba-base'
@@ -347,6 +347,23 @@ describe('cada citación cuenta una sola vez (y cada camión-día)', () => {
     // El gasto que tenía la de Odoo pasa a la del TMS.
     expect((await base.db.select().from(gastos).where(eq(gastos.jornadaId, tms))).map((g) => g.importe)).toEqual([1_500])
     expect(await delDia('2026-09-02')).toEqual(['tms:CT/103'])
+  })
+
+  it('la de Odoo sale de Costos con la misma lista de estados que hace contar a la del TMS', async () => {
+    await importarHistoriaOdoo(base.db, lecturaChica(), P)
+    await jornadaTms(base.db, { fecha: '2026-09-01', vehiculoOdooId: 1, citacion: 101, estado: 'en_curso' })
+    await jornadaTms(base.db, { fecha: '2026-09-02', vehiculoOdooId: 1, citacion: 103, estado: 'borrador' })
+    expect(await delDia('2026-09-01')).toEqual(['odoo:CT/102', 'tms:-'])
+    expect(await delDia('2026-09-02')).toEqual(['odoo:CT/103'])
+    // Si la lista suma un estado (acá, borrador), la del TMS pasa a contar y la de Odoo sale en el mismo
+    // momento, sin esperar a la próxima importación: el camión-día nunca se cuenta dos veces.
+    ESTADOS_TMS_QUE_CUENTAN.push('borrador')
+    try {
+      expect(await delDia('2026-09-02')).toEqual(['tms:-'])
+    } finally {
+      ESTADOS_TMS_QUE_CUENTAN.pop()
+    }
+    expect(await delDia('2026-09-02')).toEqual(['odoo:CT/103'])
   })
 
   it('una jornada del TMS que salió sin citación (escritura apagada) se queda con la que Odoo despacha para ese camión ese día', async () => {
