@@ -15,7 +15,7 @@ import { CalendarDays, Filter, History, Maximize, Minimize, Radio, Truck } from 
 import { AnimatePresence, motion } from 'motion/react'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { cn } from '@/lib/cn'
-import { duracion, fechaCorta, pct, pesosCorto } from '@/lib/formato'
+import { demora, duracion, fechaCorta, pct, pesosCorto, plural } from '@/lib/formato'
 import { encuadrar, Mapa, useMapa } from '@/mapa/Mapa'
 import { Panel } from '@/ui/Panel'
 import { Cargando, Vacio } from '@/ui/Estados'
@@ -162,7 +162,7 @@ export function Vivo() {
             <KpiLinea etiqueta="En ruta" valor={`${kpi.enRuta}/${visibles.length}`} />
             <KpiLinea etiqueta="Paradas" valor={kpi.total ? pct(kpi.cerradas / kpi.total) : '—'} />
             <KpiLinea etiqueta="Atrasados" valor={String(kpi.atrasados)} tono={kpi.atrasados ? 'text-naranja' : undefined} />
-            <KpiLinea etiqueta="Extra" valor={kpi.extra ? pesosCorto(kpi.extra) : '$ 0'} tono={kpi.extra ? 'text-rojo' : 'text-verde'} />
+            <KpiLinea etiqueta="Extra" valor={pesosCorto(kpi.extra)} tono={kpi.extra ? 'text-rojo' : 'text-verde'} />
           </div>
         )}
         {control && hayFiltros(filtros) && v.jornadas.length > 0 && (
@@ -189,8 +189,8 @@ export function Vivo() {
             <div className="mt-3 grid grid-cols-4 gap-2">
               <Mini etiqueta="En ruta" valor={`${kpi.enRuta}/${visibles.length}`} />
               <Mini etiqueta="Paradas" valor={kpi.total ? pct(kpi.cerradas / kpi.total) : '—'} detalle={`${kpi.cerradas}/${kpi.total}`} />
-              <Mini etiqueta="Atrasados" valor={String(kpi.atrasados)} tono={kpi.atrasados ? 'naranja' : undefined} detalle={`${kpi.alertas} alertas`} />
-              <Mini etiqueta="Extra" valor={kpi.extra ? pesosCorto(kpi.extra) : '$ 0'} detalle={kpi.extraMin ? duracion(kpi.extraMin) : 'nada'} tono={kpi.extra ? 'rojo' : 'verde'} />
+              <Mini etiqueta="Atrasados" valor={String(kpi.atrasados)} tono={kpi.atrasados ? 'naranja' : undefined} detalle={plural(kpi.alertas, 'alerta')} />
+              <Mini etiqueta="Extra" valor={pesosCorto(kpi.extra)} detalle={kpi.extraMin ? duracion(kpi.extraMin) : 'nada'} tono={kpi.extra ? 'rojo' : 'verde'} />
             </div>
             <div className="mt-3">
               <BarraFiltros jornadas={v.jornadas} filtros={filtros} cambiar={cambiarFiltros} limpiar={limpiarFiltros} visibles={visibles.length} />
@@ -329,13 +329,13 @@ function Latencia({ conectado, huboConexion, latencia }: { conectado: boolean; h
   return (
     <span
       className={cn('ml-1 flex items-center gap-1 text-[11px]', conectado ? 'text-verde' : 'text-tenue')}
-      title={latencia ? `Del teléfono a esta pantalla: mediana ${(latencia.p50 / 1000).toFixed(1).replace('.', ',')} s, p95 ${(latencia.p95 / 1000).toFixed(1).replace('.', ',')} s (${latencia.n} puntos)` : 'Esperando posiciones'}
+      title={latencia ? `Del teléfono a esta pantalla: mediana ${demora(latencia.p50)}, p95 ${demora(latencia.p95)} (${plural(latencia.n, 'punto')})` : 'Esperando posiciones'}
       data-latencia-p50={latencia?.p50 ?? ''}
       data-latencia-p95={latencia?.p95 ?? ''}
       data-latencia-n={latencia?.n ?? 0}
     >
       <span className={cn('size-1.5 rounded-full', conectado ? 'latido bg-verde' : 'bg-tenue')} />
-      {conectado ? (latencia ? `en directo · ${latencia.p50 < 1000 ? `${Math.round(latencia.p50)} ms` : `${(latencia.p50 / 1000).toFixed(1).replace('.', ',')} s`}` : 'en directo') : 'conectando…'}
+      {conectado ? (latencia ? `en directo · ${demora(latencia.p50)}` : 'en directo') : 'conectando…'}
     </span>
   )
 }

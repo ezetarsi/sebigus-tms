@@ -35,7 +35,7 @@ import {
 } from 'lucide-react'
 import { useMemo, useState } from 'react'
 import { cn } from '@/lib/cn'
-import { duracion, hhmm, pesosCorto } from '@/lib/formato'
+import { contraPlan, duracion, hhmm, minutos, pesosCorto, plural } from '@/lib/formato'
 import { pesosExactos } from '../chofer/numeros'
 import { Insignia } from '@/ui/Insignia'
 import { TIPOS_GASTO, type AlertaVivo, type DetalleJornada, type JornadaVivo } from '@shared/chofer'
@@ -428,7 +428,7 @@ export function PanelCamion({
                   <span className={cn('numeros', (j.proximaVivo.atrasoMin ?? 0) > 10 || j.proximaVivo.fueraDeVentana ? 'text-rojo' : 'text-suave')}>
                     {' '}
                     · {horaCorta(j.proximaVivo.etaVivo)} ({j.proximaVivo.etaVivo > ahora ? `en ${reloj((j.proximaVivo.etaVivo - ahora) / 1000)}` : 'llegando'})
-                    {j.proximaVivo.atrasoMin != null && Math.abs(j.proximaVivo.atrasoMin) > 3 && ` · ${j.proximaVivo.atrasoMin > 0 ? '+' : ''}${j.proximaVivo.atrasoMin} min`}
+                    {j.proximaVivo.atrasoMin != null && Math.abs(j.proximaVivo.atrasoMin) > 3 && ` · ${contraPlan(j.proximaVivo.atrasoMin, 'lo planeado')}`}
                     {j.proximaVivo.fueraDeVentana && ' · fuera de ventana'}
                   </span>
                 )}
@@ -492,8 +492,7 @@ export function PanelCamion({
               <span className="numeros">
                 llegó {horaCorta(s.citacion.llegada)}{' '}
                 <span className={cn((s.citacion.puntualidadMin ?? 0) > 10 ? 'font-semibold text-rojo' : 'text-verde')}>
-                  ({(s.citacion.puntualidadMin ?? 0) > 0 ? '+' : ''}
-                  {Math.round(s.citacion.puntualidadMin ?? 0)} min)
+                  ({contraPlan(s.citacion.puntualidadMin ?? 0)})
                 </span>
                 {v1?.cargaMin != null && <span className="text-suave"> · carga {Math.round(v1.cargaMin)} min</span>}
               </span>
@@ -538,16 +537,16 @@ function detalleHito(h: DetalleJornada['hitos'][number], parada: string | null |
   const x = h.datos as Record<string, number | string | boolean | null>
   const partes: string[] = []
   if (parada) partes.push(parada)
-  if (h.tipo === 'llegada_deposito' && x.puntualidadMin != null) partes.push(`${Number(x.puntualidadMin) > 0 ? '+' : ''}${x.puntualidadMin} min contra la citación`)
+  if (h.tipo === 'llegada_deposito' && x.puntualidadMin != null) partes.push(contraPlan(Number(x.puntualidadMin), 'la citación'))
   if (h.tipo === 'llegada_deposito' && x.sinDato) partes.push('el GPS arrancó acá: no se sabe a qué hora llegó')
   if (h.tipo === 'salida_deposito' && x.cargaMin != null) partes.push(`carga ${Math.round(Number(x.cargaMin))} min · vuelta ${h.vuelta}`)
-  if ((h.tipo === 'llegada_parada' || h.tipo === 'salida_parada') && x.minutos != null) partes.push(`${x.minutos} min en el cliente`)
+  if ((h.tipo === 'llegada_parada' || h.tipo === 'salida_parada') && x.minutos != null) partes.push(`${minutos(Number(x.minutos))} en el cliente`)
   if (h.tipo === 'llegada_parada' && x.coincide === false) partes.push('no coincide con los botones')
-  if (h.tipo === 'parada_no_planificada') partes.push(`${x.minutos} min${x.posible ? ` · ¿${x.posible}?` : ''}${h.hasta ? '' : ' · sigue'}`)
-  if (h.tipo === 'desvio') partes.push(`a ${x.metrosMax} m de la ruta · ${x.minutos} min`)
+  if (h.tipo === 'parada_no_planificada') partes.push(`${minutos(Number(x.minutos))}${x.posible ? ` · ¿${x.posible}?` : ''}${h.hasta ? '' : ' · sigue'}`)
+  if (h.tipo === 'desvio') partes.push(`a ${x.metrosMax} m de la ruta · ${minutos(Number(x.minutos))}`)
   if (h.tipo === 'exceso_velocidad') partes.push(`${x.maxKmh} km/h · ${x.segundos} s`)
-  if (h.tipo === 'sin_senal') partes.push(x.recuperado ? `llegaron ${x.puntos} puntos juntos (${x.atrasoMaxSeg} s de atraso)` : `${x.minutos} min`)
-  if (h.tipo === 'gps_apagado' || h.tipo === 'app_cerrada') partes.push(`${x.minutos} min`)
+  if (h.tipo === 'sin_senal') partes.push(x.recuperado ? `llegaron ${x.puntos} puntos juntos (${x.atrasoMaxSeg} s de atraso)` : minutos(Number(x.minutos)))
+  if (h.tipo === 'gps_apagado' || h.tipo === 'app_cerrada') partes.push(minutos(Number(x.minutos)))
   return partes.join(' · ')
 }
 
@@ -568,13 +567,14 @@ function Dato({ icono, etiqueta, children }: { icono: React.ReactNode; etiqueta:
 export function ListaAlertas({ feed, porId, alElegir, grande = false }: { feed: Aviso[]; porId: Map<number, JornadaVivo>; alElegir: (id: number) => void; grande?: boolean }) {
   const [soloAlertas, setSoloAlertas] = useState(false)
   const lista = feed.filter((a) => porId.has(a.jornadaId) && (!soloAlertas || a.clase === 'alerta'))
-  const activas = feed.filter((a) => a.activa && a.clase === 'alerta' && porId.has(a.jornadaId)).length
+  // Las de nivel info no cuentan (como el KPI de alertas de arriba y los avisos emergentes).
+  const activas = feed.filter((a) => a.activa && a.clase === 'alerta' && a.nivel !== 'info' && porId.has(a.jornadaId)).length
   return (
     <div className="flex h-full min-h-0 flex-col">
       <div className={cn('flex items-center gap-2 border-b border-borde px-4 py-2.5', grande && 'py-3.5')}>
         <BellRing className={cn(grande ? 'size-6' : 'size-4', activas ? 'text-naranja' : 'text-tenue')} />
         <span className={cn('font-display font-semibold', grande ? 'text-xl' : 'text-sm')}>Alertas</span>
-        {activas > 0 && <Insignia tono="naranja">{activas} activas</Insignia>}
+        {activas > 0 && <Insignia tono="naranja">{plural(activas, 'activa')}</Insignia>}
         <button onClick={() => setSoloAlertas((v) => !v)} className={cn('ml-auto rounded-full border px-2 py-0.5 text-[11px]', soloAlertas ? 'border-magenta/50 text-magenta' : 'border-borde text-suave')}>
           {soloAlertas ? 'Sólo alertas' : 'Alertas y eventos'}
         </button>

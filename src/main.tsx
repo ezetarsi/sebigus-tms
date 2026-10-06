@@ -9,6 +9,7 @@ import { App } from './App'
 import { ProveedorSesion } from './lib/auth'
 import { escucharErroresDeCarga } from './lib/recarga'
 import { useTema } from './lib/tema'
+import { Confirmaciones } from './ui/Dialogo'
 
 // Una pestaña de antes de un deploy que no encuentra un archivo de la versión vieja: se recarga una vez.
 escucharErroresDeCarga()
@@ -26,6 +27,7 @@ createRoot(document.getElementById('root')!).render(
         <App />
       </ProveedorSesion>
       <Avisos />
+      <Confirmaciones />
     </Tooltip.Provider>
   </StrictMode>,
 )

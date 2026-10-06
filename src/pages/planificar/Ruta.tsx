@@ -23,6 +23,7 @@ import type { JornadaPlan, ParadaPlan, VueltaPlan } from '@shared/optimizador/ti
 import type { DestinoPlan, ItemAsignacion, JornadaDia, PedidoPlan } from '@shared/planes/tipos'
 import { cn } from '@/lib/cn'
 import { duracion, entero, hhmm, km, numero, pct, pesos } from '@/lib/formato'
+import { anunciosArrastre, INSTRUCCIONES_ARRASTRE } from '@/ui/arrastre'
 import { Boton } from '@/ui/Boton'
 import { Panel } from '@/ui/Panel'
 import { Pista } from '@/ui/Pista'
@@ -74,6 +75,12 @@ export function Ruta({
   const sensores = useSensors(useSensor(PointerSensor, { activationConstraint: { distance: 4 } }), useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates }))
   const plano = useMemo(() => vueltas.flatMap((v, vi) => [`v:${vi}`, ...v.map((it) => `d:${it.destinoId}`)]), [vueltas])
   const items = useMemo(() => new Map(vueltas.flat().map((it) => [it.destinoId, it])), [vueltas])
+  // Lo que dice el lector de pantalla al arrastrar: con los nombres, no "Draggable item d:32…".
+  const anuncios = useMemo(() => {
+    const nombre = (id: string | number) => `la parada ${destinos.get(Number(String(id).slice(2)))?.nombre ?? ''}`.trim()
+    const lugar = (id: string | number) => (String(id).startsWith('v:') ? `el comienzo de la vuelta ${numeroDeVuelta(vueltas, Number(String(id).slice(2)))}` : `el lugar de ${nombre(id)}`)
+    return anunciosArrastre(nombre, lugar)
+  }, [destinos, vueltas])
   const paradasPlan = useMemo(() => new Map((plan?.vueltas ?? []).flatMap((v) => v.paradas.map((p) => [Number(p.id), p] as const))), [plan])
   const usada = !!plan?.paradas
   const extra = plan?.extraMin ?? 0
@@ -175,7 +182,7 @@ export function Ruta({
       </div>
 
       <div className="min-h-0 flex-1 overflow-y-auto overscroll-contain px-2 py-2">
-        <DndContext sensors={sensores} collisionDetection={closestCenter} onDragEnd={alSoltar}>
+        <DndContext sensors={sensores} collisionDetection={closestCenter} onDragEnd={alSoltar} accessibility={{ announcements: anuncios, screenReaderInstructions: INSTRUCCIONES_ARRASTRE }}>
           <SortableContext items={plano} strategy={verticalListSortingStrategy}>
             {vueltas.map((v, vi) => (
               <div key={`v${vi}`}>

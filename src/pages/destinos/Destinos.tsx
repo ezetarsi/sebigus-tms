@@ -54,6 +54,10 @@ export function Destinos() {
       recarga.current = setTimeout(() => void recargar(), 800)
     }
   })
+  // Si los destinos no cargaron (el servidor no respondía), se piden de nuevo apenas el tiempo real vuelve a conectar.
+  useVivo(['pedidos'], () => {}, (abierta) => {
+    if (abierta && error && !cargando) void recargar()
+  })
 
   const todas = useMemo(() => datos ?? [], [datos])
   const filas = useMemo(() => {
@@ -132,6 +136,9 @@ export function Destinos() {
         filas={filas}
         todas={todas}
         cargando={cargando}
+        listos={datos != null}
+        error={error}
+        alReintentar={() => void recargar()}
         texto={texto}
         setTexto={setTexto}
         filtro={filtro}
@@ -143,9 +150,9 @@ export function Destinos() {
         puedeEditar={puedeEditar}
       />
 
-      {error && (
+      {error && datos && (
         <div className="absolute top-4 left-1/2 z-20 -translate-x-1/2">
-          <MensajeError>{error}</MensajeError>
+          <MensajeError alReintentar={() => void recargar()}>{error}</MensajeError>
         </div>
       )}
 

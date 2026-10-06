@@ -38,6 +38,13 @@ describe('analizarCitacion', () => {
     expect(a?.texto).toContain('67.614')
   })
 
+  it('el porcentaje de la extra va con coma, como en la pantalla ("9,5 %", no "9.5 %")', () => {
+    const d = analizarCitacion({ ...c, extra_hours: 1.13, hour_arrival: 16.13 }, { ...base, pctHoraExtra: 9.5 })
+    const a = d.avisos.find((x) => x.codigo === 'extra_estimada')
+    expect(a?.texto).toContain('9,5 % del servicio')
+    expect(a?.texto).not.toMatch(/9\.5/)
+  })
+
   it('avisa cuando el importe de la extra no da con la regla', () => {
     const d = analizarCitacion({ ...c, extra_hours: 1.08, hour_arrival: 16.08, amount_extra_hours: 67_641 }, base)
     expect(d.avisos.find((x) => x.codigo === 'extra_importe_distinto')?.nivel).toBe('info')

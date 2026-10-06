@@ -21,6 +21,15 @@
   --color-rojo: #ef4444;
   --color-amarillo: #eab308;
 
+  --radius-xl2: 1.1rem;
+}
+
+/*
+ * Los colores que cambian con el tema, "inline": bg-superficie-2 queda como var(--t-superficie-2) en el elemento y no
+ * como var(--color-superficie-2), que se resuelve una sola vez en :root. Así un pedazo con otro data-theme que el de
+ * <html> (el ingreso, siempre oscuro) toma sus propios colores.
+ */
+@theme inline {
   --color-fondo: var(--t-fondo);
   --color-superficie: var(--t-superficie);
   --color-superficie-2: var(--t-superficie-2);
@@ -29,9 +38,7 @@
   --color-suave: var(--t-suave);
   --color-tenue: var(--t-tenue);
   --color-vidrio: var(--t-vidrio);
-
-  --radius-xl2: 1.1rem;
-  --shadow-flota: 0 18px 50px -12px rgb(0 0 0 / 0.55), 0 0 0 1px var(--t-borde);
+  --shadow-flota: var(--t-sombra-flota);
 }
 
 :root,
@@ -44,6 +51,8 @@
   --t-suave: #5d5466;
   --t-tenue: #8a8193;
   --t-vidrio: rgb(255 255 255 / 0.82);
+  /* En el claro la sombra es más corta y suave: la del oscuro manchaba lo que queda abajo. */
+  --t-sombra-flota: 0 10px 28px -14px rgb(42 34 48 / 0.22), 0 2px 6px -3px rgb(42 34 48 / 0.08), 0 0 0 1px var(--t-borde);
   color-scheme: light;
 }
 
@@ -56,6 +65,7 @@
   --t-suave: #a9abb9;
   --t-tenue: #737688;
   --t-vidrio: rgb(27 29 38 / 0.78);
+  --t-sombra-flota: 0 18px 50px -12px rgb(0 0 0 / 0.55), 0 0 0 1px var(--t-borde);
   color-scheme: dark;
 }
 
@@ -143,7 +153,7 @@ h3,
   color: var(--t-texto);
   border: 1px solid var(--t-borde);
   border-radius: 14px !important;
-  box-shadow: var(--shadow-flota) !important;
+  box-shadow: var(--t-sombra-flota) !important;
   padding: 12px 14px !important;
   font-family: var(--font-sans);
 }

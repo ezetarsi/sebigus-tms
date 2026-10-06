@@ -6,6 +6,7 @@
  */
 import { AlertTriangle, Camera } from 'lucide-react'
 import { cn } from '@/lib/cn'
+import { contraPlan } from '@/lib/formato'
 import { duracion, hhmm } from '@shared/tiempo'
 import { estaCerrada, minutoDelPlan, textoMotivo, type DetalleJornada, type JornadaVivo } from '@shared/chofer'
 import { TEXTO_ESTADO, type EstadoSeguimiento } from '@shared/seguimiento'
@@ -145,7 +146,7 @@ export function LineaTiempo({ d, j, ahora, repitiendo = false }: { d: DetalleJor
               <th className="py-1.5 pr-2 font-medium">Destino</th>
               <th className="py-1.5 pr-2 text-right font-medium">ETA plan</th>
               <th className="py-1.5 pr-2 text-right font-medium">Llegó (GPS)</th>
-              <th className="py-1.5 pr-2 text-right font-medium">Δ</th>
+              <th className="py-1.5 pr-2 text-right font-medium">Contra el plan</th>
               <th className="py-1.5 pr-2 text-right font-medium">En el cliente</th>
               <th className="py-1.5 pr-2 font-medium">Qué pasó</th>
               <th className="py-1.5 font-medium" />
@@ -168,7 +169,7 @@ export function LineaTiempo({ d, j, ahora, repitiendo = false }: { d: DetalleJor
                     {a != null ? hhmm(a) : '—'}
                     {p.llegadaAuto == null && p.llegadaReal && <span className="ml-0.5 text-[9px] text-tenue">(botón)</span>}
                   </td>
-                  <td className={cn('py-1.5 pr-2 text-right font-semibold', delta == null ? 'text-tenue' : delta > 20 ? 'text-rojo' : delta > 5 ? 'text-naranja' : 'text-verde')}>{delta == null ? '' : `${delta > 0 ? '+' : ''}${delta}`}</td>
+                  <td className={cn('py-1.5 pr-2 text-right font-semibold whitespace-nowrap', delta == null ? 'text-tenue' : delta > 20 ? 'text-rojo' : delta > 5 ? 'text-naranja' : 'text-verde')}>{delta == null ? '' : contraPlan(delta)}</td>
                   <td className="py-1.5 pr-2 text-right text-suave">{a != null && b != null ? `${Math.round(b - a)} min` : a != null ? 'ahí' : ''}</td>
                   <td className="py-1.5 pr-2">
                     <EstadoParada estado={p.estado} />

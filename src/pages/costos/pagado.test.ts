@@ -16,7 +16,7 @@ describe('lo que se pagó de verdad: qué se manda al guardar', () => {
 
   it('arranca con lo guardado; lo que se vacía se borra (vuelve a mandar Odoo) y lo bloqueado no viaja', () => {
     const inicial = formPagado({ servicio: 676_141, extra: 67_614.1, fin: '16:30', finDeOdoo: true }, null)
-    expect(inicial).toEqual({ servicio: '676141', extra: '67614,1', fin: '16:30', nota: '' })
+    expect(inicial).toEqual({ servicio: '676.141', extra: '67.614,1', fin: '16:30', nota: '' })
     expect(cambiosPagado(inicial, { ...inicial, extra: ' ' }, libre)).toEqual({ cambios: { costoRealExtra: null } })
     expect(cambiosPagado(inicial, { ...inicial, servicio: '700000', fin: '17:00' }, { servicio: true, extra: false, fin: true })).toEqual({ cambios: {} })
     expect(cambiosPagado(inicial, { ...inicial, fin: '17:15 ' }, libre)).toEqual({ cambios: { fin: '17:15' } })

@@ -260,6 +260,6 @@ export interface OdooTms {
 
 export class OdooSinEscritura extends Error {
   constructor() {
-    super('La escritura en Odoo está apagada (ODOO_ESCRITURA=1 la prende).')
+    super('La escritura en Odoo está apagada: allá no se creó ni se cambió nada (la prende quien administra el servidor).')
   }
 }
