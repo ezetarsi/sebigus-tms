@@ -606,13 +606,20 @@ describe('traer citaciones: sólo las de reparto que siguen vivas', () => {
     expect(fila).toMatchObject({ estado: 'cancelada', odooCitacionId: 912 })
     // Las canceladas no cuentan en el plan ni en la validación, ni tienen hoja.
     expect((await api(`GET`, `/api/planes/${F}/jornadas/${j.id}/hoja`)).status).toBe(404)
-    expect((await api<Validacion>('GET', `/api/planes/${F}/validar`)).json.errores).toEqual(['No hay camiones en el plan.'])
+    const val = (await api<Validacion>('GET', `/api/planes/${F}/validar`)).json
+    expect(val.errores).toEqual(['No hay camiones en el plan.'])
+    // Con la escritura apagada (como viene) el TMS no toca Odoo: se lo dice al analista, no que "se cancela al confirmar".
+    expect(val.avisos.find((a) => a.includes('Sacaste'))).toMatch(/escritura en Odoo está apagada.*cancelala en Odoo/i)
     const otra = await api<{ resultado: ResultadoCitaciones }>('POST', `/api/planes/${F}/citaciones`, {})
     expect(otra.json.resultado.creadas).toBe(0)
-    expect(otra.json.resultado.omitidas.find((o) => o.citacion === 'CT/912')!.motivo).toMatch(/Sacaste/)
+    const motivo = otra.json.resultado.omitidas.find((o) => o.citacion === 'CT/912')!.motivo
+    expect(motivo).toMatch(/Sacaste/)
+    expect(motivo).toMatch(/apagada/)
+    expect(motivo).not.toMatch(/se cancela en Odoo al confirmar/)
+    // Vuelve la misma jornada con lo que había tomado de la citación (el importe), no con lo de Configuración.
     const vuelve = await api<PlanDia>('POST', `/api/planes/${F}/jornadas`, { vehiculoId: ids.v2 })
     expect(vuelve.status).toBe(200)
-    expect(vuelve.json.jornadas.map((x) => [x.id, x.odooCitacionId])).toEqual([[j.id, 912]])
+    expect(vuelve.json.jornadas.map((x) => [x.id, x.odooCitacionId, x.costoServicio])).toEqual([[j.id, 912, 600_000]])
   })
 })
 

@@ -10,7 +10,7 @@
  *
  * Qué se escribe exactamente y por qué: docs/odoo.md.
  */
-import { and, asc, eq, inArray } from 'drizzle-orm'
+import { and, asc, eq, inArray, isNotNull, sql } from 'drizzle-orm'
 import { fechaBA, minutoBA } from '../../shared/tiempo'
 import type { Contexto } from '../contexto'
 import { destinos, eventos, gastos, jornadas, paradas, pedidos, planes, transportistas, vehiculos } from '../db/schema'
@@ -38,10 +38,32 @@ function apagada(ctx: Contexto): string | null {
   return null
 }
 
+/** ¿El TMS escribe en Odoo? (La escritura está prendida y el modo lo permite.) */
+export function escribeEnOdoo(ctx: Contexto): boolean {
+  return apagada(ctx) == null
+}
+
 const mensaje = (err: unknown) => String((err as Error)?.message ?? err)
 
-/** Un plan a la vez (dos clics seguidos en "Confirmar" no tienen que crear dos citaciones). */
-const enCurso = new Map<number, Promise<ResultadoOdoo>>()
+/**
+ * Lo que se está escribiendo en Odoo de cada plan: una cosa a la vez por plan. Dos clics seguidos en "Confirmar"
+ * esperan la misma escritura (no crean dos citaciones); una cancelación de camiones sacados espera a lo anterior.
+ */
+const enCurso = new Map<number, { tipo: 'plan' | 'cancelaciones'; tarea: Promise<ResultadoOdoo> }>()
+
+function enFila(planId: number, tipo: 'plan' | 'cancelaciones', hacer: () => Promise<ResultadoOdoo>): Promise<ResultadoOdoo> {
+  const previa = enCurso.get(planId)
+  if (previa && previa.tipo === tipo) return previa.tarea
+  const tarea = (previa?.tarea ?? Promise.resolve()).catch(() => undefined).then(hacer)
+  const registro = { tipo, tarea }
+  enCurso.set(planId, registro)
+  void tarea
+    .finally(() => {
+      if (enCurso.get(planId) === registro) enCurso.delete(planId)
+    })
+    .catch(() => undefined)
+  return tarea
+}
 
 /**
  * ¿Se está escribiendo ese plan en Odoo? Mientras tanto el plan no vuelve a borrador (planes/confirmar.ts): la
@@ -55,11 +77,71 @@ export function escribiendoEnOdoo(planId: number): boolean {
 export async function escribirPlanEnOdoo(ctx: Contexto, planId: number): Promise<ResultadoOdoo> {
   const motivo = apagada(ctx)
   if (motivo) return { escrito: false, motivo }
-  const ya = enCurso.get(planId)
-  if (ya) return ya
-  const tarea = escribirPlan(ctx, planId).finally(() => enCurso.delete(planId))
-  enCurso.set(planId, tarea)
-  return tarea
+  return enFila(planId, 'plan', () => escribirPlan(ctx, planId))
+}
+
+/**
+ * Cancela ya, sin esperar a confirmar, las citaciones de los camiones que se sacaron de un plan (jornadas canceladas
+ * que tienen citación). La usa planes/jornadas.ts cuando el plan se queda sin camiones: así no se puede confirmar y la
+ * citación quedaría viva en Odoo (el camión citado y pago).
+ */
+export async function cancelarSacadosEnOdoo(ctx: Contexto, planId: number): Promise<ResultadoOdoo> {
+  const motivo = apagada(ctx)
+  if (motivo) return { escrito: false, motivo }
+  return enFila(planId, 'cancelaciones', async () => {
+    const filas = await ctx.database.db
+      .select({ jornada: jornadas, vehiculo: vehiculos.nombre })
+      .from(jornadas)
+      .innerJoin(vehiculos, eq(vehiculos.id, jornadas.vehiculoId))
+      .where(and(eq(jornadas.planId, planId), eq(jornadas.origen, 'tms'), eq(jornadas.estado, 'cancelada'), isNotNull(jornadas.odooCitacionId)))
+      .orderBy(asc(jornadas.id))
+    const resultados: JornadaEscrita[] = []
+    for (const f of filas) {
+      const r: JornadaEscrita = { jornadaId: f.jornada.id, vehiculo: f.vehiculo, citacionId: f.jornada.odooCitacionId!, avisos: [] }
+      resultados.push(r)
+      try {
+        r.cancelada = await cancelarSacada(ctx, f.jornada.id)
+      } catch (err) {
+        r.error = mensaje(err)
+        ctx.log.error(`Odoo: no pude cancelar la citación de ${f.vehiculo}`, r.error)
+      }
+    }
+    const errores = resultados.filter((r) => r.error)
+    return {
+      escrito: errores.length === 0,
+      motivo: errores.length ? `No se pudo cancelar en Odoo: ${errores.map((e) => `${e.vehiculo} (${e.error})`).join('; ')}` : undefined,
+      detalle: { jornadas: resultados },
+    }
+  })
+}
+
+/**
+ * Cancela en Odoo la citación de un camión que el analista sacó del plan (planes/jornadas.ts, quitarJornada): Odoo
+ * suelta sus remitos al borrar los renglones del TMS. La jornada queda cancelada en el TMS (el plan, la validación y
+ * Costos la ignoran; si se lo vuelve a sumar, revive con su citación). Cancelar otra vez no hace nada. Devuelve si
+ * la canceló (false: el camión volvió al plan mientras tanto).
+ */
+async function cancelarSacada(ctx: Contexto, jornadaId: number): Promise<boolean> {
+  const db = ctx.database.db
+  // Se mira de nuevo: el camión pudo volver al plan mientras se esperaba el turno.
+  const [j] = await db.select({ estado: jornadas.estado, odooCitacionId: jornadas.odooCitacionId }).from(jornadas).where(eq(jornadas.id, jornadaId))
+  if (!j || j.estado !== 'cancelada' || j.odooCitacionId == null) return false
+  if (!ctx.odoo.cancelarCitacion) throw new Error(`Odoo en modo ${ctx.odoo.modo} no sabe cancelar citaciones.`)
+  await ctx.odoo.cancelarCitacion(j.odooCitacionId)
+  if (!(await citacionCanceladaPorElTms(db, jornadaId, j.odooCitacionId))) {
+    await db.insert(eventos).values({ jornadaId, tipo: 'odoo.citacion_cancelada', entidad: 'jornada', entidadId: String(jornadaId), datos: { citacionId: j.odooCitacionId } })
+  }
+  return true
+}
+
+/** ¿El TMS ya canceló en Odoo esa citación de esa jornada? (queda en la bitácora). */
+export async function citacionCanceladaPorElTms(db: Contexto['database']['db'], jornadaId: number, citacionId: number): Promise<boolean> {
+  const [ev] = await db
+    .select({ id: eventos.id })
+    .from(eventos)
+    .where(and(eq(eventos.jornadaId, jornadaId), eq(eventos.tipo, 'odoo.citacion_cancelada'), sql`(${eventos.datos} ->> 'citacionId')::int = ${citacionId}`))
+    .limit(1)
+  return !!ev
 }
 
 async function escribirPlan(ctx: Contexto, planId: number): Promise<ResultadoOdoo> {
@@ -102,14 +184,10 @@ async function escribirPlan(ctx: Contexto, planId: number): Promise<ResultadoOdo
     const susPedidos = filasPedidos.filter((p) => susParadas.some((x) => x.parada.id === p.paradaId))
     try {
       if (j.estado === 'cancelada') {
-        // El analista sacó el camión del plan (planes/jornadas.ts, quitarJornada): se cancela su citación y Odoo suelta
-        // los remitos al borrar los renglones del TMS. La jornada queda cancelada en el TMS (el plan, la validación y
-        // Costos la ignoran; la sincronización sabe que esa citación es del TMS). Cancelar otra vez no hace nada.
+        // El analista sacó el camión del plan: se cancela su citación (ver cancelarSacada).
         if (j.odooCitacionId) {
-          if (!ctx.odoo.cancelarCitacion) throw new Error(`Odoo en modo ${ctx.odoo.modo} no sabe cancelar citaciones.`)
-          await ctx.odoo.cancelarCitacion(j.odooCitacionId)
-          if (susPedidos.length) await db.update(pedidos).set({ odooHojaRutaId: null }).where(inArray(pedidos.id, susPedidos.map((p) => p.id)))
           r.citacionId = j.odooCitacionId
+          await cancelarSacada(ctx, j.id)
         }
         r.cancelada = true
         continue

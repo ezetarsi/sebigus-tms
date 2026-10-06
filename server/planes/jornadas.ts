@@ -8,6 +8,7 @@ import { deHoraOdoo } from '../../shared/tiempo'
 import type { Contexto } from '../contexto'
 import type { Executor } from '../db/client'
 import { jornadas, paradas, transportistas, vehiculos } from '../db/schema'
+import { cancelarSacadosEnOdoo, escribeEnOdoo } from '../odoo/escribir'
 import { COLORES_JORNADA } from '../odoo/sincronizar'
 import type { CitacionOdoo } from '../odoo/tipos'
 import type { Parametros } from '../parametros'
@@ -79,19 +80,20 @@ export async function agregarJornada(ctx: Contexto, fecha: string, vehiculoId: n
     if (vivas.some((j) => j.vehiculoId === v.id)) throw new ErrorPlan(409, `${v.nombre} ya está en el plan de este día.`)
     const nueva = await subirVersion(tx, plan.id)
     await adoptarHistorico(tx, dia)
-    const valores = { ...valoresJornada(parametros, v, colorLibre(vivas.map((x) => x.color), v.color)), planId: plan.id }
-    // Si ese camión se había sacado del plan y su citación todavía no se canceló en Odoo, vuelve la misma jornada
-    // (con su citación): así no queda una citación cancelada y otra nueva para el mismo camión.
+    const color = colorLibre(vivas.map((x) => x.color), v.color)
+    // Si ese camión se había sacado del plan, vuelve la misma jornada, con su citación y con lo que tenía: la hora y el
+    // importe que tomó de la citación (o que cargó el analista). Así no queda una citación cancelada y otra nueva para
+    // el mismo camión, y al confirmar no se le pisa la hora en Odoo con la de Configuración.
     const cancelada = delPlan.find((j) => j.vehiculoId === v.id && j.estado === 'cancelada')
     let id: number
     if (cancelada) {
-      await tx
-        .update(jornadas)
-        .set({ ...valores, estado: 'borrador', odooCitacionId: cancelada.odooCitacionId, plan: null, geometria: null })
-        .where(eq(jornadas.id, cancelada.id))
+      await tx.update(jornadas).set({ estado: 'borrador', color, plan: null, geometria: null }).where(eq(jornadas.id, cancelada.id))
       id = cancelada.id
     } else {
-      const [j] = await tx.insert(jornadas).values(valores).returning({ id: jornadas.id })
+      const [j] = await tx
+        .insert(jornadas)
+        .values({ ...valoresJornada(parametros, v, color), planId: plan.id })
+        .returning({ id: jornadas.id })
       id = j.id
     }
     await anotar(tx, autor, 'jornada.agregada', id, { vehiculoId: v.id, plan: plan.id, ...(cancelada ? { volvio: true } : {}) }, id)
@@ -155,9 +157,11 @@ export async function editarJornada(ctx: Contexto, fecha: string, id: number, ca
 
 /**
  * Saca un camión del plan: sus paradas se borran y sus remitos vuelven a pendientes. Si la jornada ya tiene citación
- * en Odoo (se confirmó antes, o vino de "Traer citaciones") no se borra: queda **cancelada**, el plan la ignora, y al
- * confirmar escribirPlanEnOdoo cancela la citación allá y suelta sus remitos. Borrarla dejaría la citación viva en
- * Odoo (el camión citado y pago) y sus remitos colgados de una hoja de ruta que ya nadie mira.
+ * en Odoo (se confirmó antes, vino de "Traer citaciones", o una escritura falló con la citación ya creada) no se
+ * borra: queda **cancelada**, el plan la ignora, y al confirmar escribirPlanEnOdoo cancela la citación allá y suelta
+ * sus remitos. Borrarla dejaría la citación viva en Odoo (el camión citado y pago) y sus remitos colgados de una hoja
+ * de ruta que ya nadie mira. Si con esto el plan se queda sin camiones (así no se puede confirmar), la citación se
+ * cancela en Odoo en el momento.
  */
 export async function quitarJornada(ctx: Contexto, fecha: string, id: number, autor: Autor): Promise<void> {
   const db = ctx.database.db
@@ -165,7 +169,7 @@ export async function quitarJornada(ctx: Contexto, fecha: string, id: number, au
   exigirBorrador(plan)
   const j = js.find((x) => x.id === id)
   if (!j) throw new ErrorPlan(404, 'Ese camión no está en el plan de este día.')
-  const version = await db.transaction(async (tx) => {
+  const { version, cancelarYa } = await db.transaction(async (tx) => {
     await tomarBorrador(tx, plan.id, historico)
     // La citación se mira adentro: una escritura en Odoo pudo guardarla después de que se leyó el plan.
     const [actual] = await tx.select({ estado: jornadas.estado, odooCitacionId: jornadas.odooCitacionId }).from(jornadas).where(eq(jornadas.id, id))
@@ -176,12 +180,19 @@ export async function quitarJornada(ctx: Contexto, fecha: string, id: number, au
       tx,
       ps.map((p) => p.id),
     )
-    if (actual.odooCitacionId != null) await tx.update(jornadas).set({ estado: 'cancelada', plan: null, geometria: null }).where(eq(jornadas.id, id))
+    const cancela = actual.odooCitacionId != null
+    if (cancela) await tx.update(jornadas).set({ estado: 'cancelada', plan: null, geometria: null }).where(eq(jornadas.id, id))
     else await tx.delete(jornadas).where(eq(jornadas.id, id))
-    await anotar(tx, autor, 'jornada.quitada', id, { vehiculoId: j.vehiculoId, plan: plan.id, ...(actual.odooCitacionId != null ? { cancelada: true, citacion: actual.odooCitacionId } : {}) })
-    return nueva
+    await anotar(tx, autor, 'jornada.quitada', id, { vehiculoId: j.vehiculoId, plan: plan.id, ...(cancela ? { cancelada: true, citacion: actual.odooCitacionId } : {}) })
+    const quedan = (await jornadasDelPlan(tx, plan.id)).filter((x) => x.origen === 'tms' && x.estado !== 'cancelada').length
+    return { version: nueva, cancelarYa: cancela && quedan === 0 }
   })
   publicarPlan(ctx, plan, version, autor)
+  if (cancelarYa && escribeEnOdoo(ctx)) {
+    // Un plan sin camiones no se puede confirmar: la citación no esperaría a ninguna confirmación.
+    const r = await cancelarSacadosEnOdoo(ctx, plan.id).catch((err: Error) => ({ escrito: false, motivo: err.message }))
+    if (!r.escrito) ctx.log.error(`Odoo: no pude cancelar las citaciones de los camiones que se sacaron del plan del ${fecha} (se reintenta al confirmar)`, r.motivo)
+  }
 }
 
 export type ResultadoCitaciones = {
@@ -255,6 +266,10 @@ export async function traerCitaciones(ctx: Contexto, fecha: string, autor: Autor
     // Cualquier jornada con esa citación: del TMS (viva o sacada del plan) o la historia que importó Costos.
     const conCitacion = new Map(delPlan.filter((j) => j.odooCitacionId != null).map((j) => [j.odooCitacionId!, j]))
     const sacado = (vehiculoId: number) => tms.some((j) => j.vehiculoId === vehiculoId && j.estado === 'cancelada')
+    // Con la escritura apagada el TMS no toca Odoo: la citación de un camión sacado la cancela una persona allá.
+    const queLePasa = escribeEnOdoo(ctx)
+      ? 'su citación se cancela en Odoo al confirmar'
+      : 'la escritura en Odoo está apagada, así que su citación sigue viva allá: cancelala en Odoo si no va'
     const nuevas: (typeof jornadas.$inferInsert)[] = []
     for (const c of delDia) {
       const ajena = motivoCitacionAjena(c, copia)
@@ -270,7 +285,7 @@ export async function traerCitaciones(ctx: Contexto, fecha: string, autor: Autor
             ya.origen === 'odoo'
               ? 'Ya está en la historia del día (Costos)'
               : ya.estado === 'cancelada'
-                ? 'Sacaste ese camión del plan: su citación se cancela en Odoo al confirmar (sumalo de nuevo si va)'
+                ? `Sacaste ese camión del plan: ${queLePasa} (sumalo de nuevo si va)`
                 : 'Ya está en el plan',
         })
         continue

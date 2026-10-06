@@ -2,7 +2,8 @@
  * El ciclo de vida de jornadas y remitos contra Odoo, de punta a punta: la API del planificador (PGlite en memoria),
  * la sincronización y la escritura por JSON-RPC contra el Odoo falso, con la escritura prendida.
  *
- *  - Un camión que ya tiene citación no se borra: se cancela, y al confirmar se cancela su citación en Odoo.
+ *  - Un camión que ya tiene citación no se borra: se cancela, y al confirmar se cancela su citación en Odoo (si el plan
+ *    se queda sin camiones, en el momento). Si se lo vuelve a sumar, vuelve con lo que tenía.
  *  - Lo que Odoo anula o entrega no vuelve a planificado ni entra en hojas de ruta; antes de que salga el camión sale
  *    de su parada (y la parada vacía, del recorrido); con el camión ya en la calle queda donde está (Costos lo cuenta).
  *  - La sincronización no esconde un remito que el TMS soltó y que sigue en un renglón que escribió el propio TMS; lo
@@ -15,7 +16,7 @@
 import { and, eq } from 'drizzle-orm'
 import type { Hono } from 'hono'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
-import type { HojaJornada, PlanDia, RespuestaAsignacion, ResultadoConfirmar } from '../../shared/planes/tipos'
+import type { HojaJornada, PlanDia, RespuestaAsignacion, ResultadoConfirmar, Validacion } from '../../shared/planes/tipos'
 import { fechaBA } from '../../shared/tiempo'
 import { crearApp } from '../app'
 import { crearUsuario } from '../auth'
@@ -477,6 +478,39 @@ describe('una parada que se queda sin nada antes de que salga el camión', () =>
     expect(app.vueltas.flatMap((x) => x.paradas.map((p) => p.destino.id))).toEqual([d27])
     expect(await database.db.select().from(eventos).where(and(eq(eventos.jornadaId, jb.id), eq(eventos.tipo, 'parada.sin_remitos')))).toHaveLength(1)
     expect((await filasDeCostos(database.db, { desde: F, hasta: F, jornadaId: jb.id }))[0]).toMatchObject({ paradas: 1, remitos: 2, bultos: 8 })
+  })
+})
+
+describe('sacar todos los camiones de un plan ya escrito en Odoo', () => {
+  it('cancela la citación en el momento (un plan sin camiones no se confirma); si se lo vuelve a sumar, vuelve con su hora', async () => {
+    const F = dia(8)
+    await nuevosRemitos([[7031, 330, 4]])
+    expect((await api('POST', `/api/planes/${F}/jornadas`, { vehiculoId: v.a })).status).toBe(200)
+    const ja = jornadaDe(await plan(F), v.a)
+    expect((await api('PATCH', `/api/planes/${F}/jornadas/${ja.id}`, { inicioMin: 480, costoServicio: 500_000 })).status).toBe(200)
+    await asignar(F, [[v.a, [await destino(7031)]]])
+    await confirmar(F)
+    const citacion = (await jornada(ja.id)).odooCitacionId!
+    expect(odoo.registro('tms.citation', citacion)).toMatchObject({ state: 'pending', hour_citation: 8 })
+
+    expect((await api('POST', `/api/planes/${F}/borrador`, {})).status).toBe(200)
+    expect((await api('DELETE', `/api/planes/${F}/jornadas/${ja.id}`)).status).toBe(200)
+    expect(odoo.registro('tms.citation', citacion)!.state).toBe('canceled')
+    expect(renglonesDe(citacion)).toEqual([])
+    expect(await jornada(ja.id)).toMatchObject({ estado: 'cancelada', odooCitacionId: citacion })
+    const val = (await api<Validacion>('GET', `/api/planes/${F}/validar`)).json
+    expect(val.errores).toEqual(['No hay camiones en el plan.'])
+    expect(val.avisos.some((a) => a.includes('Sacaste'))).toBe(false)
+
+    // Vuelve la misma jornada con lo que tenía (no con lo de Configuración) y, al confirmar, se cita de nuevo a las 8.
+    expect((await api('POST', `/api/planes/${F}/jornadas`, { vehiculoId: v.a })).status).toBe(200)
+    expect(await jornada(ja.id)).toMatchObject({ estado: 'borrador', inicioMin: 480, costoServicio: 500_000 })
+    await asignar(F, [[v.a, [await destino(7031)]]])
+    expect((await confirmar(F)).odoo.escrito).toBe(true)
+    const nueva = (await jornada(ja.id)).odooCitacionId!
+    expect(nueva).not.toBe(citacion)
+    expect(odoo.registro('tms.citation', nueva)).toMatchObject({ state: 'pending', hour_citation: 8 })
+    expect(odoo.tabla('tms.citation').filter((c) => c.date === F && c.transport_id === 592 && c.state !== 'canceled')).toHaveLength(1)
   })
 })
 
