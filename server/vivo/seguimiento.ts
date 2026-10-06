@@ -2,7 +2,8 @@
  * Seguimiento en vivo, del lado del servidor. Cada posición (y cada latido) que llega dispara, a lo
  * sumo cada ~1,5 s por jornada, el análisis completo del recorrido (shared/seguimiento.ts):
  *  - guarda los hitos nuevos o cambiados (tabla hitos, por clave estable) y borra los que ya no van
- *    (si llegaron puntos atrasados y cambió la historia);
+ *    (si llegaron puntos atrasados y cambió la historia); los avisa por el bus: los nuevos, los que
+ *    cambiaron (empezó, terminó) y los borrados, así En vivo no se queda con uno que ya no va;
  *  - deja la llegada y la salida automáticas en cada parada;
  *  - calcula la ETA en vivo de lo que falta desde la posición actual y la ruta por las calles hasta
  *    las próximas paradas (motor de ruteo, con caché y de a una consulta por vez para no martillarlo);
@@ -121,6 +122,8 @@ type Cache = {
   puntosPendientes: PuntoGps[]
   latidosPendientes: LatidoGps[]
   guardados: Map<string, string> | null
+  /** Lo último que se avisó por el bus de cada hito (cuándo empezó y terminó, en qué parada). */
+  avisados: Map<string, string> | null
   autos: Map<number, string> | null
   ruta: RutaViva | null
   resumen: ResumenSeguimiento | null
@@ -142,6 +145,7 @@ const nuevaCache = (): Cache => ({
   puntosPendientes: [],
   latidosPendientes: [],
   guardados: null,
+  avisados: null,
   autos: null,
   ruta: null,
   resumen: null,
@@ -155,7 +159,7 @@ const nuevaCache = (): Cache => ({
 })
 
 /** Tipos de hito que se avisan al aparecer (además de quedar guardados). */
-const HITOS_AVISADOS = new Set(['llegada_deposito', 'salida_deposito', 'regreso_deposito', 'llegada_parada', 'salida_parada', 'parada_no_planificada', 'desvio', 'exceso_velocidad', 'fuera_de_secuencia', 'gps_apagado', 'app_cerrada'])
+const HITOS_AVISADOS = new Set(['llegada_deposito', 'salida_deposito', 'regreso_deposito', 'llegada_parada', 'salida_parada', 'parada_no_planificada', 'desvio', 'exceso_velocidad', 'fuera_de_secuencia', 'sin_senal', 'gps_apagado', 'app_cerrada'])
 
 const ORDEN_NIVEL: Record<NivelAlerta, number> = { info: 0, atencion: 1, grave: 2 }
 
@@ -173,7 +177,7 @@ export class Seguimiento {
    * Alertas activas por clave (para avisar una sola vez, o cuando se agravan): el nivel más alto que
    * se avisó y la última vez que apareció.
    */
-  private activas = new Map<string, { nivel: NivelAlerta; visto: number }>()
+  private activas = new Map<string, { nivel: NivelAlerta; visto: number; desde: number }>()
   /**
    * Una alerta se da por terminada recién cuando no aparece durante esto: un atraso que ronda los 20
    * minutos (21, 19, 22…) o una extra en el borde del redondeo no se vuelven a avisar a cada rato.
@@ -329,7 +333,9 @@ export class Seguimiento {
     if (!c.guardados) {
       const filas = await db.select().from(hitos).where(and(eq(hitos.jornadaId, id), eq(hitos.origen, 'auto')))
       c.guardados = new Map(filas.map((h) => [h.clave, firma(h.ts.getTime(), h.hasta?.getTime() ?? null, h.paradaId, h.vuelta, h.lat, h.lng, h.datos)]))
+      c.avisados = new Map(filas.map((h) => [h.clave, firmaAviso(h.ts.getTime(), h.hasta?.getTime() ?? null, h.paradaId)]))
     }
+    c.avisados ??= new Map()
     if (!c.autos) {
       c.autos = new Map(j.paradas.map((p) => [p.id, (p as ParadaCtx & { auto?: string }).auto ?? '']))
     }
@@ -351,13 +357,11 @@ export class Seguimiento {
     })
 
     // ── Hitos: los nuevos o cambiados se guardan; los que ya no aparecen se borran.
-    const nuevos: HitoSeguimiento[] = []
     const vistos = new Set<string>()
     for (const h of r.hitos) {
       vistos.add(h.clave)
       const f = firma(h.ts, h.hasta, h.paradaId, h.vuelta, h.lat, h.lng, h.datos)
       if (c.guardados.get(h.clave) === f) continue
-      const esNuevo = !c.guardados.has(h.clave)
       await db
         .insert(hitos)
         .values({ jornadaId: id, clave: h.clave, tipo: h.tipo, ts: new Date(h.ts), hasta: h.hasta ? new Date(h.hasta) : null, paradaId: h.paradaId, vuelta: h.vuelta, lat: h.lat, lng: h.lng, origen: 'auto', datos: h.datos })
@@ -366,13 +370,24 @@ export class Seguimiento {
           set: { tipo: h.tipo, ts: new Date(h.ts), hasta: h.hasta ? new Date(h.hasta) : null, paradaId: h.paradaId, vuelta: h.vuelta, lat: h.lat, lng: h.lng, datos: h.datos, actualizado: new Date() },
         })
       c.guardados.set(h.clave, f)
-      if (esNuevo) nuevos.push(h)
     }
     const viejos = [...c.guardados.keys()].filter((k) => !vistos.has(k))
     if (viejos.length) {
       await db.delete(hitos).where(and(eq(hitos.jornadaId, id), eq(hitos.origen, 'auto'), inArray(hitos.clave, viejos)))
       for (const k of viejos) c.guardados.delete(k)
     }
+    // Lo que hay que avisar: los nuevos y los que empezaron o terminaron (no cada minuto que suma uno
+    // que sigue), y los borrados (llegaron puntos atrasados y no pasó: una parada falsa en un corte).
+    const avisar: HitoSeguimiento[] = []
+    for (const h of r.hitos) {
+      if (!HITOS_AVISADOS.has(h.tipo)) continue
+      const f = firmaAviso(h.ts, h.hasta, h.paradaId)
+      if (c.avisados.get(h.clave) === f) continue
+      c.avisados.set(h.clave, f)
+      avisar.push(h)
+    }
+    const borrados = [...c.avisados.keys()].filter((k) => !vistos.has(k))
+    for (const k of borrados) c.avisados.delete(k)
 
     // ── Llegada y salida automáticas en cada parada.
     for (const p of j.paradas) {
@@ -424,7 +439,8 @@ export class Seguimiento {
     // ── Al bus: el resumen (sin los segmentos, que van en el detalle), los hitos nuevos y las alertas.
     const { segmentos: _s, ...liviano } = resumen
     this.ctx.bus.publicar({ canal: 'vivo', tipo: 'seguimiento', datos: { jornadaId: id, resumen: liviano } })
-    for (const h of nuevos) if (HITOS_AVISADOS.has(h.tipo)) this.ctx.bus.publicar({ canal: 'vivo', tipo: 'hito', datos: { jornadaId: id, hito: h } })
+    for (const h of avisar) this.ctx.bus.publicar({ canal: 'vivo', tipo: 'hito', datos: { jornadaId: id, hito: h } })
+    if (borrados.length) this.ctx.bus.publicar({ canal: 'vivo', tipo: 'hitos-borrados', datos: { jornadaId: id, claves: borrados } })
     this.publicarAlertas(id, this.alertasDe(j, resumen, ahora))
   }
 
@@ -462,19 +478,33 @@ export class Seguimiento {
   /**
    * Avisa por el bus las alertas nuevas de una jornada (o las que se agravaron por encima de lo que ya
    * se avisó). Con histéresis: una alerta que falta en una pasada sigue activa hasta `finAlertaMs`
-   * sin aparecer, así no se vuelve a avisar cada vez que el valor cruza el umbral.
+   * sin aparecer, así no se vuelve a avisar cada vez que el valor cruza el umbral (y sigue siendo la
+   * misma, con el mismo "desde").
    */
   publicarAlertas(jornadaId: number, alertas: AlertaVivo[], ahora = Date.now()) {
     const vistas = new Set<string>()
     for (const a of alertas) {
       vistas.add(a.clave)
       const antes = this.activas.get(a.clave)
+      const desde = antes?.desde ?? (a.desde ? Date.parse(a.desde) : ahora)
       if (antes == null || ORDEN_NIVEL[a.nivel] > ORDEN_NIVEL[antes.nivel]) {
-        this.ctx.bus.publicar({ canal: 'vivo', tipo: 'alerta', datos: { jornadaId, nivel: a.nivel, texto: a.texto, ts: new Date(ahora).toISOString(), tipo: a.tipo, clave: a.clave } })
-        this.activas.set(a.clave, { nivel: a.nivel, visto: ahora })
+        this.ctx.bus.publicar({ canal: 'vivo', tipo: 'alerta', datos: { jornadaId, nivel: a.nivel, texto: a.texto, ts: new Date(ahora).toISOString(), tipo: a.tipo, clave: a.clave, desde: a.desde ?? new Date(desde).toISOString() } })
+        this.activas.set(a.clave, { nivel: a.nivel, visto: ahora, desde })
       } else antes.visto = ahora
     }
     for (const [k, v] of this.activas) if (k.startsWith(`${jornadaId}:`) && !vistas.has(k) && ahora - v.visto >= this.finAlertaMs) this.activas.delete(k)
+  }
+
+  /**
+   * Desde cuándo pasa una alerta que no lo dice sola (un atraso, una extra): la primera vez que se
+   * avisó. Así En vivo la ubica siempre en el mismo lugar, también después de recargar.
+   */
+  conDesde(alertas: AlertaVivo[]): AlertaVivo[] {
+    return alertas.map((a) => {
+      if (a.desde) return a
+      const x = this.activas.get(a.clave)
+      return x ? { ...a, desde: new Date(x.desde).toISOString() } : a
+    })
   }
 
   /** Libera la memoria de las jornadas que nadie miró en un rato. */
@@ -658,6 +688,11 @@ export class Seguimiento {
 
 function firma(...xs: unknown[]): string {
   return JSON.stringify(xs)
+}
+
+/** Lo que cambia el aviso de un hito: cuándo empezó y terminó y en qué parada (no los minutos que suma). */
+function firmaAviso(ts: number, hasta: number | null, paradaId: number | null): string {
+  return `${ts}|${hasta ?? ''}|${paradaId ?? ''}`
 }
 
 /** Inserta manteniendo el orden por ts (lo más común: al final) y sin repetir (mismo celular y misma hora). */

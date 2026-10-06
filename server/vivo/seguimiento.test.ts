@@ -206,6 +206,43 @@ describe('seguimiento en vivo (servidor)', () => {
     expect(avisos()).toHaveLength(3)
   })
 
+  it('las alertas que no dicen desde cuándo pasan quedan con la primera vez que se avisaron (también en el estado)', () => {
+    const seg = seguimiento(e.ctx)
+    const id = s.jornada.id
+    const atraso = (min: number) => ({ clave: `${id}:atraso`, jornadaId: id, tipo: 'atraso' as const, nivel: 'atencion' as const, texto: `Va ${min} min atrasado contra el plan`, desde: null })
+    const t0 = Date.parse('2026-10-06T13:00:00.000Z')
+    seg.publicarAlertas(id, [atraso(25)], t0)
+    seg.publicarAlertas(id, [atraso(27)], t0 + 60_000)
+    const aviso = e.eventos.find((x) => x.tipo === 'alerta')!.datos as { desde: string }
+    expect(aviso.desde).toBe('2026-10-06T13:00:00.000Z')
+    expect(seg.conDesde([atraso(28)])[0].desde).toBe('2026-10-06T13:00:00.000Z')
+  })
+
+  it('los hitos que terminan y los que se borran (llegaron los puntos de un corte) se avisan por el bus', async () => {
+    const yo = await ingresar(e)
+    const ahora = Date.now()
+    await yo.post('/api/chofer/iniciar', { id: nuevoId(), ts: ahora - 12 * 60_000 })
+    const X = { lat: -34.61, lng: -58.41 }
+    const antes = tramo(A, X, ahora - 10 * 60_000, 30)
+    await yo.post('/api/chofer/posiciones', { posiciones: antes })
+    const seg = seguimiento(e.ctx)
+    // Hace rato que no manda nada: sin señal, en curso.
+    await seg.analizar(s.jornada.id, ahora)
+    const hueco = e.eventos.map((x) => x.datos as { hito?: { clave: string; tipo: string; hasta: number | null } }).find((d) => d.hito?.clave.startsWith('hueco:'))?.hito
+    expect(hueco).toMatchObject({ tipo: 'sin_senal', hasta: null })
+    // Vuelve la señal: llegan juntos los puntos del corte (siguió andando). El hueco no pasó: se borra y se avisa.
+    const corte = tramo(X, { lat: -34.64, lng: -58.44 }, antes.at(-1)!.ts, 30).filter((p) => p.ts <= ahora)
+    await yo.post('/api/chofer/posiciones', { posiciones: corte })
+    const n0 = e.eventos.length
+    await seg.analizar(s.jornada.id, ahora)
+    const nuevos = e.eventos.slice(n0)
+    const borrados = nuevos.filter((x) => x.tipo === 'hitos-borrados').flatMap((x) => (x.datos as { claves: string[] }).claves)
+    expect(borrados).toContain(hueco!.clave)
+    expect(await e.db.$count(hitos, eq(hitos.clave, hueco!.clave))).toBe(0)
+    // Y lo que sí pasó (los puntos llegaron tarde) se avisa como nuevo.
+    expect(nuevos.some((x) => x.tipo === 'hito' && (x.datos as { hito: { clave: string } }).hito.clave.startsWith('senal:'))).toBe(true)
+  })
+
   it('un botón que se confirma mientras se leen las paradas no deja la parada vieja en memoria', async () => {
     const yo = await ingresar(e)
     await yo.post('/api/chofer/iniciar', { id: nuevoId(), ts: Date.now() - 30 * 60_000 })

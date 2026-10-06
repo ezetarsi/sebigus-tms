@@ -43,6 +43,7 @@ import { TIPOS_GASTO, type AlertaVivo, type DetalleJornada, type JornadaVivo } f
 import { TEXTO_ESTADO } from '@shared/seguimiento'
 import { horaCorta, nombreCorto, reloj } from './ChipCamion'
 import { useAhora, type Aviso } from './datos'
+import { soloAlertas as soloLasAlertas } from './feed'
 import { CAPAS, colorGrupo, GRUPOS, grupoDe, hayFiltros, type Capas, type Filtros, type GrupoEstado } from './filtros'
 import type { FotoRepeticion } from './repetir'
 import { LineaTiempo } from './LineaTiempo'
@@ -634,8 +635,9 @@ function Dato({ icono, etiqueta, children }: { icono: React.ReactNode; etiqueta:
  */
 export function ListaAlertas({ feed, porId, alElegir, grande = false, soloAlertasAlAbrir = false }: { feed: Aviso[]; porId: Map<number, JornadaVivo>; alElegir: (id: number) => void; grande?: boolean; soloAlertasAlAbrir?: boolean }) {
   const [soloAlertas, setSoloAlertas] = useState(soloAlertasAlAbrir)
-  const lista = feed.filter((a) => porId.has(a.jornadaId) && (!soloAlertas || a.clase === 'alerta'))
-  const activas = feed.filter((a) => a.activa && a.clase === 'alerta' && porId.has(a.jornadaId)).length
+  const delDia = feed.filter((a) => porId.has(a.jornadaId))
+  const lista = soloAlertas ? soloLasAlertas(delDia) : delDia
+  const activas = delDia.filter((a) => a.activa && a.clase === 'alerta').length
   return (
     <div className="flex h-full min-h-0 flex-col">
       <div className={cn('flex items-center gap-2 border-b border-borde px-4 py-2.5', grande && 'py-3.5')}>
@@ -667,6 +669,7 @@ export function ListaAlertas({ feed, porId, alElegir, grande = false, soloAlerta
                         <span className="size-2 rounded-full" style={{ background: j?.color }} />
                         {j?.vehiculo ?? `Jornada ${a.jornadaId}`} · {horaCorta(Date.parse(a.ts))}
                         {a.activa && a.clase === 'alerta' && <b className="text-naranja">· sigue</b>}
+                        {a.activa === false && a.clave.startsWith('alerta:') && <span className="text-verde">· resuelta</span>}
                       </span>
                     </span>
                   </button>

@@ -130,7 +130,7 @@ export async function estadoVivo(db: Executor, fecha: string, ahora = new Date()
         : u
           ? { lat: u.lat, lng: u.lng, ts: u.ts.toISOString(), velocidad: u.velocidad, rumbo: u.rumbo, precision: u.precision, bateria: u.bateria }
           : null
-    const alertas = calcularAlertas(
+    const calculadas = calcularAlertas(
       {
         ...datos,
         jornadaId: j.id,
@@ -145,6 +145,8 @@ export async function estadoVivo(db: Executor, fecha: string, ahora = new Date()
       },
       ahora,
     )
+    // Las que no saben desde cuándo pasan (un atraso), desde la primera vez que se avisaron.
+    const alertas = seg ? seg.conDesde(calculadas) : calculadas
     const cerradas = mias.filter((x) => estaCerrada(x.p.estado))
     const cuenta = (e: string) => mias.filter((x) => x.p.estado === e).length
     // La parada donde está (GPS o botón) y la próxima con su ETA en vivo.
