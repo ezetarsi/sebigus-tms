@@ -437,7 +437,9 @@ export function PanelCamion({ j, d, seguir, alSeguir, alCerrar }: { j: JornadaVi
             </span>
           </Dato>
           <Dato icono={<Truck className="size-3.5" />} etiqueta="Citación">
-            {s?.citacion.llegada ? (
+            {s?.citacion.sinDato ? (
+              <span className="text-suave">citado {hhmm(j.inicioMin)} · sin dato de la llegada (el GPS arrancó tarde)</span>
+            ) : s?.citacion.llegada ? (
               <span className="numeros">
                 llegó {horaCorta(s.citacion.llegada)}{' '}
                 <span className={cn((s.citacion.puntualidadMin ?? 0) > 10 ? 'font-semibold text-rojo' : 'text-verde')}>
@@ -488,6 +490,7 @@ function detalleHito(h: DetalleJornada['hitos'][number], parada: string | null |
   const partes: string[] = []
   if (parada) partes.push(parada)
   if (h.tipo === 'llegada_deposito' && x.puntualidadMin != null) partes.push(`${Number(x.puntualidadMin) > 0 ? '+' : ''}${x.puntualidadMin} min contra la citación`)
+  if (h.tipo === 'llegada_deposito' && x.sinDato) partes.push('el GPS arrancó acá: no se sabe a qué hora llegó')
   if (h.tipo === 'salida_deposito' && x.cargaMin != null) partes.push(`carga ${Math.round(Number(x.cargaMin))} min · vuelta ${h.vuelta}`)
   if ((h.tipo === 'llegada_parada' || h.tipo === 'salida_parada') && x.minutos != null) partes.push(`${x.minutos} min en el cliente`)
   if (h.tipo === 'llegada_parada' && x.coincide === false) partes.push('no coincide con los botones')
