@@ -19,7 +19,7 @@ import { Insignia } from '@/ui/Insignia'
 import { Panel } from '@/ui/Panel'
 import { Pista } from '@/ui/Pista'
 import { NOMBRE_TIPO_ENTREGA, type TipoEntrega } from '@shared/alcance'
-import { ESTADOS_GEO, estadoGeo, fuenteLegible, type Candidato, type Destino, type FilaDestino, type RemitoDestino } from './tipos'
+import { ESTADOS_GEO, estadoGeo, fuenteLegible, repiteZona, type Candidato, type Destino, type FilaDestino, type RemitoDestino } from './tipos'
 
 const TONO_ENTREGA: Record<TipoEntrega, 'magenta' | 'celeste' | 'neutro' | 'amarillo'> = { reparto_propio: 'magenta', expreso: 'celeste', retiro: 'amarillo', sin_transportista: 'neutro' }
 
@@ -265,7 +265,7 @@ export function Ficha({
               </span>
             </div>
           )}
-          {(e === 'revisar' || e === 'sin_ubicar' || e === 'calle') && (
+          {(e === 'revisar' || e === 'sin_ubicar' || e === 'calle') && !(d.fueraDeZona && repiteZona(d.geoMotivo)) && (
             <div className={cn('mt-2.5 flex gap-2 rounded-xl border px-3 py-2 text-xs', e === 'sin_ubicar' ? 'border-rojo/30 bg-rojo/10 text-rojo' : 'border-naranja/30 bg-naranja/10 text-naranja')}>
               <AlertTriangle className="mt-px size-3.5 shrink-0" />
               <span>{d.geoMotivo ?? (e === 'calle' ? 'Se encontró la calle pero no la altura.' : 'Revisá el punto.')}</span>

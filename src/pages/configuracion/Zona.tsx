@@ -311,7 +311,7 @@ export function Zona() {
                 etiqueta={editando ? 'Quedarían afuera' : 'Fuera de zona'}
                 valor={entero(vista.fuera)}
                 tono={vista.fuera ? 'alerta' : 'bueno'}
-                detalle={`${entero(vista.fueraPendientes)} con remitos pendientes`}
+                detalle={`${entero(vista.fueraPendientes)} con pendientes`}
               />
               <Kpi etiqueta="Vértices" valor={entero(vertices)} />
               <Kpi etiqueta="Cambiada" valor={datos.zona.actualizado ? new Date(datos.zona.actualizado).toLocaleDateString('es-AR') : '—'} />

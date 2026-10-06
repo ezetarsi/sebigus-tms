@@ -11,7 +11,7 @@ import { Cargando, Vacio } from '@/ui/Estados'
 import { Insignia } from '@/ui/Insignia'
 import { Panel } from '@/ui/Panel'
 import { Pista } from '@/ui/Pista'
-import { ESTADOS_GEO, estadoGeo, FILTROS, pasaFiltro, type FilaDestino, type Filtro } from './tipos'
+import { ESTADOS_GEO, estadoGeo, FILTROS, pasaFiltro, repiteZona, type FilaDestino, type Filtro } from './tipos'
 
 export function Lista({
   filas,
@@ -135,7 +135,7 @@ export function Lista({
                       {f.retiros === f.pendientes ? 'Retiro' : `${f.retiros} de ${f.pendientes} son retiros`} · no va en camión
                     </span>
                   )}
-                  {(e === 'revisar' || e === 'sin_ubicar') && f.destino.geoMotivo && (
+                  {(e === 'revisar' || e === 'sin_ubicar') && f.destino.geoMotivo && !(f.destino.fueraDeZona && repiteZona(f.destino.geoMotivo)) && (
                     <span className={cn('mt-0.5 flex items-start gap-1 text-[11px]', e === 'sin_ubicar' ? 'text-rojo' : 'text-naranja')}>
                       {e === 'sin_ubicar' ? <MapPinOff className="mt-px size-3 shrink-0" /> : <AlertTriangle className="mt-px size-3 shrink-0" />}
                       <span className="line-clamp-2">{f.destino.geoMotivo}</span>

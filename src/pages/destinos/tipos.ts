@@ -97,6 +97,11 @@ export function pasaFiltro(f: FilaDestino, filtro: Filtro): boolean {
   }
 }
 
+/** El aviso del geocodificador "queda fuera del AMBA" dice lo mismo que el de fuera de zona: se muestra uno solo. */
+export function repiteZona(motivo: string | null): boolean {
+  return !!motivo && /fuera del amba/i.test(motivo)
+}
+
 /** Para buscar sin importar acentos ni mayúsculas. */
 export function plano(s: string): string {
   return s
