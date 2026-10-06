@@ -1,0 +1,120 @@
+/**
+ * El regreso al depósito de las jornadas de Odoo: que se recalcule cuando cambia lo que lo define
+ * (un pin, el tráfico, el motor de verdad) y que no se recalcule si no cambió nada.
+ */
+import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { eq } from 'drizzle-orm'
+import { Bus } from '../bus'
+import { loadConfig } from '../config'
+import type { Contexto } from '../contexto'
+import type { Database } from '../db/client'
+import { depositos, destinos, jornadas } from '../db/schema'
+import { normalizarClave } from '../geo/geocodificador'
+import { MotorDistancia, MotorOsrm } from '../geo/motores'
+import type { Geocodificador } from '../geo/tipos'
+import { silentLogger } from '../log'
+import { aplicarLectura } from '../odoo/sincronizar'
+import { OdooApagado } from '../odoo/snapshot'
+import { guardarParametros, PARAMETROS_POR_DEFECTO } from '../parametros'
+import { factorTrafico } from '../../shared/optimizador/evaluar'
+import type { RegresoEstimado } from '../../shared/costos'
+import { importarHistoriaOdoo } from './importar'
+import { estimarRegresos } from './regreso'
+import { baseDePrueba, lecturaChica } from './prueba-base'
+
+/** Todo cae en el Obelisco + 0,01° al sur por número de calle. */
+const geocodificador: Geocodificador = {
+  async geocodificar(d) {
+    const n = Number(/CALLE (\d+)/.exec(d.texto)?.[1] ?? NaN)
+    return Number.isFinite(n) ? { lat: -34.6037 - n * 0.01, lng: -58.3816, fuente: 'georef', precision: 'exacta', dudosa: false } : null
+  },
+}
+
+let base: Database
+let ctx: Contexto
+
+const regresoDe = async (citacion: number) => (await base.db.select().from(jornadas).where(eq(jornadas.odooCitacionId, citacion)))[0].odoo!.regreso as RegresoEstimado & { medioMin?: number; motor?: string }
+
+beforeAll(async () => {
+  base = await baseDePrueba()
+  ctx = {
+    database: base,
+    config: loadConfig({ DATA_DIR: 'data/pruebas', ODOO_MODO: 'apagado' }),
+    log: silentLogger,
+    bus: new Bus(),
+    odoo: new OdooApagado(),
+    geocodificador,
+    motor: new MotorDistancia(),
+  }
+  await base.db.insert(depositos).values({ nombre: 'PLS', direccion: '', lat: -34.6037, lng: -58.3816, principal: true })
+  const l = lecturaChica()
+  await aplicarLectura(base.db, l)
+  await importarHistoriaOdoo(base.db, l, PARAMETROS_POR_DEFECTO)
+  // Los destinos ya ubicados (como quedan en Producción después de geocodificar): el pin manda.
+  for (let n = 1; n <= 7; n++) {
+    const clave = `dir:${normalizarClave(`CALLE ${n} 100, CABA`)}`
+    await base.db
+      .insert(destinos)
+      .values({ clave, nombre: `Calle ${n}`, direccion: `CALLE ${n} 100, CABA`, lat: -34.6037 - n * 0.01, lng: -58.3816 })
+      .onConflictDoUpdate({ target: destinos.clave, set: { lat: -34.6037 - n * 0.01, lng: -58.3816 } })
+  }
+})
+
+afterAll(async () => {
+  await base?.close()
+})
+
+describe('estimarRegresos', () => {
+  it('calcula una vez y, si no cambió nada, no recalcula', async () => {
+    expect(await estimarRegresos(ctx)).toBe(3)
+    expect(await estimarRegresos(ctx)).toBe(0)
+  })
+
+  it('si cambian las franjas de tráfico, se recalcula con el tráfico nuevo', async () => {
+    const antes = (await regresoDe(101)).medioMin!
+    const factorAntes = factorTrafico(PARAMETROS_POR_DEFECTO.trafico, 16 * 60)
+    await guardarParametros(base.db, { trafico: [{ desde: 0, hasta: 1440, factor: 2.5 }] }, null)
+    expect(await estimarRegresos(ctx)).toBe(3)
+    expect((await regresoDe(101)).medioMin).toBeCloseTo((antes / factorAntes) * 2.5, -0.5)
+    await guardarParametros(base.db, { trafico: PARAMETROS_POR_DEFECTO.trafico }, null)
+    await estimarRegresos(ctx)
+  })
+
+  it('si el analista corrige el pin de una parada, se recalcula', async () => {
+    const antes = (await regresoDe(101)).medioMin!
+    // La última vuelta de CT/101 es "CALLE 3": el pin estaba 5,5 km más cerca de lo que es.
+    await base.db.update(destinos).set({ lat: -34.6037 - 0.08 }).where(eq(destinos.clave, `dir:${normalizarClave('CALLE 3 100, CABA')}`))
+    expect(await estimarRegresos(ctx)).toBeGreaterThanOrEqual(1)
+    expect((await regresoDe(101)).medioMin).toBeGreaterThan(antes)
+  })
+})
+
+describe('si OSRM no responde', () => {
+  it('lo estimado en línea recta queda como tal y se recalcula cuando OSRM vuelve', async () => {
+    let caido = true
+    const fetchOsrm = (async (url: string) => {
+      if (caido) throw new Error('connect ECONNREFUSED 127.0.0.1:5000')
+      const q = new URL(url).searchParams
+      const s = (q.get('sources') ?? '').split(';').length
+      const d = (q.get('destinations') ?? '').split(';').length
+      const tabla = (v: number) => Array.from({ length: s }, () => new Array<number>(d).fill(v))
+      return new Response(JSON.stringify({ code: 'Ok', durations: tabla(3600), distances: tabla(30_000) }))
+    }) as typeof fetch
+    ctx.motor = new MotorOsrm('http://osrm.prueba', silentLogger, { fetch: fetchOsrm })
+    try {
+      await estimarRegresos(ctx)
+      const r1 = await regresoDe(101)
+      expect(r1.motor).toBe('distancia')
+      expect(r1.firma?.startsWith('distancia;')).toBe(true)
+      caido = false
+      expect(await estimarRegresos(ctx)).toBe(3)
+      const r2 = await regresoDe(101)
+      expect(r2.motor).toBe('osrm')
+      // Una hora de manejo libre × el tráfico de las 16 h (volvió 16:30).
+      expect(r2.medioMin).toBe(Math.round(60 * factorTrafico(PARAMETROS_POR_DEFECTO.trafico, 16 * 60)))
+      expect(await estimarRegresos(ctx)).toBe(0)
+    } finally {
+      ctx.motor = new MotorDistancia()
+    }
+  })
+})

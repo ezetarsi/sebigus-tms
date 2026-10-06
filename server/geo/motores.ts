@@ -10,6 +10,9 @@ import type { LatLng, MotorRuteo } from './tipos'
 
 const R = 6_371_000
 
+/** La matriz salió del respaldo en línea recta porque OSRM no respondió (no es la del motor que se pidió). */
+export const usoRespaldo = (m: Matriz): boolean => (m as Matriz & { respaldo?: boolean }).respaldo === true
+
 export function metrosEntre(a: LatLng, b: LatLng): number {
   const rad = Math.PI / 180
   const dLat = (b.lat - a.lat) * rad
@@ -131,7 +134,7 @@ export class MotorOsrm implements MotorRuteo {
       return { duracion, distancia }
     } catch (err) {
       this.avisar(err)
-      return this.respaldo.matriz(puntos)
+      return Object.assign(await this.respaldo.matriz(puntos), { respaldo: true })
     }
   }
 
