@@ -39,8 +39,12 @@ export type CandidatoGeo = LatLng & {
 }
 
 export interface Geocodificador {
-  /** sinCache: vuelve a preguntar aunque esté en el caché ("volver a geocodificar"). */
-  geocodificar(d: DireccionGeo, opciones?: { sinCache?: boolean }): Promise<ResultadoGeo | null>
+  /**
+   * sinCache: vuelve a preguntar aunque esté en el caché ("volver a geocodificar").
+   * estricto: si algún proveedor no respondió, lanza en vez de devolver lo que haya (para no
+   * corregir un punto guardado con un resultado a medias).
+   */
+  geocodificar(d: DireccionGeo, opciones?: { sinCache?: boolean; estricto?: boolean }): Promise<ResultadoGeo | null>
   /** Varios candidatos para un texto libre (opcional: los dobles de prueba no lo necesitan). */
   buscar?(q: string, max?: number): Promise<CandidatoGeo[]>
 }

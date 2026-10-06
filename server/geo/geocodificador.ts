@@ -240,7 +240,7 @@ export class GeocodificadorEncadenado implements Geocodificador {
     return this.opciones.georefUrl ?? 'https://apis.datos.gob.ar/georef/api'
   }
 
-  async geocodificar(d: DireccionGeo, opciones: { sinCache?: boolean } = {}): Promise<ResultadoGeo | null> {
+  async geocodificar(d: DireccionGeo, opciones: { sinCache?: boolean; estricto?: boolean } = {}): Promise<ResultadoGeo | null> {
     const clave = normalizarClave(d.texto)
     if (!clave) return null
     if (!opciones.sinCache) {
@@ -250,8 +250,10 @@ export class GeocodificadorEncadenado implements Geocodificador {
         const { v: _v, ...r } = guardado
         return r
       }
-      // Un "no encontrado" reciente también se cachea (24 h) para no martillar a los proveedores.
-      if (hit && hit.lat == null && hit.fuente === 'ninguno' && Date.now() - hit.creado.getTime() < 24 * 3600_000) return null
+      // Un "no encontrado" reciente también se cachea (24 h) para no martillar a los proveedores
+      // (si es de estas reglas: con las nuevas quizás aparece).
+      const versionNinguno = (hit?.respuesta as { v?: number } | null)?.v
+      if (hit && hit.lat == null && hit.fuente === 'ninguno' && versionNinguno === VERSION_GEO && Date.now() - hit.creado.getTime() < 24 * 3600_000) return null
     }
 
     const p = partir(d.texto)
@@ -292,9 +294,10 @@ export class GeocodificadorEncadenado implements Geocodificador {
       delete r.entreCalles
     }
     if (r && !dentroDeAmba(r.lat, r.lng) && !r.dudosa) r = { ...r, dudosa: true, motivo: 'Queda fuera del AMBA: ¿es una entrega por expreso?' }
+    if (fallo && opciones.estricto) throw new Error(`Un proveedor no respondió para "${d.texto}"`)
     if (r || !fallo) {
       const fuente = r?.fuente ?? 'ninguno'
-      const respuesta = r ? { ...r, v: VERSION_GEO } : null
+      const respuesta = r ? { ...r, v: VERSION_GEO } : { v: VERSION_GEO }
       await this.db
         .insert(geocache)
         .values({ clave, lat: r?.lat ?? null, lng: r?.lng ?? null, fuente, precision: r?.precision ?? null, respuesta })

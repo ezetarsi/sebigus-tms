@@ -13,6 +13,7 @@ import { openDatabase, type Database } from './db/client'
 import { depositos, pedidos } from './db/schema'
 import { GeocodificadorEncadenado } from './geo/geocodificador'
 import { MotorDistancia, MotorOsrm, OSRM_DEMO } from './geo/motores'
+import { repasarAlArrancar } from './geo/ubicar'
 import type { MotorRuteo } from './geo/tipos'
 import type { Logger } from './log'
 import { OdooApagado, OdooSnapshot } from './odoo/snapshot'
@@ -83,6 +84,8 @@ export async function startServer({ config, log }: { config: Config; log: Logger
   // Primera lectura de Odoo si la base está vacía; después, cada ODOO_CADA_MIN minutos.
   const [{ n }] = (await database.db.select({ n: sql<number>`count(*)::int` }).from(pedidos)) as { n: number }[]
   if (n === 0 && ctx.odoo.modo !== 'apagado') void sincronizarYUbicar(ctx, 'arranque').catch((err) => log.error('Primera lectura de Odoo', err))
+  // Si cambiaron las reglas del geocodificador, corrige en segundo plano los destinos ya ubicados.
+  const pararRepaso = repasarAlArrancar(ctx)
   let timer: NodeJS.Timeout | null = null
   if (config.odoo.cadaMin > 0) {
     timer = setInterval(() => void sincronizarYUbicar(ctx, 'automatica').catch((err) => log.error('Lectura periódica de Odoo', err)), config.odoo.cadaMin * 60_000)
@@ -94,6 +97,7 @@ export async function startServer({ config, log }: { config: Config; log: Logger
     ctx,
     close: async () => {
       if (timer) clearInterval(timer)
+      pararRepaso()
       await new Promise<void>((ok) => server.close(() => ok()))
       await database.close()
     },

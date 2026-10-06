@@ -3,9 +3,10 @@
  */
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { openDatabase, type Database } from '../db/client'
+import { geocache } from '../db/schema'
 import { silentLogger } from '../log'
 import { partirDireccion, variantesCalle } from './direcciones'
-import { dentroDeAmba, GeocodificadorEncadenado, igualCalle, mismaCalle } from './geocodificador'
+import { dentroDeAmba, GeocodificadorEncadenado, igualCalle, mismaCalle, normalizarClave } from './geocodificador'
 
 describe('partirDireccion', () => {
   const casos: [string, Partial<ReturnType<typeof partirDireccion>>][] = [
@@ -327,6 +328,24 @@ describe('GeocodificadorEncadenado', () => {
     } finally {
       georefCaido = false
     }
+  })
+
+  it('"estricto": si un proveedor no respondió, lanza en vez de devolver lo que haya (para no corregir un punto guardado a medias)', async () => {
+    georefCaido = true
+    try {
+      const texto = 'COLECTORA ESTE RAMAL ESCOBAR 2348, 1625, ESCOBAR'
+      // Sin "estricto", lo de Nominatim; con "estricto", el error (y no se guarda nada en el caché).
+      await expect(geo.geocodificar({ texto }, { sinCache: true, estricto: true })).rejects.toThrow(/no respondió/)
+      expect(await geo.geocodificar({ texto }, { sinCache: true })).toMatchObject({ fuente: 'nominatim' })
+    } finally {
+      georefCaido = false
+    }
+  })
+
+  it('un "no encontrado" guardado con las reglas viejas se vuelve a buscar (con las nuevas quizás aparece)', async () => {
+    const texto = 'Eva Peron 1250, 1650, San Martin'
+    await database.db.insert(geocache).values({ clave: normalizarClave(texto), lat: null, lng: null, fuente: 'ninguno', precision: null, respuesta: null })
+    expect(await geo.geocodificar({ texto })).toMatchObject({ fuente: 'georef', precision: 'exacta', normalizada: expect.stringMatching(/EVA PERON/) })
   })
 
   it('Zárate y Campana están dentro del AMBA (no quedan para revisar por eso)', async () => {
