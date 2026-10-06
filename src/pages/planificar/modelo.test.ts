@@ -18,6 +18,7 @@ import {
   limpia,
   moverSobre,
   nuevaVuelta,
+  numeroDeVuelta,
   ordenMasCorto,
   quitar,
   reemplazarVueltas,
@@ -81,6 +82,16 @@ describe('operaciones de la asignación', () => {
     expect(a[0].vueltas.map((v) => v.map((x) => x.destinoId))).toEqual([[12, 10], [11]])
     expect(iguales([{ jornadaId: 1, vueltas: [[it_(1)], []] }], [{ jornadaId: 1, vueltas: [[it_(1)]] }])).toBe(true)
     expect(limpia([{ jornadaId: 1, vueltas: [[], [it_(1)]] }])).toEqual([{ jornadaId: 1, vueltas: [[it_(1)]] }])
+  })
+
+  it('una vuelta nueva y vacía al final lleva el número siguiente (no repite el de la anterior)', () => {
+    const { asig, vuelta } = nuevaVuelta(base, 2)
+    const vs = asig[1].vueltas
+    expect(vs.map((_, vi) => numeroDeVuelta(vs, vi))).toEqual([1, 2])
+    expect(numeroDeVuelta(vs, vuelta)).toBe(2)
+    // Con dos vueltas armadas y una nueva: 1, 2, 3.
+    const otra = nuevaVuelta(base, 1).asig[0].vueltas
+    expect(otra.map((_, vi) => numeroDeVuelta(otra, vi))).toEqual([1, 2, 3])
   })
 })
 

@@ -37,6 +37,15 @@ export function ubicaciones(a: Asig): Map<number, Ubicacion> {
   return m
 }
 
+/**
+ * El número (1..n) con el que se muestra la vuelta `vi`: las vueltas con paradas que tiene antes, más
+ * uno. Una vuelta vacía recién creada al final lleva el número que va a tener cuando se le sumen
+ * puntos (no el de la anterior).
+ */
+export function numeroDeVuelta(vueltas: unknown[][], vi: number): number {
+  return vueltas.slice(0, vi).filter((v) => v.length).length + 1
+}
+
 /** El plan (evaluado) de la vuelta `vi` de la asignación, salteando las vacías. */
 export function vueltaDelPlan(vueltas: ItemAsignacion[][], plan: JornadaPlan | undefined, vi: number): VueltaPlan | undefined {
   if (!plan || !vueltas[vi]?.length) return undefined
