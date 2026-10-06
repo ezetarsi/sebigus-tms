@@ -7,9 +7,10 @@ import { useState } from 'react'
 import { cn } from '@/lib/cn'
 import { hhmm } from '@shared/tiempo'
 import { minutoDelPlan, type MiJornada, type ParadaChofer } from '@shared/chofer'
+import { fmtBultos } from './numeros'
 import { BotonGrande, Dato } from './ui'
 
-export const fmtBultos = (n: number) => `${Number.isInteger(n) ? n : n.toFixed(1).replace('.', ',')} ${n === 1 ? 'bulto' : 'bultos'}`
+export { fmtBultos }
 
 export function ventanasTexto(p: ParadaChofer): string | null {
   if (!p.ventanas.length) return null

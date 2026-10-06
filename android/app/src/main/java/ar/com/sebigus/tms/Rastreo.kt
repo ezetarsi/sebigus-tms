@@ -31,15 +31,34 @@ data class Posicion(
 object ConfigRastreo {
     private const val PREFS = "rastreo"
 
-    data class Datos(val api: String, val token: String, val jornadaId: Int, val intervaloSeg: Int, val activo: Boolean)
+    /** `hasta`: milisegundos en que se deja de registrar solo (el cierre del día de la jornada; 0 = no se sabe: vencido). */
+    data class Datos(val api: String, val token: String, val jornadaId: Int, val intervaloSeg: Int, val activo: Boolean, val hasta: Long = 0L)
 
     fun leer(ctx: Context): Datos? {
         val p = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         val api = p.getString("api", null) ?: return null
         val token = p.getString("token", null) ?: return null
-        return Datos(api, token, p.getInt("jornadaId", 0), p.getInt("intervaloSeg", 15), p.getBoolean("activo", false))
+        val hasta = if (p.contains("hasta")) p.getLong("hasta", 0L) else heredarHasta(ctx)
+        return Datos(api, token, p.getInt("jornadaId", 0), p.getInt("intervaloSeg", 15), p.getBoolean("activo", false), hasta)
     }
 
+    /**
+     * La jornada la guardó el APK anterior (sin `hasta`): se le pone un tope contado desde lo último que
+     * registró y se guarda, para que no se corra con cada punto nuevo (ver Politica.hastaHeredado).
+     */
+    @Synchronized
+    private fun heredarHasta(ctx: Context): Long {
+        val p = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        // Mientras tanto pudo llegar un "iniciar" con el suyo.
+        if (p.contains("hasta")) return p.getLong("hasta", 0L)
+        val ultima = maxOf(p.getLong("ultTs", 0L), p.getLong("ultimoEnvio", 0L))
+        val hasta = Politica.hastaHeredado(ultima)
+        p.edit().putLong("hasta", hasta).commit()
+        return hasta
+    }
+
+    /** Guarda la jornada que se registra (y borra el motivo del último fin). */
+    @Synchronized
     fun guardar(ctx: Context, d: Datos) {
         ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
             .putString("api", d.api)
@@ -47,12 +66,23 @@ object ConfigRastreo {
             .putInt("jornadaId", d.jornadaId)
             .putInt("intervaloSeg", d.intervaloSeg)
             .putBoolean("activo", d.activo)
-            .apply()
+            .putLong("hasta", d.hasta)
+            .remove("fin")
+            .commit()
     }
 
-    fun desactivar(ctx: Context) {
-        ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putBoolean("activo", false).apply()
+    /**
+     * Deja de registrar y anota por qué (ver Fin). Con `token`, sólo si la jornada cargada sigue siendo la
+     * de ese token: si mientras tanto el chofer ingresó otro código, ésa sigue.
+     */
+    @Synchronized
+    fun anotarFin(ctx: Context, fin: String, token: String? = null) {
+        val p = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        if (token != null && p.getString("token", null) != token) return
+        p.edit().putBoolean("activo", false).putString("fin", fin).commit()
     }
+
+    fun fin(ctx: Context): String? = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getString("fin", null)
 
     fun anotarEnvio(ctx: Context, ms: Long) {
         ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putLong("ultimoEnvio", ms).apply()
@@ -77,17 +107,39 @@ object ConfigRastreo {
     }
 }
 
-/** Las posiciones que todavía no llegaron al servidor (SQLite del teléfono: sobreviven sin señal y a un reinicio). */
-class PosicionesDb(ctx: Context) : SQLiteOpenHelper(ctx, "posiciones.db", null, 1) {
+/**
+ * Las posiciones que todavía no llegaron al servidor (SQLite del teléfono: sobreviven sin señal y a un
+ * reinicio), y el token con el que se manda lo de cada jornada.
+ */
+class PosicionesDb(private val ctx: Context) : SQLiteOpenHelper(ctx, "posiciones.db", null, 2), ColaPosiciones {
     override fun onCreate(db: SQLiteDatabase) {
         db.execSQL(
             "CREATE TABLE pos (id INTEGER PRIMARY KEY AUTOINCREMENT, jornada INTEGER NOT NULL, ts INTEGER NOT NULL, " +
                 "lat REAL NOT NULL, lng REAL NOT NULL, precision REAL, velocidad REAL, rumbo REAL, bateria INTEGER)",
         )
         db.execSQL("CREATE INDEX pos_jornada ON pos (jornada, id)")
+        crearCredenciales(db)
     }
 
-    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {}
+    override fun onUpgrade(db: SQLiteDatabase, oldVersion: Int, newVersion: Int) {
+        if (oldVersion < 2) {
+            crearCredenciales(db)
+            // Lo que quedó de la versión anterior es de la jornada del código cargado: sale con ese token.
+            ConfigRastreo.leer(ctx)?.let { c ->
+                db.insertWithOnConflict("credencial", null, credencialValores(c.jornadaId, c.api, c.token), SQLiteDatabase.CONFLICT_REPLACE)
+            }
+        }
+    }
+
+    private fun crearCredenciales(db: SQLiteDatabase) {
+        db.execSQL("CREATE TABLE IF NOT EXISTS credencial (jornada INTEGER PRIMARY KEY, api TEXT NOT NULL, token TEXT NOT NULL)")
+    }
+
+    private fun credencialValores(jornadaId: Int, api: String, token: String) = ContentValues().apply {
+        put("jornada", jornadaId)
+        put("api", api)
+        put("token", token)
+    }
 
     @Synchronized
     fun insertar(p: Posicion) {
@@ -105,7 +157,7 @@ class PosicionesDb(ctx: Context) : SQLiteOpenHelper(ctx, "posiciones.db", null, 
     }
 
     @Synchronized
-    fun leer(jornadaId: Int, max: Int): List<Posicion> {
+    override fun leer(jornadaId: Int, max: Int): List<Posicion> {
         val out = ArrayList<Posicion>()
         readableDatabase.rawQuery(
             "SELECT id, jornada, ts, lat, lng, precision, velocidad, rumbo, bateria FROM pos WHERE jornada = ? ORDER BY id LIMIT ?",
@@ -131,19 +183,59 @@ class PosicionesDb(ctx: Context) : SQLiteOpenHelper(ctx, "posiciones.db", null, 
     }
 
     @Synchronized
-    fun borrarHasta(jornadaId: Int, id: Long) {
+    override fun borrarHasta(jornadaId: Int, id: Long) {
         writableDatabase.delete("pos", "jornada = ? AND id <= ?", arrayOf(jornadaId.toString(), id.toString()))
     }
 
-    /** Lo de otras jornadas (ya no se puede mandar con este token) se descarta. */
     @Synchronized
-    fun borrarOtrasJornadas(jornadaId: Int) {
-        writableDatabase.delete("pos", "jornada <> ?", arrayOf(jornadaId.toString()))
+    override fun jornadasConPendientes(): List<Int> {
+        val out = ArrayList<Int>()
+        readableDatabase.rawQuery("SELECT DISTINCT jornada FROM pos ORDER BY jornada", null).use { c ->
+            while (c.moveToNext()) out.add(c.getInt(0))
+        }
+        return out
+    }
+
+    /** El token de cada jornada lo deja el plugin al iniciar (y lo cambia si el chofer vuelve a ingresar el código). */
+    @Synchronized
+    fun guardarCredencial(jornadaId: Int, api: String, token: String) {
+        writableDatabase.insertWithOnConflict("credencial", null, credencialValores(jornadaId, api, token), SQLiteDatabase.CONFLICT_REPLACE)
+    }
+
+    @Synchronized
+    override fun credencial(jornadaId: Int): Credencial? =
+        readableDatabase.rawQuery("SELECT api, token FROM credencial WHERE jornada = ?", arrayOf(jornadaId.toString())).use { c ->
+            if (c.moveToFirst()) Credencial(c.getString(0), c.getString(1)) else null
+        }
+
+    @Synchronized
+    override fun borrarJornada(jornadaId: Int) {
+        val db = writableDatabase
+        db.delete("pos", "jornada = ?", arrayOf(jornadaId.toString()))
+        db.delete("credencial", "jornada = ?", arrayOf(jornadaId.toString()))
+    }
+
+    /**
+     * Tope de seguridad: un punto de hace más de unos días ya no lo acepta ningún token (vencen a las 36 h),
+     * y los tokens de jornadas sin nada pendiente (salvo la actual) no sirven más.
+     */
+    @Synchronized
+    fun podar(antesDe: Long, actual: Int?) {
+        val db = writableDatabase
+        db.delete("pos", "ts < ?", arrayOf(antesDe.toString()))
+        db.delete(
+            "credencial",
+            "jornada <> ? AND jornada NOT IN (SELECT DISTINCT jornada FROM pos)",
+            arrayOf((actual ?: Int.MIN_VALUE).toString()),
+        )
     }
 
     @Synchronized
     fun contar(jornadaId: Int): Int =
         readableDatabase.rawQuery("SELECT count(*) FROM pos WHERE jornada = ?", arrayOf(jornadaId.toString())).use { c -> if (c.moveToFirst()) c.getInt(0) else 0 }
+
+    @Synchronized
+    fun contarTodo(): Int = readableDatabase.rawQuery("SELECT count(*) FROM pos", null).use { c -> if (c.moveToFirst()) c.getInt(0) else 0 }
 }
 
 /** El cuerpo que espera POST /api/chofer/posiciones. Sin org.json para poder probarlo en la JVM. */
@@ -169,6 +261,25 @@ object LoteJson {
 
 /** Resultado de mandar un lote. */
 enum class Envio { OK, SIN_CONEXION, TOKEN_VENCIDO, RECHAZADO }
+
+/**
+ * El resultado y lo que contestó el servidor: si fue 2xx, o un 410 (la jornada terminó: el latido no se guarda y
+ * dice el estado, con el que el servicio se apaga; un lote de posiciones con 410 ya dejó guardado lo de antes del fin).
+ */
+data class Respuesta(val envio: Envio, val cuerpo: String?) {
+    companion object {
+        fun de(code: Int, cuerpo: String?): Respuesta {
+            val envio = when (code) {
+                in 200..299 -> Envio.OK
+                401 -> Envio.TOKEN_VENCIDO
+                408, 429 -> Envio.SIN_CONEXION
+                in 400..499 -> Envio.RECHAZADO
+                else -> if (code >= 500) Envio.SIN_CONEXION else Envio.RECHAZADO
+            }
+            return Respuesta(envio, if (envio == Envio.OK || code == 410) cuerpo else null)
+        }
+    }
+}
 
 /** El latido que espera POST /api/chofer/latido (cada ~60 s, aunque esté quieto). */
 data class Latido(
@@ -197,11 +308,12 @@ data class Latido(
  * demora la pone el intervalo, no el pedido, así que no hace falta una conexión persistente.
  */
 object ApiRastreo {
-    fun mandar(api: String, token: String, ps: List<Posicion>): Envio = post("$api/api/chofer/posiciones", token, LoteJson.armar(ps))
+    fun mandar(api: String, token: String, ps: List<Posicion>): Envio = post("$api/api/chofer/posiciones", token, LoteJson.armar(ps)).envio
 
-    fun latir(api: String, token: String, l: Latido): Envio = post("$api/api/chofer/latido", token, l.json())
+    /** El latido contesta el estado de la jornada: { ok, servidor, estado }, o 410 { error, estado } si ya terminó. */
+    fun latir(api: String, token: String, l: Latido): Respuesta = post("$api/api/chofer/latido", token, l.json())
 
-    private fun post(url: String, token: String, cuerpo: String): Envio {
+    private fun post(url: String, token: String, cuerpo: String): Respuesta {
         return try {
             val con = (URL(url).openConnection() as HttpURLConnection).apply {
                 requestMethod = "POST"
@@ -214,16 +326,10 @@ object ApiRastreo {
             con.outputStream.use { it.write(cuerpo.toByteArray(Charsets.UTF_8)) }
             val code = con.responseCode
             // Leer y cerrar la respuesta deja la conexión lista para el próximo envío.
-            runCatching { (if (code < 400) con.inputStream else con.errorStream)?.use { it.readBytes() } }
-            when (code) {
-                in 200..299 -> Envio.OK
-                401 -> Envio.TOKEN_VENCIDO
-                408, 429 -> Envio.SIN_CONEXION
-                in 400..499 -> Envio.RECHAZADO
-                else -> if (code >= 500) Envio.SIN_CONEXION else Envio.RECHAZADO
-            }
+            val leido = runCatching { (if (code < 400) con.inputStream else con.errorStream)?.use { it.readBytes() } }.getOrNull()
+            Respuesta.de(code, leido?.toString(Charsets.UTF_8))
         } catch (e: IOException) {
-            Envio.SIN_CONEXION
+            Respuesta(Envio.SIN_CONEXION, null)
         }
     }
 }

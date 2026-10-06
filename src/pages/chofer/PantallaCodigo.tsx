@@ -2,7 +2,7 @@
  * Entrada del chofer: el código de 6 dígitos de su jornada (se lo da logística, o viene en el QR
  * como ?codigo=). Teclado numérico propio y enorme: no aparece el teclado del teléfono.
  */
-import { Delete, Loader2, Server, WifiOff } from 'lucide-react'
+import { CloudUpload, Delete, Loader2, Server, TriangleAlert, WifiOff } from 'lucide-react'
 import { motion } from 'motion/react'
 import { useEffect, useRef, useState } from 'react'
 import { cn } from '@/lib/cn'
@@ -12,7 +12,21 @@ import { BotonGrande, CampoGrande, Hoja, vibrar } from './ui'
 
 const CLAVE_NOMBRE = 'tms:chofer:nombre'
 
-export function PantallaCodigo({ inicial, aviso, alEntrar }: { inicial?: string | null; aviso?: string | null; alEntrar: (s: Sesion) => void }) {
+export function PantallaCodigo({
+  inicial,
+  aviso,
+  alEntrar,
+  sinEnviar = 0,
+  noRecibidas = 0,
+}: {
+  inicial?: string | null
+  aviso?: string | null
+  alEntrar: (s: Sesion) => void
+  /** Lo que quedó de la jornada anterior y se sigue mandando solo. */
+  sinEnviar?: number
+  /** Lo de antes que logística no recibió: se ve (con el motivo) al entrar a una jornada. */
+  noRecibidas?: number
+}) {
   const [codigo, setCodigo] = useState((inicial ?? '').replace(/\D/g, '').slice(0, 6))
   const [nombre, setNombre] = useState(() => {
     try {
@@ -124,6 +138,18 @@ export function PantallaCodigo({ inicial, aviso, alEntrar }: { inicial?: string 
         ) : aviso ? (
           <div className="font-semibold text-naranja">{aviso}</div>
         ) : null}
+        {sinEnviar > 0 && (
+          <div className="mt-1.5 flex items-center gap-2 text-sm font-medium text-suave">
+            <CloudUpload className="size-4 shrink-0 text-celeste" />
+            {sinEnviar === 1 ? 'Queda 1 cosa de antes por mandar' : `Quedan ${sinEnviar} cosas de antes por mandar`}: sale sola cuando haya señal.
+          </div>
+        )}
+        {noRecibidas > 0 && (
+          <div className="mt-1.5 flex items-center gap-2 text-sm font-semibold text-rojo">
+            <TriangleAlert className="size-4 shrink-0" />
+            Logística no recibió {noRecibidas === 1 ? '1 cosa de antes' : `${noRecibidas} cosas de antes`}. Entrá con tu código para ver qué pasó.
+          </div>
+        )}
       </div>
 
       <label className="mt-1 block">

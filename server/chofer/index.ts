@@ -11,6 +11,8 @@
  *   POST /api/chofer/posiciones                  { posiciones: [{ ts, lat, lng, precision?, velocidad?, rumbo?, bateria? }] }
  *   POST /api/chofer/terminar                    { id, ts, lat?, lng? }
  *   POST /api/chofer/latido                      { ts, bateria?, cargando?, red?, gps?, primerPlano?, app?, version? } cada ~60 s
+ *                                                → { ok, servidor, estado }; terminada: 410 { error, estado } (con ese
+ *                                                  estado la app Android apaga el GPS, aunque la hayan terminado desde otro teléfono)
  *
  * `id` lo genera el teléfono (idempotencia) y `ts` es la hora del teléfono en milisegundos.
  *
@@ -20,10 +22,12 @@
  * Un vigilante (fuera de los tests) cierra cada tanto las jornadas de días pasados que quedaron abiertas y escribe en
  * Odoo, en orden y con reintentos, lo que marcó el chofer.
  */
+import { eq } from 'drizzle-orm'
 import type { Context, Hono } from 'hono'
 import { bodyLimit } from 'hono/body-limit'
 import { z } from 'zod'
 import { requiereChofer } from '../auth'
+import { jornadas } from '../db/schema'
 import type { AppEnv, Contexto } from '../contexto'
 import { enSegundoPlano, seEstaCerrando } from '../trabajos'
 import { ErrorChofer, MAX_FOTO_BYTES } from './fotos'
@@ -153,12 +157,16 @@ export function registrarChofer(app: Hono<AppEnv>, ctx: Contexto): void {
     const r = latido.safeParse(await c.req.json().catch(() => null))
     if (!r.success) return c.json({ error: 'Latido inválido', detalle: r.error.issues.slice(0, 5) }, 400)
     const chofer = c.get('chofer')!
+    // El estado de la jornada: el GPS de la app Android se apaga solo si ya terminó (p. ej. desde otro teléfono).
+    const estado = async () => (await db.select({ estado: jornadas.estado }).from(jornadas).where(eq(jornadas.id, chofer.jornadaId)))[0]?.estado ?? null
     try {
       await guardarLatido(ctx, chofer.jornadaId, r.data, chofer)
     } catch (err) {
-      return responderError(c, err)
+      // Jornada terminada: el latido no se guarda (410) y el estado va igual, para que la app apague el GPS.
+      if (err instanceof ErrorChofer) return c.json({ error: err.message, estado: await estado() }, err.status)
+      throw err
     }
-    return c.json({ ok: true, servidor: Date.now() })
+    return c.json({ ok: true, servidor: Date.now(), estado: await estado() })
   })
 
   // Logística: los teléfonos de cada jornada y el código (telefonos.ts).

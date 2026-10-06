@@ -12,9 +12,19 @@ import type { PosicionChofer } from '@shared/chofer'
 import { metrosEntre } from '@shared/chofer'
 import { cola } from './cola'
 import { baseApi, pedir } from './conexion'
-import { esNativo, Rastreo } from './nativo'
+import { hastaDeJornada } from './estado'
+import { esNativo, Rastreo, type EstadoRastreo } from './nativo'
 
-export type EstadoGps = { posicion: PosicionChofer | null; error: string | null; nativo: boolean }
+export { hastaDeJornada, MARGEN_FIN_DEL_DIA_MIN } from './estado'
+
+/**
+ * `arreglar`: el cartel del error es un botón cuando el chofer lo arregla desde ahí: volver a pedir el
+ * permiso (lo negó una vez) o abrir los ajustes de la app (bloqueado, o con la ubicación aproximada).
+ */
+export type EstadoGps = { posicion: PosicionChofer | null; error: string | null; nativo: boolean; arreglar: { boton: string; hacer: () => void } | null }
+
+/** Cómo se arregla desde el cartel: 'pedir' vuelve a mostrar el diálogo de Android; 'ajustes' abre los de la app. */
+export type ArregloGps = 'pedir' | 'ajustes'
 
 /** En movimiento: un punto cada 4 s o cada 25 m. Quieto: cada 30 s. */
 const MOVIMIENTO_MS = 4_000
@@ -27,8 +37,52 @@ const LATIDO_MS = 60_000
 
 type Bateria = { level: number; charging: boolean }
 
-export function useGps(activo: boolean, sesion: { token: string; jornadaId: number } | null): EstadoGps {
-  const [estado, setEstado] = useState<EstadoGps>({ posicion: null, error: null, nativo: esNativo() })
+/** Lo que hay que decirle al chofer según el estado del GPS nativo (null = nada) y cómo se arregla desde el cartel. */
+export function avisoDelRastreo(est: Pick<EstadoRastreo, 'permiso' | 'fin'>): { texto: string; arreglo: ArregloGps | null } | null {
+  if (est.fin === 'fin_del_dia') return { texto: 'Ya cerró el día de esta jornada y el GPS dejó de registrar. Si terminaste, tocá Terminé.', arreglo: null }
+  if (est.fin === 'codigo_vencido') return { texto: 'Tu código venció: volvé a ingresarlo para que logística vea por dónde vas.', arreglo: null }
+  switch (est.permiso) {
+    case 'concedido':
+      return null
+    case 'aproximada':
+      return { texto: 'Activá "Ubicación precisa" para la app: con la aproximada logística no ve por dónde vas.', arreglo: 'ajustes' }
+    case 'denegado':
+      return { texto: 'La ubicación de la app está bloqueada: permitila en los ajustes ("mientras se usa la app").', arreglo: 'ajustes' }
+    default:
+      // Lo negó una vez (o todavía no contestó): Android todavía muestra el diálogo, que tiene "Mientras se usa la app".
+      return { texto: 'Logística no ve por dónde vas: la app no tiene permiso de ubicación.', arreglo: 'pedir' }
+  }
+}
+
+/** Lo que dice el botón del cartel. */
+export const BOTON_ARREGLO: Record<ArregloGps, string> = { pedir: 'Permitir ubicación', ajustes: 'Abrir ajustes' }
+
+const abrirAjustes = () => void Rastreo.abrirAjustes().catch(() => {})
+
+/** Los puntos del recorrido que el GPS de la app todavía tiene en el teléfono (null en el navegador). */
+export function usePuntosSinMandar(mirar: boolean): number | null {
+  const [n, setN] = useState<number | null>(null)
+  useEffect(() => {
+    if (!esNativo() || !mirar) return
+    let vivo = true
+    const leer = () => void Rastreo.estado().then((e) => vivo && setN(e.pendientes), () => {})
+    leer()
+    const t = setInterval(leer, 5_000)
+    return () => {
+      vivo = false
+      clearInterval(t)
+    }
+  }, [mirar])
+  return n
+}
+
+/**
+ * `activo`: si la jornada tiene que estar midiendo (`estado.ts → rastreoActivo`). null = todavía no se
+ * sabe (la ruta no cargó): no se toca el GPS nativo (al abrir la app no hay que apagarlo para prenderlo
+ * un segundo después). `fecha`: la del plan, para el tope del día del servicio nativo.
+ */
+export function useGps(activo: boolean | null, sesion: { token: string; jornadaId: number } | null, fecha?: string | null): EstadoGps {
+  const [estado, setEstado] = useState<EstadoGps>({ posicion: null, error: null, nativo: esNativo(), arreglar: null })
   const buffer = useRef<PosicionChofer[]>([])
   const ultimo = useRef<PosicionChofer | null>(null)
   const ultimoFix = useRef(0)
@@ -39,43 +93,66 @@ export function useGps(activo: boolean, sesion: { token: string; jornadaId: numb
   /** Si el permiso estaba denegado, se vuelve a intentar cada tanto (el chofer puede prenderlo después). */
   const [intento, setIntento] = useState(0)
   const jornadaId = sesion?.jornadaId ?? null
+  const hasta = fecha ? hastaDeJornada(fecha) : undefined
 
   // ── App Android: el servicio nativo
   useEffect(() => {
-    if (!esNativo() || !token || jornadaId == null) return
-    let quitar: (() => void) | null = null
+    if (!esNativo() || !token || jornadaId == null || activo == null) return
+    const quitar: (() => void)[] = []
     let vivo = true
+    const fallo = (err: unknown) => vivo && setEstado((e) => ({ ...e, error: `GPS: ${(err as Error).message}` }))
+    /** Pide el permiso (el diálogo de Android) y prende el GPS: al entrar y desde el botón del cartel. */
+    const pedirEIniciar = async () => {
+      await Rastreo.pedirPermisos()
+      const est = await Rastreo.iniciar({ api: baseApi(), token, jornadaId, intervaloSeg: 4, hasta })
+      mostrar(est)
+      return est
+    }
+    const arreglos: Record<ArregloGps, () => void> = { pedir: () => void pedirEIniciar().catch(fallo), ajustes: abrirAjustes }
+    const mostrar = (est: EstadoRastreo) => {
+      if (!vivo) return
+      const aviso = avisoDelRastreo(est)
+      const arreglo = aviso?.arreglo
+      setEstado((e) => ({ ...e, error: aviso?.texto ?? null, arreglar: arreglo ? { boton: BOTON_ARREGLO[arreglo], hacer: arreglos[arreglo] } : null }))
+    }
     void (async () => {
       try {
         if (activo) {
-          const permiso = await Rastreo.pedirPermisos()
-          if (permiso.ubicacion !== 'concedido') setEstado((e) => ({ ...e, error: 'Activá la ubicación de la app (permitir "siempre" o "mientras se usa").' }))
-          const est = await Rastreo.iniciar({ api: baseApi(), token, jornadaId, intervaloSeg: 4 })
+          // Primero se escucha: si iniciar() falla (Android no deja prender el servicio con la app atrás),
+          // al volver a la app el plugin lo prende solo y avisa con 'estado', que saca el cartel; y los
+          // puntos se ven en el mapa.
+          const h = await Rastreo.addListener('posicion', (p) => vivo && setEstado((e) => ({ ...e, posicion: p, error: null, arreglar: null })))
+          const h2 = await Rastreo.addListener('estado', mostrar)
+          quitar.push(() => void h.remove(), () => void h2.remove())
+          if (!vivo) return void quitar.splice(0).forEach((q) => q())
+          const est = await pedirEIniciar()
           if (est.ultimaPosicion && vivo) setEstado((e) => ({ ...e, posicion: est.ultimaPosicion }))
-          const h = await Rastreo.addListener('posicion', (p) => vivo && setEstado((e) => ({ ...e, posicion: p, error: null })))
-          quitar = () => void h.remove()
         } else {
+          // Deja de medir; lo que quedó en el teléfono se manda igual (ya, o cuando vuelva la señal).
           await Rastreo.detener()
         }
       } catch (err) {
-        if (vivo) setEstado((e) => ({ ...e, error: `GPS: ${(err as Error).message}` }))
+        fallo(err)
       }
     })()
     return () => {
       vivo = false
-      quitar?.()
+      quitar.splice(0).forEach((q) => q())
     }
-  }, [activo, token, jornadaId])
+  }, [activo, token, jornadaId, hasta])
 
   // ── Navegador: watchPosition + envío directo
   useEffect(() => {
-    if (esNativo() || !activo || !token || !('geolocation' in navigator)) return
+    if (esNativo() || !activo || !token || jornadaId == null || !('geolocation' in navigator)) return
+    // Lo que no sale directo va a la cola con esta jornada y este token: los últimos puntos llegan al cerrar
+    // la pantalla (al Salir la cola ya no tiene jornada) y se tienen que mandar igual.
+    const de = { jornadaId, token }
     const enviar = async () => {
       if (enviando.current || !buffer.current.length) return
       if (Date.now() - ultimoEnvio.current < ENVIO_MIN_MS) return
       const lote = buffer.current.splice(0)
       if (!navigator.onLine) {
-        void cola.agregarPosiciones(lote)
+        void cola.agregarPosiciones(lote, de)
         return
       }
       enviando.current = true
@@ -84,7 +161,7 @@ export function useGps(activo: boolean, sesion: { token: string; jornadaId: numb
         await pedir('/api/chofer/posiciones', { cuerpo: { posiciones: lote }, token, ms: 8_000 })
       } catch {
         // Sin señal o el servidor no respondió: a la cola del teléfono (se manda sola después).
-        void cola.agregarPosiciones(lote)
+        void cola.agregarPosiciones(lote, de)
       } finally {
         enviando.current = false
       }
@@ -126,9 +203,9 @@ export function useGps(activo: boolean, sesion: { token: string; jornadaId: numb
       clearInterval(t)
       if (reintento) clearTimeout(reintento)
       const resto = buffer.current.splice(0)
-      if (resto.length) void cola.agregarPosiciones(resto)
+      if (resto.length) void cola.agregarPosiciones(resto, de)
     }
-  }, [activo, token, intento])
+  }, [activo, token, jornadaId, intento])
 
   // ── Navegador: latido cada 60 s (y al ir o volver de segundo plano)
   useEffect(() => {

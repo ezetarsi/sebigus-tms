@@ -1,12 +1,14 @@
 /**
  * Hojas secundarias del chofer: todas las paradas, lo pendiente de enviar y el menú.
  */
-import { CheckCircle2, CircleDollarSign, CloudOff, CloudUpload, List, LogOut, Moon, RefreshCw, Sun, TriangleAlert, XCircle } from 'lucide-react'
+import { Check, CheckCircle2, CircleDollarSign, CloudOff, CloudUpload, ImageOff, List, LogOut, Moon, PauseCircle, RefreshCw, Sun, TriangleAlert, XCircle } from 'lucide-react'
 import { cn } from '@/lib/cn'
+import { entero } from '@/lib/formato'
 import { hhmm } from '@shared/tiempo'
 import { textoMotivo, type MiJornada, type OpChofer, type ParadaChofer } from '@shared/chofer'
 import type { ItemCola } from './almacen'
-import { cola, type EstadoCola } from './cola'
+import { cola, esperaConfirmacion, pausaDe, rechazadasDeVerdad, type EstadoCola } from './cola'
+import { pesosExactos } from './numeros'
 import { fmtBultos, horaDe } from './TarjetaParada'
 import { BotonGrande, Hoja } from './ui'
 
@@ -75,6 +77,8 @@ export function HojaParadas({ j, abierta, alCerrar, alElegir }: { j: MiJornada; 
   )
 }
 
+const sinPunto = (t: string) => t.replace(/[.s]+$/, '')
+
 const NOMBRE_OP: Record<OpChofer['tipo'], string> = {
   iniciar: 'Inicio de la jornada',
   llegue: 'Llegada',
@@ -88,18 +92,34 @@ const NOMBRE_OP: Record<OpChofer['tipo'], string> = {
 function describir(it: ItemCola, j: MiJornada | null): string {
   const op = it.op
   const parada = 'paradaId' in op && j ? j.vueltas.flatMap((v) => v.paradas).find((p) => p.id === op.paradaId) : null
-  if (op.tipo === 'posiciones') return `${NOMBRE_OP.posiciones} (${op.posiciones.length} puntos)`
-  return `${NOMBRE_OP[op.tipo]}${parada ? ` · ${parada.destino.nombre}` : ''}${it.foto ? ' · con foto' : ''}`
+  const otra = j && it.jornadaId !== j.id ? ' · de otra jornada' : ''
+  if (op.tipo === 'posiciones') return `${NOMBRE_OP.posiciones} (${entero(op.posiciones.length)} puntos)${otra}`
+  return `${NOMBRE_OP[op.tipo]}${parada ? ` · ${parada.destino.nombre}` : ''}${op.tipo === 'gasto' ? ` · ${pesosExactos(op.importe)}` : ''}${it.foto ? ' · con foto' : ''}${otra}`
 }
 
-/** Chip de la cabecera: al día / enviando / sin señal. */
-export function ChipEnvio({ c, alTocar }: { c: EstadoCola; alTocar: () => void }) {
+/** Chip de la cabecera: lo que no se guardó / en espera / al día / enviando / sin señal. */
+export function ChipEnvio({ c, token, jornadaId, alTocar }: { c: EstadoCola; token: string; jornadaId: number; alTocar: () => void }) {
   const n = c.items.length
+  const noGuardadas = rechazadasDeVerdad(c).length
+  // "En espera" si logística está cambiando esta jornada, o si todo lo que falta es de otra que está en espera.
+  const enEspera = !!pausaDe(c, jornadaId) || (n > 0 && c.items.every((it) => esperaConfirmacion(c, it)))
   const base = 'flex h-10 items-center gap-1.5 rounded-full px-3 text-sm font-bold active:scale-95'
-  if (c.sinSesion)
+  if (c.tokenVencido === token)
     return (
       <button onClick={alTocar} className={cn(base, 'bg-rojo/15 text-rojo')}>
         <TriangleAlert className="size-4" /> Código vencido
+      </button>
+    )
+  if (noGuardadas)
+    return (
+      <button onClick={alTocar} className={cn(base, 'bg-rojo/15 text-rojo')}>
+        <TriangleAlert className="size-4" /> {noGuardadas} sin guardar
+      </button>
+    )
+  if (n && enEspera)
+    return (
+      <button onClick={alTocar} className={cn(base, 'bg-naranja/15 text-naranja')}>
+        <PauseCircle className="size-4" /> En espera · {n}
       </button>
     )
   if (!n)
@@ -122,19 +142,31 @@ export function ChipEnvio({ c, alTocar }: { c: EstadoCola; alTocar: () => void }
 }
 
 export function HojaPendientes({ c, j, abierta, alCerrar }: { c: EstadoCola; j: MiJornada | null; abierta: boolean; alCerrar: () => void }) {
+  const noGuardadas = rechazadasDeVerdad(c).length
+  // Lo que dice arriba es de la jornada abierta; lo de otra jornada en espera se marca en su renglón.
+  const pausa = pausaDe(c, j?.id)
+  const todoEnEspera = c.items.length > 0 && c.items.every((it) => esperaConfirmacion(c, it))
   return (
     <Hoja
       abierta={abierta}
       alCerrar={alCerrar}
-      titulo={c.items.length ? `${c.items.length} sin enviar` : 'Todo enviado'}
+      titulo={c.items.length ? `${c.items.length} sin enviar` : noGuardadas ? (noGuardadas === 1 ? '1 cosa no se guardó' : `${noGuardadas} cosas no se guardaron`) : 'Todo enviado'}
       subtitulo={
         c.items.length
-          ? c.sinConexion
-            ? 'No hay señal. Queda guardado en el teléfono y se manda solo cuando vuelva.'
-            : 'Mandando lo que hiciste…'
-          : c.ultimoOk
-            ? `Última vez que habló con logística: ${horaDe(new Date(c.ultimoOk).toISOString())}`
-            : 'No hay nada pendiente.'
+          ? pausa
+            ? pausa.estado === 'cancelada'
+              ? 'Logística sacó este camión del plan. Queda guardado en el teléfono: hablá con logística.'
+              : 'Logística está cambiando tu ruta. Queda guardado en el teléfono y se manda solo cuando la confirmen.'
+            : c.sinConexion
+              ? 'No hay señal. Queda guardado en el teléfono y se manda solo cuando vuelva.'
+              : todoEnEspera
+                ? 'Lo de otra jornada espera a que logística la confirme. Queda guardado en el teléfono y se manda solo.'
+                : 'Mandando lo que hiciste…'
+          : noGuardadas
+            ? 'Logística no lo recibió. Mirá el motivo, avisale a logística y probá de nuevo.'
+            : c.ultimoOk
+              ? `Última vez que habló con logística: ${horaDe(new Date(c.ultimoOk).toISOString())}`
+              : 'No hay nada pendiente.'
       }
       pie={
         c.items.length ? (
@@ -145,27 +177,60 @@ export function HojaPendientes({ c, j, abierta, alCerrar }: { c: EstadoCola; j: 
       }
     >
       <ul className="space-y-2">
-        {c.items.map((it, i) => (
-          <li key={it.seq} className="flex items-start gap-3 rounded-2xl border-2 border-borde bg-superficie p-3">
-            <CloudUpload className={cn('mt-0.5 size-5 shrink-0', i === 0 && c.enviando ? 'animate-pulse text-celeste' : 'text-tenue')} />
-            <div className="min-w-0 flex-1">
-              <div className="text-base font-semibold">{describir(it, j)}</div>
-              <div className="text-sm text-suave">
-                {horaDe(new Date(it.op.ts).toISOString())}
-                {it.intentos > 0 && ` · ${it.intentos} ${it.intentos === 1 ? 'intento' : 'intentos'}`}
+        {c.items.map((it, i) => {
+          const espera = esperaConfirmacion(c, it)
+          const deOtra = !j || it.jornadaId !== j.id
+          return (
+            <li key={it.seq} className="flex items-start gap-3 rounded-2xl border-2 border-borde bg-superficie p-3">
+              {espera ? (
+                <PauseCircle className="mt-0.5 size-5 shrink-0 text-naranja" />
+              ) : (
+                <CloudUpload className={cn('mt-0.5 size-5 shrink-0', i === 0 && c.enviando ? 'animate-pulse text-celeste' : 'text-tenue')} />
+              )}
+              <div className="min-w-0 flex-1">
+                <div className="text-base font-semibold">{describir(it, j)}</div>
+                <div className="text-sm text-suave">
+                  {horaDe(new Date(it.op.ts).toISOString())}
+                  {it.intentos > 0 && ` · ${it.intentos} ${it.intentos === 1 ? 'intento' : 'intentos'}`}
+                </div>
+                {espera && deOtra && <div className="mt-0.5 text-sm font-semibold text-naranja">En espera: logística está cambiando esa jornada.</div>}
               </div>
-            </div>
-          </li>
-        ))}
-        {c.rechazadas.map((it) => (
-          <li key={`r${it.seq}`} className="flex items-start gap-3 rounded-2xl border-2 border-rojo/40 bg-rojo/8 p-3">
-            <XCircle className="mt-0.5 size-5 shrink-0 text-rojo" />
-            <div className="min-w-0 flex-1">
-              <div className="text-base font-semibold">{describir(it, j)}</div>
-              <div className="text-sm text-rojo">No se pudo guardar: {it.error}. Avisale a logística.</div>
-            </div>
-          </li>
-        ))}
+            </li>
+          )
+        })}
+        {c.rechazadas.map((it) => {
+          const sinFoto = it.rechazo?.tipo === 'sin_foto'
+          return (
+            <li key={`r${it.seq}`} className={cn('rounded-2xl border-2 p-3', sinFoto ? 'border-naranja/40 bg-naranja/8' : 'border-rojo/40 bg-rojo/8')}>
+              <div className="flex items-start gap-3">
+                {sinFoto ? <ImageOff className="mt-0.5 size-5 shrink-0 text-naranja" /> : <XCircle className="mt-0.5 size-5 shrink-0 text-rojo" />}
+                <div className="min-w-0 flex-1">
+                  <div className="text-base font-semibold">{describir(it, j)}</div>
+                  <div className="text-sm text-suave">{horaDe(new Date(it.op.ts).toISOString())}</div>
+                  <div className={cn('mt-1 text-sm font-semibold', sinFoto ? 'text-naranja' : 'text-rojo')}>
+                    {sinFoto ? `Se guardó, pero sin la foto (${sinPunto(it.rechazo!.error)}).` : `Logística no lo recibió: ${sinPunto(it.rechazo?.error ?? it.error ?? 'error')}. Avisale a logística.`}
+                  </div>
+                </div>
+              </div>
+              <div className="mt-2 flex gap-2">
+                {!sinFoto && (
+                  <button onClick={() => void cola.reintentar(it.seq!)} className="flex h-11 flex-1 items-center justify-center gap-1.5 rounded-xl bg-superficie-2 font-semibold active:scale-95">
+                    <RefreshCw className="size-4" /> Reintentar
+                  </button>
+                )}
+                <button
+                  onClick={() => {
+                    if (!sinFoto && !window.confirm('¿Ya le avisaste a logística? Esto se borra del teléfono.')) return
+                    void cola.olvidar(it.seq!)
+                  }}
+                  className="flex h-11 flex-1 items-center justify-center gap-1.5 rounded-xl border-2 border-borde font-semibold active:scale-95"
+                >
+                  <Check className="size-4" /> Entendido
+                </button>
+              </div>
+            </li>
+          )
+        })}
       </ul>
     </Hoja>
   )

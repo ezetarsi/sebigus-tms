@@ -9,6 +9,7 @@ import {
   BatteryLow,
   BatteryMedium,
   BellRing,
+  Camera,
   Check,
   CircleCheck,
   Crosshair,
@@ -22,6 +23,7 @@ import {
   Phone,
   Play,
   Radio,
+  Receipt,
   Route,
   Search,
   Signal,
@@ -34,8 +36,9 @@ import {
 import { useMemo, useState } from 'react'
 import { cn } from '@/lib/cn'
 import { duracion, hhmm, pesosCorto } from '@/lib/formato'
+import { pesosExactos } from '../chofer/numeros'
 import { Insignia } from '@/ui/Insignia'
-import type { AlertaVivo, DetalleJornada, JornadaVivo } from '@shared/chofer'
+import { TIPOS_GASTO, type AlertaVivo, type DetalleJornada, type JornadaVivo } from '@shared/chofer'
 import { TEXTO_ESTADO } from '@shared/seguimiento'
 import { horaCorta, nombreCorto, reloj } from './ChipCamion'
 import { useAhora, type Aviso } from './datos'
@@ -317,6 +320,8 @@ export function IconoAlerta({ a }: { a: Pick<AlertaVivo, 'nivel'> }) {
 
 // ───────────────────────────── Panel del camión elegido ─────────────────────────────
 
+const TIPO_GASTO: Record<string, string> = Object.fromEntries(TIPOS_GASTO.map((t) => [t.id, t.texto]))
+
 const TEXTO_HITO: Record<string, string> = {
   llegada_deposito: 'Llegó al depósito',
   salida_deposito: 'Salió del depósito',
@@ -333,7 +338,25 @@ const TEXTO_HITO: Record<string, string> = {
   tramo: 'Tramo',
 }
 
-export function PanelCamion({ j, d, seguir, alSeguir, alCerrar }: { j: JornadaVivo; d: DetalleJornada | undefined; seguir: boolean; alSeguir: () => void; alCerrar: () => void }) {
+/**
+ * El camión elegido. `repetir`: la hora que se está repitiendo ("Repetir el día"); la línea de tiempo
+ * la sigue, igual que el mapa (los datos de la izquierda son los de ahora).
+ */
+export function PanelCamion({
+  j,
+  d,
+  repetir = null,
+  seguir,
+  alSeguir,
+  alCerrar,
+}: {
+  j: JornadaVivo
+  d: DetalleJornada | undefined
+  repetir?: number | null
+  seguir: boolean
+  alSeguir: () => void
+  alCerrar: () => void
+}) {
   const ahora = useAhora(1000)
   const [pestana, setPestana] = useState<'tiempo' | 'hitos'>('tiempo')
   const s = j.seguimiento
@@ -436,6 +459,32 @@ export function PanelCamion({ j, d, seguir, alSeguir, alCerrar }: { j: JornadaVi
               {s?.noPlanificadas ? <span className="text-amarillo"> · {s.noPlanificadas} paradas no planificadas</span> : null}
             </span>
           </Dato>
+          {d && d.gastos.length > 0 && (
+            <Dato icono={<Receipt className="size-3.5" />} etiqueta="Gastos del chofer">
+              <span className="numeros font-semibold">{pesosExactos(d.gastos.reduce((s, g) => s + g.importe, 0))}</span>
+              <ul className="mt-0.5 space-y-0.5">
+                {d.gastos.map((g) => (
+                  <li key={g.id} className="flex items-baseline gap-1.5">
+                    <span className="numeros text-suave">{horaCorta(Date.parse(g.ts))}</span>
+                    <span className="min-w-0 truncate" title={g.nota ?? undefined}>
+                      {TIPO_GASTO[g.tipo] ?? g.tipo}
+                      {g.nota ? <span className="text-suave"> · {g.nota}</span> : null}
+                    </span>
+                    <span className="numeros ml-auto shrink-0">{pesosExactos(g.importe)}</span>
+                    {g.foto ? (
+                      <a href={g.foto} target="_blank" rel="noreferrer" className="inline-flex shrink-0 items-center gap-0.5 text-celeste hover:underline" title="Ver la foto del ticket">
+                        <Camera className="size-3" /> ticket
+                      </a>
+                    ) : (
+                      <span className="shrink-0 text-tenue" title="El chofer no sacó foto del ticket">
+                        sin ticket
+                      </span>
+                    )}
+                  </li>
+                ))}
+              </ul>
+            </Dato>
+          )}
           <Dato icono={<Truck className="size-3.5" />} etiqueta="Citación">
             {s?.citacion.sinDato ? (
               <span className="text-suave">citado {hhmm(j.inicioMin)} · sin dato de la llegada (el GPS arrancó tarde)</span>
@@ -466,7 +515,7 @@ export function PanelCamion({ j, d, seguir, alSeguir, alCerrar }: { j: JornadaVi
           {!d ? (
             <div className="p-4 text-xs text-suave">Cargando…</div>
           ) : pestana === 'tiempo' ? (
-            <LineaTiempo d={d} j={j} ahora={ahora} />
+            <LineaTiempo d={d} j={j} ahora={repetir ?? ahora} repitiendo={repetir != null} />
           ) : (
             <ul className="h-full divide-y divide-borde overflow-y-auto px-4 text-xs">
               {hitos.map((h) => (
@@ -541,7 +590,7 @@ export function ListaAlertas({ feed, porId, alElegir, grande = false }: { feed: 
               const j = porId.get(a.jornadaId)
               return (
                 <li key={a.clave}>
-                  <button onClick={() => alElegir(a.jornadaId)} className={cn('flex w-full gap-2.5 px-4 py-2 text-left hover:bg-superficie-2/50', grande && 'py-3', !a.activa && a.clase === 'alerta' && 'opacity-60')}>
+                  <button onClick={() => alElegir(a.jornadaId)} className={cn('flex w-full gap-2.5 px-4 py-2 text-left hover:bg-superficie-2/50', grande && 'py-3', a.activa === false && a.clase === 'alerta' && 'opacity-60')}>
                     <span className={cn('mt-0.5', a.clase === 'hito' ? 'text-tenue' : a.nivel === 'grave' ? 'text-rojo' : a.nivel === 'atencion' ? 'text-naranja' : 'text-celeste')}>
                       {a.clase === 'hito' ? <MapPin className="size-3" /> : <IconoAlerta a={a} />}
                     </span>
