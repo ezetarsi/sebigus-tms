@@ -10,7 +10,7 @@ export const MAX_FOTO_BYTES = 12 * 1024 * 1024
 
 export class ErrorChofer extends Error {
   constructor(
-    readonly status: 400 | 401 | 403 | 404 | 409 | 413 | 422,
+    readonly status: 400 | 401 | 403 | 404 | 409 | 410 | 413 | 422,
     message: string,
   ) {
     super(message)

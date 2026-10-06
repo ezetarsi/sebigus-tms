@@ -224,6 +224,19 @@ export function minutoDelPlan(fecha: string, d: Date | string | number): number 
   return minutosEntre(instanteBA(fecha, 0), new Date(d))
 }
 
+/** Una marca vale desde 3 h antes de la citación (el chofer llega temprano al depósito). */
+export const MARGEN_ANTES_DE_LA_CITACION_MIN = 3 * 60
+/**
+ * El día de una jornada cierra a las 4 de la mañana del día siguiente (lo poco que cruce la medianoche). Pasado eso,
+ * la jornada que quedó abierta se cierra sola y su código ya no sirve.
+ */
+export const CIERRE_DEL_DIA_MIN = 24 * 60 + 4 * 60
+
+/** Entre qué instantes valen las horas que manda el teléfono para una jornada (del día del plan). */
+export function ventanaDeLaJornada(fecha: string, inicioMin: number): { desde: Date; hasta: Date } {
+  return { desde: instanteBA(fecha, inicioMin - MARGEN_ANTES_DE_LA_CITACION_MIN), hasta: instanteBA(fecha, CIERRE_DEL_DIA_MIN) }
+}
+
 export function calcularReal(d: DatosJornadaReal, ahora: Date = new Date()): JornadaReal {
   const citacion = instanteBA(d.fecha, d.inicioMin)
   const fin = d.finReal ?? (d.inicioReal ? ahora : null)

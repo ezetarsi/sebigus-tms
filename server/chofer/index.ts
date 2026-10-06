@@ -14,7 +14,11 @@
  *
  * `id` lo genera el teléfono (idempotencia) y `ts` es la hora del teléfono en milisegundos.
  *
- * Un vigilante (fuera de los tests) escribe en Odoo, en orden y con reintentos, lo que marcó el chofer.
+ * Con la jornada terminada el token queda revocado (auth.ts): GET /jornada sigue andando (la app ve que terminó y
+ * apaga el GPS), las marcas hechas antes del cierre entran, y las posiciones de después y los latidos dan 410.
+ *
+ * Un vigilante (fuera de los tests) cierra cada tanto las jornadas de días pasados que quedaron abiertas y escribe en
+ * Odoo, en orden y con reintentos, lo que marcó el chofer.
  */
 import type { Context, Hono } from 'hono'
 import { bodyLimit } from 'hono/body-limit'
@@ -24,7 +28,7 @@ import type { AppEnv, Contexto } from '../contexto'
 import { enSegundoPlano, seEstaCerrando } from '../trabajos'
 import { ErrorChofer, MAX_FOTO_BYTES } from './fotos'
 import { escribirPendientesEnOdoo } from './odoo'
-import { cargarMiJornada, guardarLatido, guardarPosiciones, procesarOperacion, type OpServidor } from './servicio'
+import { cargarMiJornada, cerrarJornadasVencidas, guardarLatido, guardarPosiciones, procesarOperacion, type OpServidor } from './servicio'
 
 const idOp = z.string().regex(/^[A-Za-z0-9_-]{8,64}$/, 'id inválido')
 const tsDisp = z.number().int().min(1_500_000_000_000).max(4_000_000_000_000)
@@ -118,8 +122,9 @@ export function registrarChofer(app: Hono<AppEnv>, ctx: Contexto): void {
       const paradaId = conParada ? Number(c.req.param('id')) : null
       if (conParada && !Number.isInteger(paradaId)) return c.json({ error: 'Parada inválida' }, 400)
       const op = { ...r.data, tipo, ...(conParada ? { paradaId } : {}) } as unknown as OpServidor
+      const chofer = c.get('chofer')!
       try {
-        return c.json(await procesarOperacion(ctx, c.get('chofer')!.jornadaId, op, foto))
+        return c.json(await procesarOperacion(ctx, chofer.jornadaId, op, foto, chofer))
       } catch (err) {
         return responderError(c, err)
       }
@@ -135,13 +140,22 @@ export function registrarChofer(app: Hono<AppEnv>, ctx: Contexto): void {
   app.post('/api/chofer/posiciones', requiereChofer(), async (c) => {
     const r = z.object({ posiciones: z.array(posicion).max(2000) }).safeParse(await c.req.json().catch(() => null))
     if (!r.success) return c.json({ error: 'Posiciones inválidas', detalle: r.error.issues.slice(0, 5) }, 400)
-    return c.json({ ok: true, ...(await guardarPosiciones(ctx, c.get('chofer')!.jornadaId, r.data.posiciones)) })
+    const chofer = c.get('chofer')!
+    const res = await guardarPosiciones(ctx, chofer.jornadaId, r.data.posiciones, chofer)
+    // Jornada terminada: lo de después del fin no se guarda, y el 410 le dice al teléfono que deje de mandar.
+    if (chofer.revocado && res.despues > 0) return c.json({ error: 'Tu jornada terminó: el GPS ya no se manda.', ...res }, 410)
+    return c.json({ ok: true, ...res })
   })
 
   app.post('/api/chofer/latido', requiereChofer(), async (c) => {
     const r = latido.safeParse(await c.req.json().catch(() => null))
     if (!r.success) return c.json({ error: 'Latido inválido', detalle: r.error.issues.slice(0, 5) }, 400)
-    await guardarLatido(ctx, c.get('chofer')!.jornadaId, r.data)
+    const chofer = c.get('chofer')!
+    try {
+      await guardarLatido(ctx, chofer.jornadaId, r.data, chofer)
+    } catch (err) {
+      return responderError(c, err)
+    }
     return c.json({ ok: true, servidor: Date.now() })
   })
 
@@ -149,12 +163,25 @@ export function registrarChofer(app: Hono<AppEnv>, ctx: Contexto): void {
 }
 
 /**
- * Cada minuto, en segundo plano: escribe en Odoo lo pendiente de lo que marcó el chofer (los reintentos). La primera
- * vuelta, a los pocos segundos de arrancar (lo que quedó de antes de un reinicio).
+ * Cada minuto, en segundo plano: escribe en Odoo lo pendiente de lo que marcó el chofer (los reintentos) y, cada 5
+ * minutos, cierra las jornadas de días pasados que quedaron abiertas. La primera vuelta, a los pocos segundos de
+ * arrancar (lo que quedó de antes de un reinicio).
  */
 export function iniciarVigilanteChofer(ctx: Contexto, cadaMs = 60_000): () => void {
+  let vuelta = 0
+  let corriendo = false
+  const revisar = async () => {
+    if (corriendo) return
+    corriendo = true
+    try {
+      if (vuelta++ % 5 === 0) await cerrarJornadasVencidas(ctx)
+      await escribirPendientesEnOdoo(ctx)
+    } finally {
+      corriendo = false
+    }
+  }
   const tick = () => {
-    if (!seEstaCerrando(ctx)) enSegundoPlano(ctx, 'Escrituras en Odoo de lo que marcó el chofer', escribirPendientesEnOdoo(ctx))
+    if (!seEstaCerrando(ctx)) enSegundoPlano(ctx, 'Vigilante del chofer (cierre del día y escrituras en Odoo)', revisar())
   }
   const primera = setTimeout(tick, 5_000)
   primera.unref()

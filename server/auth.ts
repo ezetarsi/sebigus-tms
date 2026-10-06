@@ -6,14 +6,15 @@ import { createHash, randomBytes, randomInt } from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 import { getConnInfo } from '@hono/node-server/conninfo'
-import { and, eq, gt, gte, inArray, isNotNull, lt, ne } from 'drizzle-orm'
+import { and, eq, gt, gte, inArray, isNotNull, isNull, lt, lte, ne } from 'drizzle-orm'
 import type { Context, Hono, MiddlewareHandler } from 'hono'
 import { deleteCookie, getCookie, setCookie } from 'hono/cookie'
 import { z } from 'zod'
+import { CIERRE_DEL_DIA_MIN } from '../shared/chofer'
 import { fechaBA } from '../shared/tiempo'
-import type { Db } from './db/client'
+import type { Db, Executor } from './db/client'
 import { dispositivos, jornadas, planes, sesiones, usuarios, type Rol } from './db/schema'
-import type { AppEnv, Contexto, UsuarioSesion } from './contexto'
+import type { AppEnv, ChoferSesion, Contexto, UsuarioSesion } from './contexto'
 import { getDummyHash, hashPassword, verifyPassword } from './passwords'
 
 export const COOKIE = 'tms_sesion'
@@ -88,13 +89,15 @@ export function cargarIdentidad(ctx: Contexto): MiddlewareHandler<AppEnv> {
     if (auth?.startsWith('Chofer ')) {
       const tokenHash = hashToken(auth.slice(7).trim())
       const [d] = await db
-        .select({ jornadaId: dispositivos.jornadaId, creado: dispositivos.creado })
+        .select({ jornadaId: dispositivos.jornadaId, creado: dispositivos.creado, revocado: dispositivos.revocado, estado: jornadas.estado })
         .from(dispositivos)
+        .innerJoin(jornadas, eq(jornadas.id, dispositivos.jornadaId))
         .where(eq(dispositivos.tokenHash, tokenHash))
-      if (d && Date.now() - d.creado.getTime() < DURACION_DISPOSITIVO_MS) {
-        c.set('chofer', { jornadaId: d.jornadaId, tokenHash })
-        // Sin await: no frena la petición por actualizar "visto por última vez".
-        void db.update(dispositivos).set({ ultimo: new Date() }).where(eq(dispositivos.tokenHash, tokenHash)).catch(() => {})
+      const chofer = d && Date.now() - d.creado.getTime() < DURACION_DISPOSITIVO_MS ? sesionDeChofer(d) : null
+      if (chofer) {
+        c.set('chofer', { ...chofer, tokenHash })
+        // Sin await: no frena la petición por actualizar "visto por última vez" (un teléfono de una jornada cerrada no cuenta).
+        if (!chofer.revocado) void db.update(dispositivos).set({ ultimo: new Date() }).where(eq(dispositivos.tokenHash, tokenHash)).catch(() => {})
       }
     }
     await next()
@@ -154,6 +157,33 @@ export function requiereRol(...roles: Rol[]): MiddlewareHandler<AppEnv> {
 
 /** Cualquier usuario logueado (incluido monitor). */
 export const requiereUsuario = requiereRol()
+
+/**
+ * Qué puede hacer el token de un teléfono según cómo está su jornada:
+ *  - confirmada o en curso, sin revocar: todo.
+ *  - terminada: el token quedó revocado al cerrarla. Sólo sirve para ver cómo quedó (la app deja de rastrear al
+ *    verla terminada) y para mandar lo que se hizo ANTES del cierre (la cola sin señal: servicio.ts lo controla);
+ *    las posiciones de después y los latidos se rechazan.
+ *  - en borrador o cancelada, o revocado y la jornada se volvió a confirmar: nada (401). La app guarda lo que tiene
+ *    en la cola y pide el código otra vez: cuando logística vuelve a confirmar, entra y lo manda.
+ */
+export function sesionDeChofer(d: { jornadaId: number; revocado: Date | null; estado: string }): Omit<ChoferSesion, 'tokenHash'> | null {
+  if (d.estado === 'terminada') return { jornadaId: d.jornadaId, revocado: d.revocado ?? new Date() }
+  if (d.estado !== 'confirmada' && d.estado !== 'en_curso') return null
+  if (d.revocado) return null
+  return { jornadaId: d.jornadaId, revocado: null }
+}
+
+/** Revoca los tokens de los teléfonos de esas jornadas (al terminar, al cerrarse solas, al cancelar o volver a borrador). */
+export async function revocarDispositivos(db: Executor, jornadaIds: number[], cuando = new Date()): Promise<number> {
+  if (!jornadaIds.length) return 0
+  const filas = await db
+    .update(dispositivos)
+    .set({ revocado: cuando })
+    .where(and(inArray(dispositivos.jornadaId, jornadaIds), isNull(dispositivos.revocado)))
+    .returning({ tokenHash: dispositivos.tokenHash })
+  return filas.length
+}
 
 export function requiereChofer(): MiddlewareHandler<AppEnv> {
   return async (c, next) => {
@@ -307,8 +337,9 @@ export function registrarAuth(app: Hono<AppEnv>, ctx: Contexto): void {
 
   /**
    * El chofer entra con el código de 6 dígitos de su jornada y recibe un token para su dispositivo.
-   * El código vence al cerrar el día del plan: sirve para las jornadas confirmadas o en curso de hoy
-   * (o de un plan ya confirmado para más adelante), nunca para las de días que ya pasaron.
+   * El código sólo sirve para las jornadas confirmadas o en curso de hoy (hasta que cierra el día: las 4 de la
+   * mañana del siguiente) o de mañana (el plan se confirma la tarde anterior y la app baja la ruta). Nunca para las de
+   * días que ya pasaron ni para las de más adelante.
    */
   app.post('/api/chofer/ingresar', async (c) => {
     const clave = `c:${ipDe(c)}`
@@ -318,7 +349,9 @@ export function registrarAuth(app: Hono<AppEnv>, ctx: Contexto): void {
       devolverIntento(clave)
       return c.json({ error: 'El código tiene 6 números.' }, 400)
     }
-    const hoy = fechaBA(ctx.ahora?.() ?? new Date())
+    const ahora = (ctx.ahora?.() ?? new Date()).getTime()
+    const desde = fechaBA(new Date(ahora - (CIERRE_DEL_DIA_MIN - 24 * 60) * 60_000))
+    const hasta = fechaBA(new Date(ahora + 24 * 60 * 60_000))
     const [j] = await db
       .select({ id: jornadas.id, estado: jornadas.estado })
       .from(jornadas)
@@ -328,7 +361,8 @@ export function registrarAuth(app: Hono<AppEnv>, ctx: Contexto): void {
           eq(jornadas.codigo, body.data.codigo),
           isNotNull(jornadas.codigo),
           inArray(jornadas.estado, ['confirmada', 'en_curso']),
-          gte(planes.fecha, hoy),
+          gte(planes.fecha, desde),
+          lte(planes.fecha, hasta),
         ),
       )
     if (!j) return c.json({ error: 'No encontré una jornada confirmada de hoy con ese código.' }, 404)

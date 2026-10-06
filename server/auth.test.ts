@@ -58,6 +58,7 @@ beforeAll(async () => {
     ['2026-10-04', '111111', 'en_curso'], // ayer, sin "terminé"
     [HOY, '222222', 'confirmada'],
     ['2026-10-06', '333333', 'confirmada'], // mañana, ya confirmado
+    ['2026-10-07', '444444', 'confirmada'], // pasado mañana: todavía no
   ] as const) {
     const [p] = await db.insert(planes).values({ fecha, depositoId: dep.id, estado: 'confirmado' }).returning()
     await db.insert(jornadas).values({ ...base, planId: p.id, estado, codigo })
@@ -123,6 +124,10 @@ describe('código de la jornada del chofer', () => {
   it('el de hoy y el de un plan confirmado para mañana sí', async () => {
     expect((await entrar('222222')).status).toBe(200)
     expect((await entrar('333333')).status).toBe(200)
+  })
+
+  it('el de pasado mañana todavía no (el código no anda dando vueltas días antes)', async () => {
+    expect((await entrar('444444')).status).toBe(404)
   })
 })
 
