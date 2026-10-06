@@ -49,6 +49,14 @@ describe('las paradas en el mapa del chofer', () => {
     expect(g[0].relevancia).toBeGreaterThan(g[1].relevancia)
   })
 
+  it('una avenida con paradas cada 90 m no queda toda en un círculo', () => {
+    // Cada ~90 m hacia el norte.
+    const ps = [0, 1, 2, 3, 4].map((i) => parada(i + 1, -34.6 + i * 0.00081, -58.4))
+    const g = puntosDelMapa(ps, null)
+    expect(g.length).toBeGreaterThan(1)
+    expect(g.every((x) => x.ids.length <= 3)).toBe(true)
+  })
+
   it('el número es el de la parada en la jornada, aunque una no tenga punto', () => {
     const g = puntosDelMapa([parada(1, null, null), parada(2, -34.6, -58.4), parada(3, -34.7, -58.5)], 1)
     expect(g.map((x) => x.etiqueta)).toEqual(['2', '3'])

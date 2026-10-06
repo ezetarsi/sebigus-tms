@@ -61,8 +61,11 @@ export function etiquetaNumeros(ns: number[]): string {
 
 export type PuntoMapa = { ids: number[]; etiqueta: string; estado: EstadoPunto; relevancia: number; actual: boolean; lng: number; lat: number }
 
-/** Distancia hasta la que dos paradas van en el mismo círculo: menos de media cuadra larga. */
-export const RADIO_GRUPO_M = 80
+/**
+ * Distancia hasta la que dos paradas van en el mismo círculo: una cuadra. Con el mapa a toda la ruta, dos
+ * círculos a menos de esto se pisan y no se lee ninguno.
+ */
+export const RADIO_GRUPO_M = 100
 
 /**
  * Los círculos del mapa. El número es el de la parada en toda la jornada (el mismo de "PARADA 3 DE 8"),
@@ -73,9 +76,10 @@ export function puntosDelMapa(paradas: ParadaChofer[], actualId: number | null, 
   paradas.forEach((p, i) => {
     if (p.destino.lat == null || p.destino.lng == null) return
     const m = { p, numero: i + 1, estado: estadoVisible(p, actualId) }
-    // Cerca de cualquiera del grupo (no sólo del primero): toda la cuadra queda junta.
+    // Cerca de alguna del grupo (no sólo de la primera), sin estirarse por toda una avenida: a menos del doble de todas.
     const aca = { lat: p.destino.lat, lng: p.destino.lng }
-    const g = grupos.find((x) => x.miembros.some((o) => metrosEntre({ lat: o.p.destino.lat!, lng: o.p.destino.lng! }, aca) < radioM))
+    const d = (o: { p: ParadaChofer }) => metrosEntre({ lat: o.p.destino.lat!, lng: o.p.destino.lng! }, aca)
+    const g = grupos.find((x) => x.miembros.some((o) => d(o) < radioM) && x.miembros.every((o) => d(o) < 2 * radioM))
     if (g) g.miembros.push(m)
     else grupos.push({ lng: p.destino.lng, lat: p.destino.lat, miembros: [m] })
   })
