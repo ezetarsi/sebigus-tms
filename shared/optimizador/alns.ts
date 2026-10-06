@@ -1055,6 +1055,14 @@ export function iteracionesPorDefecto(n: number): number {
   return Math.max(1000, Math.min(8000, n * 80))
 }
 
+/**
+ * Iteraciones que se estima que entran en `ms`: una cuenta fija por tamaño (en la máquina de desarrollo
+ * una iteración tarda ~n/100 ms; se toma el 80 %), nunca el reloj, para que siga siendo determinístico.
+ */
+export function iteracionesEnTiempo(n: number, ms: number): number {
+  return Math.max(1, Math.floor((80 * ms) / Math.max(1, n)))
+}
+
 export type Estadistica = { operador: string; peso: number; usos: number }
 
 export function resolver(m: Modelo, inicial: AsignacionManual[], t0: number): { sol: Sol; iteraciones: number; operadores: Estadistica[] } {
@@ -1132,6 +1140,10 @@ export function resolver(m: Modelo, inicial: AsignacionManual[], t0: number): { 
   let vActual = vMejor
   let it = 0
   const itPlan = Math.max(0, Math.floor(p.iteracionesMax ?? iteracionesPorDefecto(m.n)))
+  // Hasta dónde se enfría: las iteraciones previstas o, si se estima que no entran en el límite de
+  // tiempo, las que entrarían (así, si corta el tiempo, ya buscó en frío alrededor del mejor). Después
+  // sigue en frío hasta el tope. Es una cuenta fija: el reloj nunca cambia el camino de la búsqueda.
+  const itFrio = Math.min(itPlan, iteracionesEnTiempo(m.n, limite))
   // Temperatura inicial: que un 3 % del costo variable (lo que no está pago de antemano) se acepte la mitad de las veces.
   let fijo = 0
   for (const r of mejor.rutas) if (r.jc.j.citada) fijo += r.jc.j.costoServicio
@@ -1144,9 +1156,10 @@ export function resolver(m: Modelo, inicial: AsignacionManual[], t0: number): { 
   const Tf = T0 / 1000
   const hayQueBuscar = m.n > 0 && m.J > 0 && (removibles(c, mejor).length > 0 || mejor.libres.length > 0)
 
-  // Fase 1: cerrar camiones contratados que sobran (hasta el 40 % de las iteraciones).
+  // Fase 1: cerrar camiones contratados que sobran (hasta el 40 % de las iteraciones en que se enfría:
+  // si no, en un día grande con el límite de tiempo no quedaba tiempo para la fase 2).
   if (hayQueBuscar) {
-    const f = reducirFlota(c, mejor, Math.floor(itPlan * 0.4), T0 * 0.05)
+    const f = reducirFlota(c, mejor, Math.floor(itFrio * 0.4), T0 * 0.05)
     it += f.it
     if (mejorQue(f.v, vMejor)) {
       mejor = f.sol
@@ -1161,9 +1174,9 @@ export function resolver(m: Modelo, inicial: AsignacionManual[], t0: number): { 
   while (hayQueBuscar && it < itPlan) {
     const ahora = Date.now()
     if (ahora >= c.fin) break
-    let progreso = (it - it1) / Math.max(1, itPlan - it1)
-    const fraccionTiempo = (ahora - t0) / limite
-    if (fraccionTiempo > 0.5) progreso = Math.max(progreso, fraccionTiempo)
+    // La temperatura sigue sólo a las iteraciones, nunca al reloj: si se completan antes del límite, la
+    // respuesta es la misma en cualquier máquina y con cualquier carga.
+    const progreso = (it - it1) / Math.max(1, itFrio - it1)
     const T = T0 * Math.pow(Tf / T0, Math.min(1, progreso))
 
     const d = ruleta(pesosD)

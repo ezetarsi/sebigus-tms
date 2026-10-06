@@ -51,23 +51,25 @@ evaluarJornada(problema, jornada, vueltas) // ETAs, tiempo pago, extra y costo d
 1. **Base**: lo fijado en su lugar.
 2. **Construcción**: la mejor de tres (regret-3; inserción de las más lejanas primero; el plan inicial
    completado), pulida con búsqueda local.
-3. **Fase 1, cerrar camiones** (hasta el 40 % de las iteraciones): vacía la jornada no citada que
-   menos lleva, la prohíbe y destruye/repara en las demás hasta que todo entre (se ahorra un servicio
-   entero) o se acabe el presupuesto de esa intentona.
+3. **Fase 1, cerrar camiones** (hasta el 40 % de las iteraciones en que se enfría): vacía la jornada
+   no citada que menos lleva, la prohíbe y destruye/repara en las demás hasta que todo entre (se ahorra
+   un servicio entero) o se acabe el presupuesto de esa intentona.
 4. **Fase 2, ALNS**: en cada iteración se quita un grupo de paradas (al azar, las peores, las
    relacionadas, una vuelta, una jornada, un cluster, cerrar una jornada) y se reinsertan (greedy,
    greedy con ruido, regret-2, regret-3, en orden al azar); 2-opt/or-opt en las rutas tocadas;
    aceptación por recocido simulado; los pesos de los operadores se adaptan cada 100 iteraciones según
    cuánto mejoraron. Cada nuevo mejor se pule con relocate, swap, 2-opt\* y permutación de vueltas.
    - Temperatura inicial: que una suba del 3 % del costo variable se acepte la mitad de las veces;
-     baja geométricamente hasta 1/1000 según las iteraciones (o según el tiempo, pasada la mitad del
-     límite).
+     baja geométricamente hasta 1/1000 según las iteraciones, **nunca según el reloj**: las del tope o,
+     si se estima que no entran en `tiempoLimiteMs` (una cuenta fija: ~n/100 ms por iteración, al 80 %),
+     las que entrarían; después sigue en frío hasta el tope o hasta que corte el tiempo.
    - Al insertar una parada sin ventanas en una vuelta larga, sólo se simulan las 5 posiciones de
      menos rodeo en calle libre (con ventanas en juego, todas). Se probó filtrar también con ventanas:
      no ganó tiempo y con muchas ventanas daba un poco peor, así que no quedó.
 5. **Corte**: `iteracionesMax` (por defecto `max(1000, min(8000, 80 × paradas))`) o `tiempoLimiteMs`,
    lo que llegue primero. Con el mismo problema, semilla y tope la respuesta es idéntica en cualquier
-   máquina, siempre que el tope de iteraciones llegue antes que el de tiempo.
+   máquina y con cualquier carga, siempre que el tope de iteraciones llegue antes que el de tiempo
+   (hay un test con un reloj que ya va por el 90 % del límite).
 
 `optimizarOrden`: vueltas de hasta 8 paradas, todas las permutaciones; más largas, 2-opt + or-opt desde
 varios arranques. Respeta `fijaOrden` y no cambia qué paradas lleva cada vuelta.
@@ -99,7 +101,7 @@ sintéticos es mejor o igual que el greedy de la primera versión en todos los c
 
 ## Tests
 
-`npm test` (vitest), 45 tests en tres archivos:
+`npm test` (vitest), 46 tests en tres archivos:
 
 - `evaluar.test.ts`: ETAs, regreso y costo con los dos fines de jornada, espera por ventana, llegada
   fuera de ventana, redondeo de la extra (y sus bordes), vueltas que vuelven a cargar, carga por bulto,
@@ -109,12 +111,13 @@ sintéticos es mejor o igual que el greedy de la primera versión en todos los c
 - `modelo.test.ts`: el modelo rápido da lo mismo que `evaluarJornada`, simulando todo y de forma
   incremental.
 - `optimizar.test.ts`: siempre factible, sin repetidas y salido de `evaluarJornada`; respeta lo fijado;
-  el plan inicial nunca empeora; determinístico; mejor o igual que el greedy inicial; 150 × 8 dentro del
-  tiempo; no usa camiones no citados si alcanza; decide cuántos hacen falta; prefiere repartir antes que
-  pagar extra; fin en la última entrega termina antes; segunda vuelta cuando no entra; habilidades y los
-  "no_*"; una sobrecarga o vueltas de más fijadas no dejan pasar paradas libres; motivos de lo que
-  queda afuera; prioridad; balance; casos vacíos; y `optimizarOrden` (permutaciones, búsqueda local,
-  orden fijo, jornada inexistente).
+  el plan inicial nunca empeora; determinístico (también con un reloj lento que no llega a cortar);
+  mejor o igual que el greedy inicial; 150 × 8 dentro del tiempo; no usa camiones no citados si
+  alcanza; decide cuántos hacen falta; prefiere repartir antes que pagar extra; fin en la última
+  entrega termina antes; segunda vuelta cuando no entra; habilidades y los "no_*"; una sobrecarga o
+  vueltas de más fijadas no dejan pasar paradas libres; motivos de lo que queda afuera; prioridad;
+  balance; casos vacíos; y `optimizarOrden` (permutaciones, búsqueda local, orden fijo, jornada
+  inexistente).
 
 ## Benchmark contra lo que pasó
 

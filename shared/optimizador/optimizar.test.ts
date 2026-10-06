@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { cumpleRequisitos } from '../requisitos'
 import { costoObjetivo, evaluarAsignacion, evaluarJornada } from './evaluar'
 import { factible, optimizar, optimizarOrden } from './optimizar'
@@ -145,6 +145,32 @@ describe('optimizar', () => {
     const b = optimizar(p)
     expect(JSON.stringify({ ...a, ms: 0 })).toBe(JSON.stringify({ ...b, ms: 0 }))
     expect(a.iteraciones).toBe(400)
+  })
+
+  it('el reloj no cambia la respuesta si se completan las iteraciones antes del límite de tiempo', () => {
+    // Una máquina rápida (el reloj no avanza) y una cargada (desde el arranque ya va por el 90 % del
+    // límite, pero nunca lo alcanza): las dos hacen todas las iteraciones y tienen que coincidir.
+    const conReloj = <T>(fraccion: number, limite: number, f: () => T): T => {
+      let llamadas = 0
+      const reloj = vi.spyOn(Date, 'now').mockImplementation(() => 1_000_000 + (llamadas++ === 0 ? 0 : fraccion * limite))
+      try {
+        return f()
+      } finally {
+        reloj.mockRestore()
+      }
+    }
+    const firma = (s: SolucionRuteo) => ({ rutas: s.jornadas.map((j) => j.vueltas.map((v) => v.paradas.map((x) => x.id).join(' '))), sinAsignar: s.sinAsignar, objetivo: s.objetivo })
+    // Con 3 s entran las 300 iteraciones; con 50 ms se estima que no, y enfría antes (sigue igual de fijo).
+    for (const limite of [3000, 50]) {
+      for (const semilla of [1, 2, 5, 7]) {
+        const p = problemaPrueba({ paradas: 30, jornadas: 3, semilla, conVentanas: 0.3, iteracionesMax: 300, tiempoLimiteMs: limite })
+        const rapida = conReloj(0, limite, () => optimizar(p))
+        const lenta = conReloj(0.9, limite, () => optimizar(p))
+        expect(rapida.iteraciones).toBe(300)
+        expect(lenta.iteraciones).toBe(300)
+        expect(firma(lenta), `límite ${limite} ms, semilla ${semilla}`).toEqual(firma(rapida))
+      }
+    }
   })
 
   it('es mejor o igual que el greedy de la versión inicial', () => {
