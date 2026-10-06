@@ -7,7 +7,8 @@
  *
  * Idempotente: se puede correr después de cada sincronización. Cada citación cuenta una sola vez: lo
  * que el TMS ya planificó y salió a la calle (una jornada `tms` con esa citación, o la del mismo camión
- * ese día si salió sin citación) no se duplica: se le completa lo que se pagó.
+ * ese día si salió sin citación) no se duplica: se le completa lo que se pagó. Un camión que se sacó del
+ * plan pero cuya citación igual se despachó en Odoo pasa a ser la jornada de Odoo de ese día.
  *
  * Los datos raros no se esconden: quedan como avisos en la jornada (`odoo.avisos`) y se muestran.
  */
@@ -260,7 +261,11 @@ export async function importarHistoriaOdoo(db: Db, l: LecturaOdoo, p: Parametros
       const libre = propia ? undefined : libres.get(`${planId}|${v.id}`)
       if (libre) libres.delete(`${planId}|${v.id}`)
       const delTms = propia?.id ?? libre
-      const previa = existentes.find((j) => j.origen === 'odoo' && j.odooCitacionId === c.id)
+      // Un camión que el analista sacó del plan (jornada del TMS cancelada, que guarda su citación para
+      // cancelarla al confirmar) pero cuya citación igual se despachó en Odoo: salió y se pagó. Esa misma
+      // jornada pasa a ser la de Odoo del día: cuenta una sola vez y ya no queda una citación por cancelar.
+      const sacada = delTms == null ? existentes.find((j) => j.origen === 'tms' && j.estado === 'cancelada' && j.odooCitacionId === c.id) : undefined
+      const previa = existentes.find((j) => j.origen === 'odoo' && j.odooCitacionId === c.id) ?? sacada
       let jornadaId: number
       if (delTms != null) {
         // Ya la planificó el TMS: lo que se pagó sale de la citación (y se actualiza si Odoo lo
