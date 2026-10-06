@@ -144,6 +144,8 @@ export function filaCosto(e: EntradaFila): FilaCosto {
       extra = 0
       extraFuente = 'real'
     }
+    // Volvía al depósito, pero si se cargó un Uber del operario, se pagó.
+    regresoOperario = e.gastos.uber
   } else {
     const p = e.plan
     servicio = e.costoRealServicio ?? p?.costo.servicio ?? e.costoServicio

@@ -56,3 +56,11 @@ describe('peajes', () => {
     expect(filaCosto(entrada({ gastos: { peaje: 2_000, uber: 0, combustible: 0, otros: 0, cantidad: 1 } })).peajes).toBe(2_000)
   })
 })
+
+describe('gastos', () => {
+  it('el Uber del operario cargado en una jornada de Odoo suma al total', () => {
+    const f = filaCosto(entrada({ gastos: { peaje: 2_000, uber: 15_000, combustible: 0, otros: 0, cantidad: 2 } }))
+    expect(f.regresoOperario).toBe(15_000)
+    expect(f.total).toBe(600_000 + 60_000 + 2_000 + 15_000)
+  })
+})
