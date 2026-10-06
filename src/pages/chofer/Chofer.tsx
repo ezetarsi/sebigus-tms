@@ -107,8 +107,27 @@ export function Chofer() {
     setSesion(null)
   }, [])
 
-  if (!sesion) return <CodigoConCola inicial={codigoUrl} aviso={aviso} alEntrar={entrar} />
-  return <PantallaJornada key={`${sesion.jornadaId}:${sesion.token}`} sesion={sesion} oscuro={oscuro} alternarTema={alternarTema} alVencer={alVencer} alSalir={alSalir} />
+  return (
+    <Marco>
+      {sesion ? (
+        <PantallaJornada key={`${sesion.jornadaId}:${sesion.token}`} sesion={sesion} oscuro={oscuro} alternarTema={alternarTema} alVencer={alVencer} alSalir={alSalir} />
+      ) : (
+        <CodigoConCola inicial={codigoUrl} aviso={aviso} alEntrar={entrar} />
+      )}
+    </Marco>
+  )
+}
+
+/**
+ * Una columna del ancho de un celular: en la compu (quien toca "¿Sos chofer?" en el ingreso) no se estira a
+ * 1920 px con teclas de 600 px. En el teléfono es la pantalla entera.
+ */
+function Marco({ children }: { children: React.ReactNode }) {
+  return (
+    <div className="min-h-[100dvh] bg-fondo md:bg-superficie-2">
+      <div className="relative mx-auto min-h-[100dvh] w-full max-w-md bg-fondo md:border-x md:border-borde md:shadow-flota">{children}</div>
+    </div>
+  )
 }
 
 /** La pantalla del código, con lo que quedó de antes y se sigue mandando solo. */

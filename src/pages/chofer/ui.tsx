@@ -65,7 +65,7 @@ export function Hoja({ abierta, alCerrar, titulo, subtitulo, children, pie }: { 
             role="dialog"
             aria-modal="true"
             aria-label={typeof titulo === 'string' ? titulo : undefined}
-            className="relative flex max-h-[94dvh] flex-col rounded-t-[1.75rem] border-t border-borde bg-fondo shadow-flota"
+            className="relative mx-auto flex max-h-[94dvh] w-full max-w-md flex-col rounded-t-[1.75rem] border-t border-borde bg-fondo shadow-flota"
             initial={{ y: '100%' }}
             animate={{ y: 0 }}
             exit={{ y: '100%' }}
