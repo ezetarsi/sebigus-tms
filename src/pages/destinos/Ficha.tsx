@@ -15,16 +15,20 @@ import { fechaCorta, hhmm, numero } from '@/lib/formato'
 import { useDatos } from '@/lib/useDatos'
 import { Boton } from '@/ui/Boton'
 import { Campo, Etiqueta } from '@/ui/Campo'
+import { Dialogo } from '@/ui/Dialogo'
+import { MensajeError } from '@/ui/Estados'
 import { Insignia } from '@/ui/Insignia'
 import { Panel } from '@/ui/Panel'
 import { Pista } from '@/ui/Pista'
 import { NOMBRE_TIPO_ENTREGA, type TipoEntrega } from '@shared/alcance'
 import { type Borrador, cambiosDelBorrador, deDestino, rebasarBorrador } from './borrador'
+import { atencionEstimada, clienteDistinto, puntoManual, type ParametrosAtencion, type PuntoManual } from './calculos'
 import { ESTADOS_GEO, estadoGeo, fuenteLegible, repiteZona, type Candidato, type Destino, type FilaDestino, type RemitoDestino } from './tipos'
 
-const TONO_ENTREGA: Record<TipoEntrega, 'magenta' | 'celeste' | 'neutro' | 'amarillo'> = { reparto_propio: 'magenta', expreso: 'celeste', retiro: 'amarillo', sin_transportista: 'neutro' }
+/** Minutos con hasta dos decimales (0,25 por bulto no es "0,3"). */
+const minutos = new Intl.NumberFormat('es-AR', { maximumFractionDigits: 2 })
 
-type Parametros = { atencionBaseMin: number; atencionPorBultoMin: number; atencionExpresoMin: number }
+const TONO_ENTREGA: Record<TipoEntrega, 'magenta' | 'celeste' | 'neutro' | 'amarillo'> = { reparto_propio: 'magenta', expreso: 'celeste', retiro: 'amarillo', sin_transportista: 'neutro' }
 
 const PRESETS: { nombre: string; ventanas: Ventana[] }[] = [
   { nombre: 'Mañana 8 a 12', ventanas: [{ desde: 480, hasta: 720 }] },
@@ -41,6 +45,7 @@ export function Ficha({
   alMoverPunto,
   alDescartarPunto,
   alGuardado,
+  alCambiado,
   candidatos,
   setCandidatos,
   resaltado,
@@ -55,6 +60,8 @@ export function Ficha({
   alMoverPunto: (p: { lat: number; lng: number; etiqueta?: string }) => void
   alDescartarPunto: () => void
   alGuardado: (d: Destino) => void
+  /** Sólo actualiza el destino en la lista (el Deshacer puede llegar con la ficha de otro abierta). */
+  alCambiado: (d: Destino) => void
   candidatos: Candidato[]
   setCandidatos: (c: Candidato[]) => void
   resaltado: number | null
@@ -65,11 +72,13 @@ export function Ficha({
   const [borrador, setBorrador] = useState<Borrador>(() => deDestino(d))
   const [guardando, setGuardando] = useState(false)
   const [geocodificando, setGeocodificando] = useState(false)
+  /** "Volver a geocodificar" sobre un pin marcado a mano: primero se confirma. */
+  const [confirmarGeo, setConfirmarGeo] = useState(false)
   const [q, setQ] = useState('')
   const [buscando, setBuscando] = useState(false)
   const [nuevoRequisito, setNuevoRequisito] = useState('')
-  const { datos: remitos } = useDatos<RemitoDestino[]>(`/api/destinos/${d.id}/remitos`)
-  const { datos: parametros } = useDatos<Parametros>('/api/parametros')
+  const remitos = useDatos<RemitoDestino[]>(`/api/destinos/${d.id}/remitos`)
+  const { datos: parametros } = useDatos<ParametrosAtencion>('/api/parametros')
 
   // Llegó otra versión del destino (se guardó el punto, lo cambió otro analista, sincronizó): se toma
   // lo nuevo sólo en lo que no se tocó; lo que se está escribiendo sin guardar queda.
@@ -92,11 +101,10 @@ export function Ficha({
   const errorVentanas = borrador.ventanas.some((v) => v.hasta <= v.desde) ? 'Cada ventana tiene que terminar después de empezar.' : null
 
   const e = estadoGeo(d)
-  const estimada = parametros
-    ? d.esExpreso
-      ? parametros.atencionExpresoMin
-      : parametros.atencionBaseMin + parametros.atencionPorBultoMin * (fila.bultosPendientes || 0)
-    : null
+  // La misma cuenta y los mismos bultos que Planificar; con "Es un expreso" tal como está en pantalla (aunque no se guardó).
+  const bultosEstimados = fila.bultosPorPlanificar ?? 0
+  const estimada = parametros ? atencionEstimada(parametros, bultosEstimados, borrador.esExpreso) : null
+  const manual = puntoManual(d)
 
   const guardar = async () => {
     if (errorVentanas) return toast.error(errorVentanas)
@@ -130,15 +138,34 @@ export function Ficha({
     }
   }
 
+  /** Vuelve al pin del analista que se descartó (lo guarda de nuevo como marcado a mano). */
+  const restaurarManual = async (id: number, p: PuntoManual) => {
+    try {
+      const nuevo = await patch<Destino>(`/api/destinos/${id}`, p)
+      alCambiado(nuevo)
+      toast.success('Volvió el punto marcado a mano')
+    } catch (err) {
+      toast.error(`No pude volver al punto marcado a mano: ${(err as Error).message}`)
+    }
+  }
+
   const volverAGeocodificar = async () => {
+    setConfirmarGeo(false)
+    // El pin del analista (si lo había): con esto se puede deshacer.
+    const previo = manual
+    const id = d.id
     setGeocodificando(true)
     try {
-      const nuevo = await post<Destino>(`/api/destinos/${d.id}/geocodificar`, { forzar: d.geoFuente === 'manual' })
+      const nuevo = await post<Destino>(`/api/destinos/${id}/geocodificar`, { forzar: previo != null })
       alGuardado(nuevo)
       alDescartarPunto()
-      if (nuevo.lat == null) toast.warning('No se encontró la dirección: marcá el punto a mano.')
-      else if (nuevo.geoRevisar) toast.warning(nuevo.geoMotivo ?? 'Quedó para revisar')
-      else toast.success('Ubicado de nuevo')
+      const deshacer = previo ? { action: { label: 'Deshacer', onClick: () => void restaurarManual(id, previo) }, duration: 12_000 } : {}
+      // Si no lo encuentra, el punto de antes queda (para revisar): el del analista no se perdió.
+      const sigueElManual = previo != null && nuevo.lat === previo.lat && nuevo.lng === previo.lng
+      if (nuevo.lat == null) toast.warning('No se encontró la dirección', { description: 'Marcá el punto a mano o buscá otra dirección.' })
+      else if (sigueElManual) toast.warning('No se encontró la dirección', { description: 'Quedó tu punto, pero marcado para revisar.', ...deshacer })
+      else if (nuevo.geoRevisar) toast.warning(nuevo.geoMotivo ?? 'Quedó para revisar', { description: previo ? 'Se descartó el punto marcado a mano.' : undefined, ...deshacer })
+      else toast.success('Ubicado de nuevo', { description: previo ? 'Se descartó el punto marcado a mano. Si estaba mejor el tuyo, deshacelo.' : undefined, ...deshacer })
     } catch (err) {
       toast.error((err as Error).message)
     } finally {
@@ -270,8 +297,14 @@ export function Ficha({
                     Está bien así
                   </Boton>
                 )}
-                <Pista texto={d.geoFuente === 'manual' ? 'Descarta el punto marcado a mano y lo vuelve a buscar' : 'Vuelve a preguntarle a Georef y OpenStreetMap, sin usar lo guardado'}>
-                  <Boton tamano="sm" variante="secundario" icono={<RotateCcw className="size-3.5" />} cargando={geocodificando} onClick={() => void volverAGeocodificar()}>
+                <Pista texto={manual ? 'Busca la dirección de nuevo y reemplaza el punto marcado a mano (te pregunta antes y se puede deshacer)' : 'Vuelve a preguntarle a Georef y OpenStreetMap, sin usar lo guardado'}>
+                  <Boton
+                    tamano="sm"
+                    variante="secundario"
+                    icono={<RotateCcw className="size-3.5" />}
+                    cargando={geocodificando}
+                    onClick={() => (manual ? setConfirmarGeo(true) : void volverAGeocodificar())}
+                  >
                     Volver a geocodificar
                   </Boton>
                 </Pista>
@@ -279,6 +312,39 @@ export function Ficha({
             </>
           )}
         </Seccion>
+        {manual && (
+          <Dialogo
+            abierto={confirmarGeo}
+            alCambiar={setConfirmarGeo}
+            titulo="¿Reemplazar el punto marcado a mano?"
+            descripcion="El punto lo marcó un analista y manda sobre el geocodificador. Si lo volvés a buscar, queda el que encuentren Georef u OpenStreetMap."
+            pie={
+              <>
+                <Boton variante="fantasma" onClick={() => setConfirmarGeo(false)}>
+                  Dejar el mío
+                </Boton>
+                <Boton variante="primario" icono={<RotateCcw className="size-4" />} onClick={() => void volverAGeocodificar()}>
+                  Buscar de nuevo
+                </Boton>
+              </>
+            }
+          >
+            <div className="space-y-2.5 text-sm">
+              <div className="flex items-start gap-2.5 rounded-xl border border-magenta/30 bg-magenta/10 px-3 py-2.5">
+                <MapPin className="mt-0.5 size-4 shrink-0 text-magenta" />
+                <div className="min-w-0">
+                  <div className="font-medium">Marcado a mano</div>
+                  <div className="numeros text-xs text-suave">
+                    {manual.geoNormalizada ?? d.direccion} · {manual.lat.toFixed(5)}, {manual.lng.toFixed(5)}
+                  </div>
+                </div>
+              </div>
+              <p className="flex items-center gap-1.5 text-xs text-tenue">
+                <Undo2 className="size-3.5" /> Si el nuevo queda peor, tocá <b className="text-suave">Deshacer</b> en el aviso y vuelve el tuyo.
+              </p>
+            </div>
+          </Dialogo>
+        )}
 
         {/* Buscar otra dirección */}
         {puedeEditar && (
@@ -378,7 +444,21 @@ export function Ficha({
           </div>
           <div className="mt-2 space-y-1 text-xs">
             <Dato nombre="Aprendida con el GPS">{d.atencionAprendidaMin != null ? `${numero(d.atencionAprendidaMin)} min` : 'todavía no hay entregas medidas'}</Dato>
-            {estimada != null && <Dato nombre="Si no cargás nada">{d.atencionAprendidaMin != null ? `se usa la aprendida` : `~${numero(estimada)} min (${d.esExpreso ? 'base de expreso' : 'base + por bulto'})`}</Dato>}
+            {parametros && estimada != null && (
+              <Dato nombre="Si no cargás nada">
+                {d.atencionAprendidaMin != null ? (
+                  'se usa la aprendida'
+                ) : (
+                  <>
+                    <span className="numeros">~{numero(estimada)} min</span>
+                    <span className="block text-tenue">
+                      {borrador.esExpreso ? 'base de expreso' : 'base'} {numero(borrador.esExpreso ? parametros.atencionExpresoMin : parametros.atencionBaseMin)} min
+                      {bultosEstimados > 0 ? ` + ${minutos.format(parametros.atencionPorBultoMin)} × ${numero(bultosEstimados)} bultos por planificar` : ' (no hay bultos por planificar)'}
+                    </span>
+                  </>
+                )}
+              </Dato>
+            )}
           </div>
         </Seccion>
 
@@ -453,26 +533,47 @@ export function Ficha({
 
         {/* Remitos */}
         <Seccion titulo="Remitos" icono={<Package className="size-3.5" />}>
-          {!remitos ? (
-            <Loader2 className="size-4 animate-spin text-tenue" />
-          ) : !remitos.length ? (
+          {!remitos.datos ? (
+            remitos.error ? (
+              <MensajeError alReintentar={() => void remitos.recargar()}>No se pudieron leer los remitos.</MensajeError>
+            ) : (
+              <p className="flex items-center gap-2 text-xs text-tenue">
+                <Loader2 className="size-3.5 animate-spin" /> Leyendo los remitos…
+              </p>
+            )
+          ) : !remitos.datos.length ? (
             <p className="text-xs text-tenue">Sin remitos.</p>
           ) : (
             <ul className="divide-y divide-borde/60 text-xs">
-              {remitos.slice(0, 12).map((r) => (
-                <li key={r.id} className="flex items-center gap-2 py-1.5">
-                  <span className="numeros w-20 shrink-0 font-medium">{r.nombre}</span>
-                  <span className="min-w-0 flex-1 truncate text-suave">{r.clienteNombre || r.venta || '—'}</span>
-                  <span className="numeros text-tenue">{numero(r.bultos)} b.</span>
-                  <Insignia tono={TONO_ENTREGA[r.tipoEntrega]} className="px-1.5 py-0 text-[10px]" title={r.expreso ?? undefined}>
-                    {NOMBRE_TIPO_ENTREGA[r.tipoEntrega]}
-                  </Insignia>
-                  <EstadoRemito estado={r.estado} />
-                  {r.fechaCarga && <span className="numeros w-14 text-right text-tenue">{fechaCorta(r.fechaCarga.slice(0, 10))}</span>}
-                </li>
-              ))}
+              {remitos.datos.slice(0, 12).map((r) => {
+                // El cliente sólo si dice algo que el nombre del destino no dice; si no, la venta.
+                const detalle = clienteDistinto(r.clienteNombre, d.nombre) ?? r.venta
+                return (
+                  <li key={r.id} className="py-2">
+                    <div className="flex items-center gap-2">
+                      <span className="numeros shrink-0 font-medium">{r.nombre}</span>
+                      <span className="numeros shrink-0 text-tenue">{numero(r.bultos)} b.</span>
+                      <span className="ml-auto flex shrink-0 items-center gap-1.5">
+                        <Insignia tono={TONO_ENTREGA[r.tipoEntrega]} className="px-1.5 py-0 text-[10px]" title={r.expreso ?? undefined}>
+                          {NOMBRE_TIPO_ENTREGA[r.tipoEntrega]}
+                        </Insignia>
+                        <EstadoRemito estado={r.estado} />
+                      </span>
+                    </div>
+                    {(detalle || r.fechaCarga) && (
+                      <div className="mt-0.5 flex items-center gap-2 text-tenue">
+                        <span className="min-w-0 flex-1 truncate" title={detalle ?? undefined}>
+                          {detalle}
+                        </span>
+                        {r.fechaCarga && <span className="numeros shrink-0">cargado el {fechaCorta(r.fechaCarga.slice(0, 10))}</span>}
+                      </div>
+                    )}
+                  </li>
+                )
+              })}
             </ul>
           )}
+          {remitos.datos && remitos.datos.length > 12 && <p className="mt-1.5 text-[11px] text-tenue">Se muestran los 12 más nuevos de {remitos.datos.length}.</p>}
         </Seccion>
       </div>
 

@@ -49,6 +49,12 @@ export function registrarPedidos(app: Hono<AppEnv>, ctx: Contexto): void {
           pendientes: sql<number>`count(*) filter (where ${pedidos.estado} in ('pendiente','planificado'))::int`,
           entregas: sql<number>`count(*)::int`,
           bultosPendientes: sql<number>`coalesce(sum(${pedidos.bultos}) filter (where ${pedidos.estado} in ('pendiente','planificado')), 0)::float`,
+          /**
+           * Lo que Planificar ofrece para un camión (server/planes/dia.ts): los pendientes que todavía
+           * no están en una parada y los no entregados (vuelven a ofrecerse), sin los retiros. Con
+           * esto la ficha estima la atención igual que Planificar.
+           */
+          bultosPorPlanificar: sql<number>`coalesce(sum(${pedidos.bultos}) filter (where ${pedidos.tipoEntrega} <> 'retiro' and ((${pedidos.estado} = 'pendiente' and ${pedidos.paradaId} is null) or ${pedidos.estado} = 'no_entregado')), 0)::float`,
           /** Pendientes que son retiros (no entran al mapa). */
           retiros: sql<number>`count(*) filter (where ${pedidos.estado} in ('pendiente','planificado') and ${pedidos.tipoEntrega} = 'retiro')::int`,
           repartoPropio: sql<number>`count(*) filter (where ${pedidos.estado} in ('pendiente','planificado') and ${pedidos.tipoEntrega} = 'reparto_propio')::int`,
@@ -65,6 +71,7 @@ export function registrarPedidos(app: Hono<AppEnv>, ctx: Contexto): void {
           pendientes: t?.pendientes ?? 0,
           entregas: t?.entregas ?? 0,
           bultosPendientes: Math.round((t?.bultosPendientes ?? 0) * 100) / 100,
+          bultosPorPlanificar: Math.round((t?.bultosPorPlanificar ?? 0) * 100) / 100,
           retiros: t?.retiros ?? 0,
           repartoPropio: t?.repartoPropio ?? 0,
         }

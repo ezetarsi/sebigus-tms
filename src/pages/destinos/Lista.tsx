@@ -7,7 +7,7 @@ import { cn } from '@/lib/cn'
 import { entero, numero } from '@/lib/formato'
 import { Boton } from '@/ui/Boton'
 import { Campo } from '@/ui/Campo'
-import { Cargando, Vacio } from '@/ui/Estados'
+import { Cargando, MensajeError, Vacio } from '@/ui/Estados'
 import { Insignia } from '@/ui/Insignia'
 import { Panel } from '@/ui/Panel'
 import { Pista } from '@/ui/Pista'
@@ -16,7 +16,9 @@ import { ESTADOS_GEO, estadoGeo, FILTROS, pasaFiltro, repiteZona, type FilaDesti
 export function Lista({
   filas,
   todas,
-  cargando,
+  listo,
+  error,
+  alReintentar,
   texto,
   setTexto,
   filtro,
@@ -29,7 +31,11 @@ export function Lista({
 }: {
   filas: FilaDestino[]
   todas: FilaDestino[]
-  cargando: boolean
+  /** Ya llegó la lista (mientras no, ni los contadores ni el vacío dicen "0"). */
+  listo: boolean
+  /** No se pudo leer la lista (y no hay una anterior para mostrar). */
+  error: string | null
+  alReintentar: () => void
   texto: string
   setTexto: (s: string) => void
   filtro: Filtro
@@ -59,7 +65,11 @@ export function Lista({
           <div>
             <h1 className="text-base font-semibold">Destinos</h1>
             <p className="numeros text-xs text-suave">
-              {entero(todas.length)} puntos de entrega · {todas.length ? Math.round((100 * exactas) / todas.length) : 0} % bien ubicados
+              {!listo
+                ? error
+                  ? 'No se pudo leer la libreta'
+                  : 'Leyendo la libreta…'
+                : `${entero(todas.length)} puntos de entrega · ${todas.length ? Math.round((100 * exactas) / todas.length) : 0} % bien ubicados`}
             </p>
           </div>
           {puedeEditar && sinUbicar > 0 && (
@@ -89,15 +99,21 @@ export function Lista({
                 )}
               >
                 {f.nombre}
-                <span className={cn('rounded-full px-1.5 text-[10px]', activo ? 'bg-magenta/20' : 'bg-borde/60', f.id === 'revisar' && n > 0 && !activo && 'text-naranja')}>{n}</span>
+                {listo && <span className={cn('rounded-full px-1.5 text-[10px]', activo ? 'bg-magenta/20' : 'bg-borde/60', f.id === 'revisar' && n > 0 && !activo && 'text-naranja')}>{n}</span>}
               </button>
             )
           })}
         </div>
       </div>
       <div ref={lista} className="min-h-0 flex-1 overflow-auto">
-        {cargando && !todas.length ? (
-          <Cargando />
+        {!listo ? (
+          error ? (
+            <div className="p-4">
+              <MensajeError alReintentar={alReintentar}>No se pudieron leer los destinos: {error}</MensajeError>
+            </div>
+          ) : (
+            <Cargando texto="Leyendo los destinos…" />
+          )
         ) : !filas.length ? (
           <Vacio icono={<MapPin className="size-7" />} titulo={texto ? 'Nada con ese texto' : 'No hay destinos acá'}>
             {texto ? 'Probá con otra palabra o sacá el filtro.' : filtro === 'revisar' ? 'Todos los puntos están confirmados. ¡Bien!' : 'Cuando se lea Odoo aparecen los puntos de entrega.'}

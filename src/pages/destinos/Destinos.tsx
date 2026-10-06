@@ -25,7 +25,7 @@ const MARGEN = { top: 60, bottom: 60, left: 410, right: 440 }
 
 export function Destinos() {
   const { puedeEditar } = useSesion()
-  const { datos, setDatos, error, cargando, recargar } = useDatos<FilaDestino[]>('/api/destinos')
+  const { datos, setDatos, error, recargar } = useDatos<FilaDestino[]>('/api/destinos')
   const busqueda = useSearch()
   const [, navegar] = useLocation()
   const [texto, setTexto] = useState('')
@@ -101,6 +101,7 @@ export function Destinos() {
     return () => window.removeEventListener('keydown', tecla)
   }, [elegidoId, filas, elegir])
 
+  /** Pone el destino nuevo en la lista (sin tocar el punto sin guardar: lo usa también el Deshacer, que puede llegar con otro elegido). */
   const alGuardado = (d: Destino) => setDatos((filas) => filas?.map((f) => (f.destino.id === d.id ? { ...f, destino: d } : f)) ?? filas)
 
   const ubicarFaltantes = async () => {
@@ -134,7 +135,9 @@ export function Destinos() {
       <Lista
         filas={filas}
         todas={todas}
-        cargando={cargando}
+        listo={datos != null}
+        error={datos == null ? error : null}
+        alReintentar={() => void recargar()}
         texto={texto}
         setTexto={setTexto}
         filtro={filtro}
@@ -146,9 +149,10 @@ export function Destinos() {
         puedeEditar={puedeEditar}
       />
 
-      {error && (
+      {/* Sin datos, el error va en la lista (con reintentar); con datos, avisa que pueden estar viejos. */}
+      {error && datos != null && (
         <div className="absolute top-4 left-1/2 z-20 -translate-x-1/2">
-          <MensajeError>{error}</MensajeError>
+          <MensajeError alReintentar={() => void recargar()}>No se pudo actualizar la lista: {error}</MensajeError>
         </div>
       )}
 
@@ -165,6 +169,7 @@ export function Destinos() {
             alGuardado(d)
             setPendiente(null)
           }}
+          alCambiado={alGuardado}
           candidatos={candidatos}
           setCandidatos={setCandidatos}
           resaltado={resaltado}

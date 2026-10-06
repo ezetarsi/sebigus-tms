@@ -33,8 +33,12 @@ export type Destino = {
   actualizado: string
 }
 
-/** retiros y repartoPropio: cuántos de sus remitos pendientes son de cada tipo. */
-export type FilaDestino = { destino: Destino; pendientes: number; entregas: number; bultosPendientes: number; retiros: number; repartoPropio: number }
+/**
+ * retiros y repartoPropio: cuántos de sus remitos pendientes son de cada tipo. bultosPorPlanificar:
+ * los que Planificar ofrece para meter en un camión (pendientes sin parada y no entregados, sin los
+ * retiros); con ésos estima la atención.
+ */
+export type FilaDestino = { destino: Destino; pendientes: number; entregas: number; bultosPendientes: number; bultosPorPlanificar: number; retiros: number; repartoPropio: number }
 
 export type Candidato = { lat: number; lng: number; etiqueta: string; precision: 'exacta' | 'calle' | 'localidad'; fuente: 'georef' | 'nominatim'; departamento?: string; provincia?: string }
 

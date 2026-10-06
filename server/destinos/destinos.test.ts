@@ -62,6 +62,27 @@ describe('PATCH /api/destinos/:id', () => {
 
 const pedir = (ruta: string, init: RequestInit = {}) => app.request(ruta, { ...init, headers: { cookie, 'content-type': 'application/json', ...init.headers } })
 
+describe('GET /api/destinos', () => {
+  it('bultosPorPlanificar: lo que Planificar ofrece para un camión (pendientes sin parada y no entregados, sin retiros)', async () => {
+    const [d] = await database.db.insert(destinos).values({ clave: 'dir:roma', nombre: 'NUEVA ROMA SRL', direccion: 'Pasteur 142, CABA' }).returning()
+    await database.db.insert(pedidos).values([
+      { nombre: 'RI/1', destinoId: d.id, bultos: 25, estado: 'pendiente', tipoEntrega: 'reparto_propio' },
+      { nombre: 'RI/2', destinoId: d.id, bultos: 59, estado: 'pendiente', tipoEntrega: 'reparto_propio' },
+      // Planificado en una hoja de ruta de Odoo: no lo ofrece Planificar.
+      { nombre: 'RI/3', destinoId: d.id, bultos: 31, estado: 'planificado', tipoEntrega: 'reparto_propio' },
+      // Un retiro no va en camión.
+      { nombre: 'RI/4', destinoId: d.id, bultos: 7, estado: 'pendiente', tipoEntrega: 'retiro' },
+      // Lo que no se entregó vuelve a ofrecerse.
+      { nombre: 'RI/5', destinoId: d.id, bultos: 4, estado: 'no_entregado', tipoEntrega: 'reparto_propio' },
+      { nombre: 'RI/6', destinoId: d.id, bultos: 100, estado: 'entregado', tipoEntrega: 'reparto_propio' },
+    ])
+    const filas = (await (await pedir('/api/destinos')).json()) as { destino: { id: number }; bultosPendientes: number; bultosPorPlanificar: number }[]
+    const f = filas.find((x) => x.destino.id === d.id)!
+    expect(f.bultosPendientes).toBe(25 + 59 + 31 + 7)
+    expect(f.bultosPorPlanificar).toBe(25 + 59 + 4)
+  })
+})
+
 describe('POST /api/destinos/ubicar ("Ubicar N" de la pantalla)', () => {
   it('vuelve a buscar TODOS los que no tienen punto (tengan o no remitos), sin el caché, y dice cuántos intentó', async () => {
     const [conRemitos] = await database.db.insert(destinos).values({ clave: 'dir:a', nombre: 'Con remitos', direccion: 'Pergamino 3751, CABA' }).returning()
