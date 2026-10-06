@@ -211,6 +211,14 @@ describe('calcularAlertas con el seguimiento por GPS', () => {
     expect(r.find((x) => x.tipo === 'sin_senal')?.texto).toBe('Sin señal hace 3 h')
   })
 
+  it('el GPS apagado se avisa a los ~20 s: antes del primer minuto dice "hace menos de 1 min" (no "hace 0 min")', () => {
+    const apagado = (seg: number) => alertas(base(), new Date(t(600).getTime() + seg * 1000), resumen({ estado: 'gps_apagado', estadoDesde: t(600).getTime() })).find((x) => x.tipo === 'gps_apagado')?.texto
+    expect(apagado(20)).toBe('GPS apagado hace menos de 1 min')
+    expect(apagado(59)).toBe('GPS apagado hace menos de 1 min')
+    expect(apagado(60)).toBe('GPS apagado hace 1 min')
+    expect(apagado(150)).toBe('GPS apagado hace 3 min')
+  })
+
   it('entregó todo y no tocó "Terminé": sin ETA en vivo igual avisa la extra que se viene', () => {
     const cerradas = [1, 2, 3].map((id) => parada(id, 400 + id * 100, { estado: 'entregada', llegadaReal: t(800 + id), salidaReal: t(810 + id) }))
     const r = alertas(base({ paradas: cerradas }), t(960), resumen({ eta: null, ultimaPosicion: { ts: t(959).getTime(), lat: -34.5, lng: -58.3 }, ultimaSenal: t(959).getTime() }))
