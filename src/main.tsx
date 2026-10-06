@@ -7,7 +7,11 @@ import { createRoot } from 'react-dom/client'
 import { Toaster } from 'sonner'
 import { App } from './App'
 import { ProveedorSesion } from './lib/auth'
+import { escucharErroresDeCarga } from './lib/recarga'
 import { useTema } from './lib/tema'
+
+// Una pestaña de antes de un deploy que no encuentra un archivo de la versión vieja: se recarga una vez.
+escucharErroresDeCarga()
 
 /** Los avisos con el tema del TMS (no el del sistema operativo). */
 function Avisos() {
