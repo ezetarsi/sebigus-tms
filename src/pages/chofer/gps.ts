@@ -58,7 +58,11 @@ export function avisoDelRastreo(est: Pick<EstadoRastreo, 'permiso' | 'fin'>): { 
 
 const abrirAjustes = () => void Rastreo.abrirAjustes().catch(() => {})
 
-export function useGps(activo: boolean, sesion: { token: string; jornadaId: number } | null, fecha?: string | null): EstadoGps {
+/**
+ * `activo`: la jornada está en curso; null = todavía no se sabe (la ruta no cargó). Mientras no se sabe
+ * no se toca el GPS nativo: al abrir la app no hay que apagarlo para prenderlo un segundo después.
+ */
+export function useGps(activo: boolean | null, sesion: { token: string; jornadaId: number } | null, fecha?: string | null): EstadoGps {
   const [estado, setEstado] = useState<EstadoGps>({ posicion: null, error: null, nativo: esNativo(), arreglar: null })
   const buffer = useRef<PosicionChofer[]>([])
   const ultimo = useRef<PosicionChofer | null>(null)
@@ -74,7 +78,7 @@ export function useGps(activo: boolean, sesion: { token: string; jornadaId: numb
 
   // ── App Android: el servicio nativo
   useEffect(() => {
-    if (!esNativo() || !token || jornadaId == null) return
+    if (!esNativo() || !token || jornadaId == null || activo == null) return
     const quitar: (() => void)[] = []
     let vivo = true
     const mostrar = (est: EstadoRastreo) => {

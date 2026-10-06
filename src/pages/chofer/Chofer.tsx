@@ -174,7 +174,7 @@ function PantallaJornada({ sesion, oscuro, alternarTema, alVencer, alSalir }: { 
 
   const pendientes = useMemo(() => c.items.filter((i) => i.jornadaId === sesion.jornadaId).map((i) => i.op), [c.items, sesion.jornadaId])
   const j = useMemo(() => (base ? fusionar(base, pendientes) : null), [base, pendientes])
-  const gps = useGps(j?.estado === 'en_curso', sesion, j?.fecha)
+  const gps = useGps(j ? j.estado === 'en_curso' : null, sesion, j?.fecha)
 
   // Confirmación corta sobre el mapa (no tapa ningún botón ni se puede tocar sin querer).
   const [aviso, setAviso] = useState<{ texto: string; detalle?: string; n: number } | null>(null)
