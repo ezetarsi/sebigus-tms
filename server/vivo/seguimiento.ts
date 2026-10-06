@@ -17,7 +17,7 @@ import { z } from 'zod'
 import type { Contexto } from '../contexto'
 import { config as tablaConfig, depositos, destinos, hitos, jornadas, latidos, paradas, pedidos, planes, posiciones } from '../db/schema'
 import { atencionEstimada, leerParametros, type Parametros } from '../parametros'
-import { enSegundoPlano } from '../trabajos'
+import { enSegundoPlano, seEstaCerrando } from '../trabajos'
 import { calcularAlertas, proyectar, type AlertaVivo, type NivelAlerta } from '../../shared/chofer'
 import {
   AJUSTES_SEGUIMIENTO,
@@ -238,7 +238,12 @@ export class Seguimiento {
     this.programar(jornadaId)
     // El teléfono avisa que apagó el GPS: en cuanto falten unos puntos ya es "GPS apagado". Sin puntos
     // nuevos nada dispara otro análisis, así que se mira de nuevo pasado ese rato (no al vigilante).
-    if (l.gps === false) setTimeout(() => this.programar(jornadaId), this.esperaGpsApagadoMs).unref?.()
+    if (l.gps === false) {
+      const t = setTimeout(() => {
+        if (!seEstaCerrando(this.ctx)) this.programar(jornadaId)
+      }, this.esperaGpsApagadoMs)
+      t.unref?.()
+    }
   }
 
   /** Recalcula pronto (agrupando: como mucho una vez cada `intervaloMs`). */
