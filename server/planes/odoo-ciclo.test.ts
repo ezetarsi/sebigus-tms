@@ -25,6 +25,7 @@ import { cargarMiJornada } from '../chofer/servicio'
 import { loadConfig } from '../config'
 import type { AppEnv, Contexto } from '../contexto'
 import { filasDeCostos } from '../costos/consultas'
+import { importarHistoriaOdoo } from '../costos/importar'
 import { openDatabase, type Database } from '../db/client'
 import { depositos, eventos, jornadas, paradas, pedidos, planes, vehiculos } from '../db/schema'
 import { MotorDistancia } from '../geo/motores'
@@ -34,6 +35,7 @@ import { MARCA_RENGLON } from '../odoo/escrituraRpc'
 import { OdooJsonRpc } from '../odoo/jsonrpc'
 import { iniciarOdooFalso, type OdooFalso } from '../odoo/odooFalso'
 import { sincronizarOdoo } from '../odoo/sincronizar'
+import { leerParametros } from '../parametros'
 import type { ResultadoCitaciones } from './jornadas'
 
 /** El día de Buenos Aires a `n` días de hoy (-1 = ayer). */
@@ -478,6 +480,44 @@ describe('una parada que se queda sin nada antes de que salga el camión', () =>
     expect(app.vueltas.flatMap((x) => x.paradas.map((p) => p.destino.id))).toEqual([d27])
     expect(await database.db.select().from(eventos).where(and(eq(eventos.jornadaId, jb.id), eq(eventos.tipo, 'parada.sin_remitos')))).toHaveLength(1)
     expect((await filasDeCostos(database.db, { desde: F, hasta: F, jornadaId: jb.id }))[0]).toMatchObject({ paradas: 1, remitos: 2, bultos: 8 })
+  })
+})
+
+describe('un camión sacado cuya citación igual se despacha en Odoo', () => {
+  it('pasa a la historia del día: Costos lo muestra (el camión salió y se paga)', async () => {
+    const F = dia(7)
+    await nuevosRemitos([
+      [7029, 328, 5],
+      [7030, 329, 7],
+    ])
+    for (const vehiculoId of [v.a, v.b]) expect((await api('POST', `/api/planes/${F}/jornadas`, { vehiculoId })).status).toBe(200)
+    await asignar(F, [
+      [v.a, [await destino(7029)]],
+      [v.b, [await destino(7030)]],
+    ])
+    await confirmar(F)
+    const jb = jornadaDe(await plan(F), v.b)
+    const citacion = (await jornada(jb.id)).odooCitacionId!
+    expect((await api('POST', `/api/planes/${F}/borrador`, {})).status).toBe(200)
+    expect((await api('DELETE', `/api/planes/${F}/jornadas/${jb.id}`)).status).toBe(200)
+    // Queda otro camión: la citación se cancela al confirmar, y la validación lo avisa.
+    expect(odoo.registro('tms.citation', citacion)!.state).toBe('pending')
+    const v1 = (await api<Validacion>('GET', `/api/planes/${F}/validar`)).json
+    expect(v1.avisos.some((a) => /Sacaste Camion Bento 122 del plan: al confirmar se cancela en Odoo/.test(a))).toBe(true)
+
+    // Pero nadie confirma, y una persona la despacha en Odoo: el camión salió (y se paga).
+    await rpc().ejecutar('tms.citation', 'write', [
+      [citacion],
+      { hour_arrival: 15, extra_hours: 0, amount_service: 650_000, amount_extra_hours: 0, tolls_quantity: 0, tolls_amount: 0, amount_total: 650_000 },
+    ])
+    await rpc().ejecutar('tms.citation', 'action_completed', [[citacion]])
+    const r = await importarHistoriaOdoo(database.db, await ctx.odoo.leer(), await leerParametros(database.db))
+    expect(r.delTms).toBe(0)
+    expect(await jornada(jb.id)).toMatchObject({ origen: 'odoo', estado: 'terminada', odooCitacionId: citacion })
+    expect((await filasDeCostos(database.db, { desde: F, hasta: F })).map((f) => f.id)).toContain(jb.id)
+    // Ya no hay nada que cancelar, y el camión se puede volver a sumar al plan (es otro viaje).
+    expect((await api<Validacion>('GET', `/api/planes/${F}/validar`)).json.avisos.some((a) => a.includes('Sacaste'))).toBe(false)
+    expect((await api('POST', `/api/planes/${F}/jornadas`, { vehiculoId: v.b })).status).toBe(200)
   })
 })
 
