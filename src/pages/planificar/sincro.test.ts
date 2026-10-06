@@ -28,9 +28,12 @@ class ServidorFalso {
   private retenidas: { metodo: Metodo; soltar: () => void }[] = []
   /** Errores que da el próximo pedido de cada método. */
   private fallas = new Map<Metodo, number>()
+  /** Sin conexión: todos los pedidos fallan (status 0, como api()). */
+  sinRed = false
 
   pedir = async <T,>(ruta: string, metodo: Metodo = 'GET', body?: unknown): Promise<T> => {
     this.pedidos.push({ metodo, ruta, body: structuredClone(body) })
+    if (this.sinRed) throw new ErrorApi('No hay conexión con el servidor.', 0)
     let respuesta: unknown
     let error: unknown
     const falla = this.fallas.get(metodo)
@@ -137,15 +140,20 @@ class ServidorFalso {
 
 const avisos = { info: [] as string[], aviso: [] as string[], error: [] as string[] }
 
-async function crear(preparar?: (srv: ServidorFalso) => void) {
-  const srv = new ServidorFalso()
-  preparar?.(srv)
-  const s = new SincroPlan(FECHA, {
+function nueva(srv: ServidorFalso, despuesDe?: Promise<unknown>) {
+  return new SincroPlan(FECHA, {
     pedir: srv.pedir,
     avisos: { info: (t) => avisos.info.push(t), aviso: (t) => avisos.aviso.push(t), error: (t) => avisos.error.push(t) },
     esperaMs: 700,
     reintentoMs: 5000,
+    despuesDe,
   })
+}
+
+async function crear(preparar?: (srv: ServidorFalso) => void) {
+  const srv = new ServidorFalso()
+  preparar?.(srv)
+  const s = nueva(srv)
   await s.abrir()
   return { srv, s }
 }
@@ -432,6 +440,27 @@ describe('confirmar', () => {
 })
 
 describe('al salir de la pestaña', () => {
+  it('sin nada para guardar no pregunta, aunque haya una puesta al día en vuelo', async () => {
+    const { srv, s } = await crear()
+    srv.retener.add('GET')
+    void s.sincronizar()
+    await esperar()
+    expect(s.hayPendiente()).toBe(false)
+    srv.soltar('GET')
+    await esperar()
+  })
+
+  it('pregunta mientras un camión que se sumó todavía no llegó al servidor', async () => {
+    const { srv, s } = await crear()
+    srv.retener.add('POST')
+    const sumado = s.mutar(() => srv.pedir<PlanDia>(`${BASE}/jornadas`, 'POST', {}))
+    await esperar()
+    expect(s.hayPendiente()).toBe(true)
+    srv.soltar('POST')
+    await sumado
+    expect(s.hayPendiente()).toBe(false)
+  })
+
   it('preguntar no manda nada; si el guardado de salida llegó y la página siguió, no hay conflicto falso', async () => {
     const { srv, s } = await crear()
     sumarA(s, 1, 10)
@@ -446,6 +475,65 @@ describe('al salir de la pestaña', () => {
     expect(s.obtener().conflicto).toBeNull()
     expect(s.obtener().guardado).toBe('guardado')
     expect(s.versionActual).toBe(2)
+  })
+})
+
+describe('al irse a otra fecha o sección (pantalla cerrada)', () => {
+  it('guarda lo pendiente con un solo intento: sin red, no sigue reintentando sola', async () => {
+    const { srv, s } = await crear()
+    sumarA(s, 1, 10)
+    srv.sinRed = true
+    await s.cerrar()
+    await esperar(60_000)
+    expect(srv.cuantos('PUT')).toBe(1)
+    expect(avisos.error).toEqual([])
+  })
+
+  it('una puesta al día que llega cerrada y choca con lo de otro no pisa nada, no avisa ni reintenta', async () => {
+    const { srv, s } = await crear()
+    sumarA(s, 1, 10)
+    srv.otroGuarda([{ jornadaId: 2, vueltas: [[{ destinoId: 11 }]] }])
+    srv.retener.add('GET')
+    void s.sincronizar('Beto')
+    await esperar()
+    void s.cerrar() // el guardado de cierre queda detrás de la puesta al día
+    srv.soltar('GET')
+    await esperar(60_000)
+    expect(srv.cuantos('PUT')).toBe(0)
+    expect(enServidor(srv)).toEqual({ 2: [[11]] })
+    expect([...avisos.info, ...avisos.aviso, ...avisos.error]).toEqual([])
+  })
+
+  it('si otro sólo editó un camión mientras se cerraba, reintenta una vez con la versión nueva', async () => {
+    const { srv, s } = await crear()
+    sumarA(s, 1, 10)
+    srv.version++ // otro editó un camión (no la asignación)
+    await s.cerrar()
+    expect(srv.cuantos('PUT')).toBe(2)
+    expect(enServidor(srv)).toEqual({ 1: [[10]], 2: [] })
+  })
+
+  it('al volver a la misma fecha, la pantalla nueva carga después de lo que guardaba la anterior (sin conflicto falso)', async () => {
+    const { srv, s } = await crear()
+    sumarA(s, 1, 10)
+    srv.retener.add('PUT')
+    const fin = s.cerrar()
+    await esperar()
+    // Vuelve a la fecha mientras el guardado de la pantalla anterior sigue en vuelo.
+    const s2 = nueva(srv, fin)
+    const abierta = s2.abrir()
+    await esperar()
+    expect(srv.cuantos('GET')).toBe(1) // sólo la carga de la primera: la nueva espera
+    srv.retener.delete('PUT')
+    srv.soltar('PUT')
+    await abierta
+    expect(s2.versionActual).toBe(2)
+    expect(enPantalla(s2)).toEqual({ 1: [[10]], 2: [] })
+    // Lo que toca ahora se guarda sin «Otro analista actualizó el plan».
+    sumarA(s2, 2, 11)
+    await esperar(700)
+    expect(s2.obtener().conflicto).toBeNull()
+    expect(enServidor(srv)).toEqual({ 1: [[10]], 2: [[11]] })
   })
 })
 

@@ -26,6 +26,17 @@ export type { EstadoGuardado } from './sincro'
 /** Cada cuánto se vuelve a pedir un dibujo por calle que no salió (OSRM caído, destino sin punto). */
 const REINTENTO_DIBUJO_MS = 30_000
 
+/**
+ * Lo que todavía escribe la pantalla anterior de cada fecha (al irse, guarda lo pendiente). Una
+ * pantalla nueva de la misma fecha carga recién cuando eso termina: si no, ese guardado llegaría
+ * después con la versión de esta misma pestaña (su aviso se ignora) y el próximo guardado daría un
+ * conflicto falso.
+ */
+const escribiendo = new Map<string, Promise<void>>()
+
+/** Lo más que se espera a la pantalla anterior antes de cargar igual (por si la red quedó colgada). */
+const ESPERA_ANTERIOR_MS = 10_000
+
 /** Pedido a la API con la pestaña (para que el servidor no nos rebote nuestro propio cambio). */
 export function pedir<T>(ruta: string, metodo: Metodo = 'GET', body?: unknown): Promise<T> {
   return api<T>(ruta, { method: metodo, body: metodo === 'GET' ? undefined : (body ?? {}), headers: { 'X-Pestana': ID_PESTANA } })
@@ -34,7 +45,11 @@ export function pedir<T>(ruta: string, metodo: Metodo = 'GET', body?: unknown): 
 const avisos = { info: (t: string) => toast.info(t), aviso: (t: string) => toast.warning(t), error: (t: string) => toast.error(t) }
 
 export function usePlan(fecha: string) {
-  const [sincro] = useState(() => new SincroPlan(fecha, { pedir, avisos }))
+  const [sincro] = useState(() => {
+    const anterior = escribiendo.get(fecha)
+    const despuesDe = anterior && Promise.race([anterior, new Promise<void>((listo) => setTimeout(listo, ESPERA_ANTERIOR_MS))])
+    return new SincroPlan(fecha, { pedir, avisos, despuesDe })
+  })
   const { dia, error, hist, guardado, conflicto, propuesta } = useSyncExternalStore(sincro.suscribir, sincro.obtener)
   const [matriz, setMatriz] = useState<MatrizPlan | null>(null)
   const [geoms, setGeoms] = useState<Map<string, [number, number][]>>(() => new Map())
@@ -123,8 +138,13 @@ export function usePlan(fecha: string) {
       vivo.current = false
       window.removeEventListener('beforeunload', alAntesDeSalir)
       window.removeEventListener('pagehide', alSalir)
-      // A otra fecha u otra sección: se guarda lo pendiente.
-      sincro.cerrar()
+      // A otra fecha u otra sección: se guarda lo pendiente (un solo intento) y, si se vuelve a esta
+      // fecha, la pantalla nueva carga después de eso.
+      const fin = sincro.cerrar()
+      escribiendo.set(fecha, fin)
+      void fin.then(() => {
+        if (escribiendo.get(fecha) === fin) escribiendo.delete(fecha)
+      })
     }
   }, [sincro, fecha, cargarGeometria])
 

@@ -14,6 +14,10 @@
  *  - Hay conflicto sólo si OTRA persona guardó una asignación distinta mientras había cambios sin
  *    guardar. Si la versión cambió por otra cosa (un camión editado, un guardado propio que no
  *    llegó a responder), se pone al día solo y vuelve a guardar.
+ *  - Cerrada (el analista se fue a otra fecha o sección), guarda lo pendiente con un solo intento y
+ *    no escribe nada más sola. Una pantalla nueva de la misma fecha carga recién cuando eso terminó
+ *    (`despuesDe`): si no, ese guardado llegaría después con la versión de esta misma pestaña y el
+ *    próximo guardado daría un conflicto falso.
  */
 import type { JornadaPlan } from '@shared/optimizador/tipos'
 import { asignacionDeParadas } from '@shared/planes/armar'
@@ -55,6 +59,8 @@ export type OpcionesSincro = {
   esperaMs?: number
   /** Cuánto se espera para reintentar un guardado que falló por la red o el servidor (ms). */
   reintentoMs?: number
+  /** Lo que tiene que terminar antes de la primera carga: lo que escribe la pantalla anterior de esta fecha. */
+  despuesDe?: Promise<unknown>
 }
 
 const MAX_HISTORIA = 150
@@ -73,8 +79,9 @@ export class SincroPlan {
   private version = 0
   /** Lo que sabemos que está guardado en el servidor (limpia). */
   private guardadoServidor: Asig = []
-  private cola: Promise<unknown> = Promise.resolve()
-  private enCola = 0
+  private cola: Promise<unknown>
+  /** Escrituras que no son el guardado de la asignación (camiones, confirmar) en la cola o en vuelo. */
+  private escrituras = 0
   private timer: ReturnType<typeof setTimeout> | null = null
   private abierto = true
   private carga: Promise<unknown> | null = null
@@ -89,6 +96,12 @@ export class SincroPlan {
   ) {
     this.esperaMs = o.esperaMs ?? 700
     this.reintentoMs = o.reintentoMs ?? 5000
+    this.cola = o.despuesDe
+      ? o.despuesDe.then(
+          () => undefined,
+          () => undefined,
+        )
+      : Promise.resolve()
   }
 
   // ───────────────────────── Lectura (para useSyncExternalStore)
@@ -119,9 +132,13 @@ export class SincroPlan {
     return this.editable && !iguales(this.foto.hist.presente, this.guardadoServidor)
   }
 
-  /** ¿Queda algo por guardar o escribiéndose? (para avisar antes de cerrar la pestaña) */
+  /**
+   * ¿Se perdería algo si se cierra la pestaña ahora? (para preguntar antes de salir) Cambios de la
+   * asignación sin guardar, o un camión o una confirmación que todavía no llegó al servidor. Una
+   * lectura en vuelo (la carga, una puesta al día) no cuenta.
+   */
   hayPendiente(): boolean {
-    return this.sucio() || this.enCola > 0
+    return this.sucio() || this.escrituras > 0
   }
 
   private poner(cambios: Partial<FotoPlan>): void {
@@ -148,11 +165,20 @@ export class SincroPlan {
     return this.carga
   }
 
-  /** Al irse a otra fecha o sección: guarda lo pendiente (por la cola, sin avisos). */
-  cerrar(): void {
+  /**
+   * Al irse a otra fecha o sección: guarda lo pendiente (por la cola, un solo intento, sin avisos) y
+   * no escribe nada más sola. Devuelve cuándo termina todo lo que estaba escribiendo.
+   */
+  cerrar(): Promise<void> {
     this.abierto = false
     this.cancelarTimer()
-    if (this.sucio() && !this.foto.conflicto) void this.guardar()
+    void this.guardar()
+    return this.terminado()
+  }
+
+  /** Cuándo termina lo que hay en la cola (nunca falla). */
+  terminado(): Promise<void> {
+    return this.cola.then(() => undefined)
   }
 
   /** Al cerrar la pestaña: lo que hay que mandar con keepalive (null si no hay nada). */
@@ -164,13 +190,19 @@ export class SincroPlan {
   // ───────────────────────── La cola
 
   private encolar<T>(tarea: () => Promise<T>): Promise<T> {
-    this.enCola++
     const t = this.cola.then(tarea)
-    this.cola = t
-      .catch(() => {})
-      .finally(() => {
-        this.enCola--
-      })
+    this.cola = t.catch(() => {})
+    return t
+  }
+
+  /** Una escritura que no es el guardado de la asignación: cuenta para hayPendiente hasta que termina. */
+  private encolarEscritura<T>(tarea: () => Promise<T>): Promise<T> {
+    this.escrituras++
+    const t = this.encolar(tarea)
+    void t.then(
+      () => this.escrituras--,
+      () => this.escrituras--,
+    )
     return t
   }
 
@@ -326,6 +358,8 @@ export class SincroPlan {
 
   private programar(espera = this.esperaMs): void {
     this.cancelarTimer()
+    // Cerrada no se programa nada: lo pendiente ya se mandó al cerrar.
+    if (!this.abierto) return
     if (!this.foto.conflicto) this.poner({ guardado: 'pendiente' })
     this.timer = setTimeout(() => {
       this.timer = null
@@ -345,8 +379,8 @@ export class SincroPlan {
     if (this.editable && (this.foto.conflicto || this.sucio())) throw new Error(SIN_GUARDAR)
   }
 
-  /** El guardado en sí: corre dentro de la cola. */
-  private async guardarAhora(): Promise<void> {
+  /** El guardado en sí: corre dentro de la cola. `reintento` es el único reintento de una pantalla cerrada. */
+  private async guardarAhora(o: { reintento?: boolean } = {}): Promise<void> {
     if (!this.editable || this.foto.conflicto) return
     const asig = limpia(this.foto.hist.presente)
     if (iguales(asig, this.guardadoServidor)) {
@@ -375,7 +409,7 @@ export class SincroPlan {
         },
         hist: descartados.length ? { pasado: h.pasado.map(sinDescartados), presente: sinDescartados(h.presente), futuro: h.futuro.map(sinDescartados) } : h,
       })
-      if (descartados.length) {
+      if (descartados.length && this.abierto) {
         this.avisar('aviso', `${descartados.length} destino(s) ya no se pueden planificar (entregados, anulados, sin punto o en otro plan): los saqué.`)
         void this.refrescar()
       }
@@ -389,7 +423,12 @@ export class SincroPlan {
         // Cambió la versión (o los camiones) en el servidor y ya nos pusimos al día. Si nadie más
         // tocó la asignación se vuelve a guardar sola; si sí, queda el conflicto para que elija.
         if (this.foto.conflicto || !this.sucio()) return
-        if (this.version > version) return this.programar()
+        if (this.version > version) {
+          // Abierta, se vuelve a guardar en un rato; cerrada, una sola vez más y ya (sin temporizadores).
+          if (this.abierto) return this.programar()
+          if (!o.reintento) await this.guardarAhora({ reintento: true })
+          return
+        }
         // Misma versión y lo rechaza igual: no se insiste solo.
         this.poner({ guardado: 'error' })
         this.avisar('error', `No pude guardar: ${(e as Error).message}`)
@@ -398,8 +437,9 @@ export class SincroPlan {
         this.poner({ guardado: 'error' })
         this.avisar('error', `No pude guardar: ${(e as Error).message}`)
       } else {
-        // Sin conexión o el servidor falló: se reintenta en un rato.
+        // Sin conexión o el servidor falló: se reintenta en un rato (si la pantalla sigue abierta).
         this.poner({ guardado: 'error' })
+        if (!this.abierto) return
         this.avisar('error', `No pude guardar: ${(e as Error).message}. Reintento en unos segundos.`)
         this.cancelarTimer()
         this.timer = setTimeout(() => {
@@ -419,7 +459,7 @@ export class SincroPlan {
    */
   mutar<T>(pedido: () => Promise<T>, diaDe: (r: T) => PlanDia = (r) => r as PlanDia, origen: 'propia' | 'forzar' = 'propia'): Promise<T> {
     this.cancelarTimer()
-    return this.encolar(async () => {
+    return this.encolarEscritura(async () => {
       await this.guardarAhora()
       const r = await pedido()
       this.aplicar(diaDe(r), origen)
@@ -430,7 +470,7 @@ export class SincroPlan {
   /** Confirma el plan con la versión que dejó la última escritura (por la cola). */
   confirmar(): Promise<ResultadoConfirmar> {
     this.cancelarTimer()
-    return this.encolar(async () => {
+    return this.encolarEscritura(async () => {
       await this.guardarAhora()
       if (this.foto.conflicto || this.sucio()) throw new Error(SIN_GUARDAR)
       try {
