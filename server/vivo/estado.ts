@@ -143,7 +143,8 @@ export async function estadoVivo(db: Executor, fecha: string, ahora = new Date()
         posiciones: recientes.filter((x) => x.jornadaId === j.id).map((x) => ({ ts: x.ts.getTime(), lat: x.lat, lng: x.lng })),
         ultimoContacto: contactos.get(j.id) ?? null,
         deposito,
-        seguimiento: j.estado === 'en_curso' ? s : null,
+        // Confirmada (nadie tocó "Iniciar"): sólo para lo del rastreador (si salió, si quedó en el depósito).
+        seguimiento: j.estado === 'en_curso' || j.estado === 'confirmada' ? s : null,
         ajustes: seg?.ajustesActuales(),
         cargaMin: j.cargaMin,
         cargasPlan: cargasPorVuelta(j.cargaMin, j.cargaMinPorBulto, mias.map((x) => ({ vuelta: x.p.vuelta, bultos: Number(x.bultos) }))),

@@ -4,7 +4,8 @@
  * quieto que manda espaciado no es "sin señal".
  */
 import { describe, expect, it } from 'vitest'
-import { rastreadorCallado, textoDistanciaDeposito } from './rastreo'
+import { calcularAlertas, proyectar, type DatosAlertas, type ResumenLiviano } from './chofer'
+import { rastreadorCallado, textoDistanciaDeposito, type RastreadorDeJornada } from './rastreo'
 import { AJUSTES_SEGUIMIENTO, analizarRecorrido, HUECO_RASTREADOR_MS, trazaUnica, type EntradaAnalisis, type ParadaSeguimiento, type PuntoGps } from './seguimiento'
 
 const FECHA = '2026-10-01'
@@ -226,5 +227,76 @@ describe('dónde está', () => {
     expect(textoDistanciaDeposito(120)).toBe('En el depósito')
     expect(textoDistanciaDeposito(734)).toBe('A 730 m del depósito')
     expect(textoDistanciaDeposito(4210)).toBe('A 4,2 km del depósito')
+  })
+})
+
+describe('las alertas del rastreador', () => {
+  const datos = (o: { estado?: 'confirmada' | 'en_curso'; rastreador?: Partial<RastreadorDeJornada>; seguimiento?: Partial<ResumenLiviano> | null; inicioReal?: Date | null } = {}): DatosAlertas => {
+    const d = { fecha: FECHA, estado: o.estado ?? 'en_curso', inicioMin: 420, pagasMin: 480, redondeo: { tipo: 'hora_cercana' as const, toleranciaMin: 10 }, costoHoraExtra: 0, inicioReal: o.inicioReal === undefined ? new Date(T(415)) : o.inicioReal, finReal: null, planFin: 900, paradas: [] }
+    const resumen: ResumenLiviano | null =
+      o.seguimiento === null
+        ? null
+        : {
+            calculado: T(600),
+            estado: 'manejando',
+            estadoDesde: T(590),
+            paradaActualId: null,
+            ultimaPosicion: { ts: T(599), lat: -34.5, lng: -58.3, dispositivo: 'gps:1' },
+            fuente: 'rastreador',
+            ultimaSenal: T(599),
+            ultimoLatido: { ts: T(598), gps: true, primerPlano: true, bateria: 70, red: '4g', app: 'android' },
+            velocidadKmh: 30,
+            metros: 10_000,
+            velMaxKmh: 60,
+            velPromKmh: 25,
+            citacion: { llegada: T(415), puntualidadMin: -5 },
+            vueltas: [{ numero: 1, llegadaDeposito: T(415), salida: T(465), regreso: null, cargaMin: 45 }],
+            detenido: null,
+            desvio: null,
+            exceso: null,
+            fueraDeSecuencia: [],
+            noPlanificadas: 0,
+            eta: null,
+            ...o.seguimiento,
+          }
+    return {
+      ...d,
+      jornadaId: 7,
+      proyeccion: proyectar(d, new Date(T(600))),
+      posiciones: [],
+      ultimoContacto: null,
+      deposito: DEP,
+      seguimiento: resumen,
+      rastreador: { id: 1, nombre: 'GPS 1', modelo: null, desde: new Date(T(410)).toISOString(), hasta: null, ultimaSenal: new Date(T(599)).toISOString(), ultimaPosicion: new Date(T(599)).toISOString(), bateria: 80, cargando: false, quieto: false, ...o.rastreador },
+    }
+  }
+  const tipos = (d: DatosAlertas) => calcularAlertas(d, new Date(T(600))).filter((a) => a.tipo.startsWith('rastreador') || a.tipo === 'bateria_baja' || a.tipo === 'sin_iniciar')
+
+  it('mandando bien: nada (y la batería del celular sale de su latido, no del rastreador)', () => {
+    expect(tipos(datos())).toEqual([])
+    expect(tipos(datos({ rastreador: { bateria: 50 }, seguimiento: { ultimoLatido: { ts: T(598), gps: true, primerPlano: true, bateria: 15, red: '4g', app: 'android' } } })).map((a) => a.texto)).toEqual(['Batería del celular al 15 %'])
+  })
+
+  it('no manda nada hace rato; con la batería baja, eso también', () => {
+    const r = tipos(datos({ rastreador: { ultimaSenal: new Date(T(590)).toISOString(), bateria: 9 } }))
+    expect(r.map((a) => [a.tipo, a.nivel])).toEqual([
+      ['rastreador_sin_datos', 'atencion'],
+      ['rastreador_bateria', 'grave'],
+    ])
+    expect(r[0].texto).toBe('El rastreador GPS 1 no manda nada hace 10 min: ¿se apagó o se quedó sin batería?')
+  })
+
+  it('quedó en el depósito y el camión salió: grave', () => {
+    const r = tipos(datos({ seguimiento: { rastreadorSeQuedo: { desde: T(465), lat: DEP.lat, lng: DEP.lng, enDeposito: true }, fuente: 'telefono' } }))
+    expect(r.map((a) => a.tipo)).toEqual(['rastreador_olvidado'])
+    expect(r[0].texto).toContain('quedó en el depósito y el camión siguió sin él')
+  })
+
+  it('sin nadie con la app: el rastreador dice que salió (y si se calla, también se avisa)', () => {
+    const r = tipos(datos({ estado: 'confirmada', inicioReal: null }))
+    expect(r.map((a) => a.texto)).toEqual(['Salió del depósito a las 7:45 (lo dice el rastreador) y nadie inició la jornada en la app'])
+    const callado = tipos(datos({ estado: 'confirmada', inicioReal: null, rastreador: { ultimaSenal: null } }))
+    expect(callado.map((a) => a.tipo)).toEqual(['sin_iniciar', 'rastreador_sin_datos'])
+    expect(callado[1].texto).toContain('no mandó nada desde que se lo asignaron')
   })
 })

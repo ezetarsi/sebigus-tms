@@ -653,7 +653,17 @@ export function calcularAlertas(d: DatosAlertas, ahora: Date): AlertaVivo[] {
   if (d.estado === 'terminada' || d.estado === 'cancelada' || d.estado === 'borrador') return out
 
   if (d.estado === 'confirmada' && !d.inicioReal) {
-    if (ahoraMin - d.inicioMin > UMBRALES.sinIniciarMin) add('sin_iniciar', 'atencion', `Citado a las ${hhmmCorto(d.inicioMin)} y todavía no inició la jornada`)
+    if (ahoraMin - d.inicioMin > UMBRALES.sinIniciarMin) {
+      // Con rastreador se sabe si el camión ya salió aunque nadie haya tocado "Iniciar" en la app.
+      const salio = d.rastreador ? d.seguimiento?.vueltas.find((v) => v.salida != null)?.salida : null
+      add(
+        'sin_iniciar',
+        'atencion',
+        salio != null
+          ? `Salió del depósito a las ${hhmmCorto(minutoDelPlan(d.fecha, salio))} (lo dice el rastreador) y nadie inició la jornada en la app`
+          : `Citado a las ${hhmmCorto(d.inicioMin)} y todavía no inició la jornada`,
+      )
+    }
     // El rastreador se pone al cargar, antes de que el chofer toque "Iniciar" (y si no va nadie con la app, nunca).
     alertasRastreador(d, d.seguimiento, ahora, add)
     return out
