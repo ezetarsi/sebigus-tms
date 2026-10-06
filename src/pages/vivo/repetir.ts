@@ -69,6 +69,23 @@ export function fotoEn(j: Pick<JornadaVivo, 'finReal' | 'paradas'>, d: Pick<Deta
   return { ...base, grupo: grupoDeEstado(antes.estado), estado: antes.estado === 'terminada' ? 'Terminó' : `${TEXTO_ESTADO[antes.estado]} (sin datos)`, termino: null }
 }
 
+/**
+ * Desde y hasta cuándo se puede repetir el día: del primer punto de los recorridos hasta el último, o
+ * hasta que terminó la última jornada si fue después (el "Terminé" llega unos segundos después de su
+ * último punto). Así, al final de la repetición, los camiones que terminaron dicen "Terminó".
+ */
+export function rangoRepeticion(detalles: (Pick<DetalleJornada, 'recorrido' | 'finReal'> | undefined)[]): { desde: number; hasta: number } | null {
+  let desde = Infinity
+  let hasta = -Infinity
+  for (const d of detalles) {
+    const r = d?.recorrido
+    if (!r?.length) continue
+    desde = Math.min(desde, r[0][2])
+    hasta = Math.max(hasta, r[r.length - 1][2], ms(d!.finReal) ?? -Infinity)
+  }
+  return Number.isFinite(desde) ? { desde, hasta } : null
+}
+
 /** Los números de arriba a la hora que se repite (lo que no se puede saber a esa hora, no se inventa). */
 export function kpiEn(fotos: FotoRepeticion[]) {
   const total = fotos.reduce((s, f) => s + f.total, 0)

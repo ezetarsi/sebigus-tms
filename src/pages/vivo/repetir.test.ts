@@ -5,7 +5,7 @@
 import { describe, expect, it } from 'vitest'
 import type { DetalleJornada, JornadaVivo } from '@shared/chofer'
 import type { SegmentoEstado } from '@shared/seguimiento'
-import { estadoParadaEn, fotoEn, kpiEn } from './repetir'
+import { estadoParadaEn, fotoEn, kpiEn, rangoRepeticion } from './repetir'
 
 const H = (h: number, m = 0) => Date.UTC(2026, 9, 6, 3 + h, m)
 const iso = (ms: number) => new Date(ms).toISOString()
@@ -45,6 +45,17 @@ describe('repetir el día', () => {
   it('sin la hora de fin (no terminó), después del último tramo dice lo último que se supo', () => {
     const sinFin = { ...detalle, finReal: null, segmentos: segmentos.slice(0, 4) }
     expect(fotoEn({ ...jornada, finReal: null }, sinFin, H(9)).estado).toBe('Manejando (sin datos)')
+  })
+
+  it('la repetición llega hasta que terminó el último camión (su "Terminé" es después de su último punto)', () => {
+    const conRecorrido = (desde: number, hasta: number, finReal: number | null) => ({ recorrido: [[-58.4, -34.6, desde], [-58.41, -34.61, hasta]] as [number, number, number][], finReal: finReal ? iso(finReal) : null })
+    const r = rangoRepeticion([conRecorrido(H(7), H(8, 39), H(8, 40)), conRecorrido(H(7, 5), H(8, 50), H(8, 50) + 4000), undefined, conRecorrido(H(7, 10), H(8, 30), null)])
+    expect(r).toEqual({ desde: H(7), hasta: H(8, 50) + 4000 })
+    // Al final de la repetición, el último en terminar también dice "Terminó".
+    const ultimo = { ...detalle, finReal: iso(H(8, 50) + 4000) }
+    expect(fotoEn({ ...jornada, finReal: ultimo.finReal }, ultimo, r!.hasta)).toMatchObject({ grupo: 'termino', estado: 'Terminó' })
+    // Sin recorridos, no hay nada para repetir.
+    expect(rangoRepeticion([undefined, { recorrido: [], finReal: null }])).toBeNull()
   })
 
   it('los números de arriba a esa hora', () => {

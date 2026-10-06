@@ -24,7 +24,7 @@ import { horaCorta } from './ChipCamion'
 import { useAhora, useEnVivo } from './datos'
 import { eleccionFecha, fechaVisible, useHoy } from './dia'
 import { claveListas, encuadraSolo, puntosDelDia, REENCUADRE_CONTROL_MS } from './encuadre'
-import { fotoEn, kpiEn } from './repetir'
+import { fotoEn, kpiEn, rangoRepeticion } from './repetir'
 import { filtrar, hayFiltros, sanearFiltros, useCapas, useFiltros } from './filtros'
 import { CapasVivo } from './MapaVivo'
 import { BarraFiltros, BarraRepetir, BotonCapas, ListaAlertas, PanelCamion, TarjetaCamion } from './Paneles'
@@ -66,19 +66,10 @@ export function Vivo() {
     return () => clearInterval(t)
   }, [seleccion, cargarDetalle])
 
-  // ── Repetir el día: el rango es el de los recorridos de los camiones visibles.
-  const rango = useMemo(() => {
-    let a = Infinity
-    let b = -Infinity
-    for (const j of visibles) {
-      const r = v.detalles.get(j.id)?.recorrido
-      if (r?.length) {
-        a = Math.min(a, r[0][2])
-        b = Math.max(b, r[r.length - 1][2])
-      }
-    }
-    return Number.isFinite(a) ? { desde: a, hasta: b } : null
-  }, [visibles, v.detalles])
+  // ── Repetir el día: el rango es el de los recorridos de los camiones visibles, hasta que terminó el
+  // último (el "Terminé" llega después de su último punto: al final de la repetición, todos los que
+  // terminaron dicen "Terminó").
+  const rango = useMemo(() => rangoRepeticion(visibles.map((j) => v.detalles.get(j.id))), [visibles, v.detalles])
   useEffect(() => {
     if (!repetir?.jugando || !rango) return
     let ultimo = performance.now()
