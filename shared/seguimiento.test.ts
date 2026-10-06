@@ -695,6 +695,17 @@ describe('lo que parece y no es: pasar cerca del depósito, un corte de señal, 
     expect(pendientesEta({ paradas, analisis: r, deposito: DEP, finModo: 'ultima_entrega', cargaMin: 45, cargaMinPorBulto: 0, citacion: T(420), ahora: ahoraDe(v) }).nodos[0]).toMatchObject({ tipo: 'parada', id: 1 })
   })
 
+  it('a la mañana, en el depósito con un GPS que salta (sin velocidad del teléfono): está en el depósito (cargando), no "de paso"', () => {
+    // Puntos cada 3 s que saltan ~20 m (≈ 24 km/h calculados): antes de irse, cerca del depósito es estar ahí.
+    const puntos: PuntoGps[] = Array.from({ length: 200 }, (_, i) => {
+      const p = i % 2 ? alEste(DEP, 20) : alNorte(DEP, 20)
+      return { ts: T(415) + i * 3000, lat: p.lat, lng: p.lng, precision: 25 }
+    })
+    const r = analizarRecorrido(entrada(puntos, { ahora: puntos.at(-1)!.ts + 1000 }))
+    expect(r.estado).toBe('en_deposito')
+    expect(r.vueltas[0]).toMatchObject({ llegadaDeposito: puntos[0].ts, salida: null })
+  })
+
   it('pasar despacio por al lado después de haber manejado de verdad tampoco (y la vuelta a la manzana sigue siendo la misma estadía)', () => {
     const v = new Viaje(T(415), DEP).quieto(45).ir(alNorte(DEP, 900), 50).ir(alNorte(DEP, 230), 50).ir(alNorte(DEP, 100), 12)
     const r = analizarRecorrido(entrada(v.puntos, { ahora: ahoraDe(v) }))

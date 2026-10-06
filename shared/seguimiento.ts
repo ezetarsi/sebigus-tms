@@ -566,11 +566,16 @@ export function analizarRecorrido(e: EntradaAnalisis): ResultadoAnalisis {
   // claramente más cerca.
   const porId = new Map(paradasGeo.map((q) => [q.id, q]))
   const zonas: Zona[] = []
+  /** Ya estuvo en el depósito y se fue (lo que venga es volver… o pasar por al lado). */
+  let estuvo = false
+  let seFue = false
   for (let i = 0; i < ps.length; i++) {
     const p = ps[i]
     const previa = zonas.at(-1)
-    // Pasando rápido (sostenido) cerca del depósito: va por la calle, no está ahí.
-    const dePaso = mediana(vel.slice(Math.max(0, i - 1), i + 2)) > VELOCIDAD_PASO_MS
+    if (previa?.tipo === 'deposito') estuvo = true
+    else if (previa && estuvo) seFue = true
+    // Después de irse, pasar rápido (sostenido) cerca del depósito es ir por la calle de al lado, no volver.
+    const dePaso = seFue && mediana(vel.slice(Math.max(0, i - 1), i + 2)) > VELOCIDAD_PASO_MS
     const dDep = e.deposito && !dePaso ? metrosEntre(p, e.deposito) : Infinity
     let mejor: { id: number; d: number } | null = null
     for (const q of paradasGeo) {
