@@ -80,6 +80,8 @@ sudo -n install -d -m 755 -o root -g root $R/app.new
 sudo -n tar -xzf /tmp/tms-app.tgz -C $R/app.new
 rm -f /tmp/tms-app.tgz
 sudo -n chown -R tms:tms $R/app.new
+# Lo que corre como tms no puede volver a /home/admin (el cwd de la sesión ssh): find se queja y set -e corta.
+cd /tmp
 # Las pestañas abiertas desde antes del deploy siguen pidiendo los archivos de la versión en uso (/assets con hash):
 # se conservan todos (y los heredados de antes, una semana) para que no den 404 al cambiar de sección.
 sudo -n -u tms bash $R/app.new/scripts/conservar-assets.sh $R/app $R/app.new 7
