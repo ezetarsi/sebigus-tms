@@ -2,7 +2,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from
 import { eq } from 'drizzle-orm'
 import { loadConfig } from '../config'
 import type { Database, Db, Tx } from '../db/client'
-import { gastos, jornadas, odooHojasRuta, odooHojasRutaLineas, planes } from '../db/schema'
+import { destinos, gastos, jornadas, odooHojasRuta, odooHojasRutaLineas, paradas, pedidos, planes } from '../db/schema'
 import { silentLogger } from '../log'
 import { OdooJsonRpc } from '../odoo/jsonrpc'
 import { iniciarOdooFalso } from '../odoo/odooFalso'
@@ -360,6 +360,39 @@ describe('cada citación cuenta una sola vez (y cada camión-día)', () => {
     // Idempotente.
     await importarHistoriaOdoo(base.db, l, P)
     expect(await base.db.select().from(jornadas).where(eq(jornadas.odooCitacionId, 105))).toHaveLength(1)
+  })
+})
+
+describe('lo que llevó una jornada del TMS', () => {
+  it('los remitos que Odoo anuló después de planificar no suman bultos, remitos ni destinos', async () => {
+    const base = await baseDePrueba()
+    try {
+      await aplicarLectura(base.db, lecturaChica())
+      const id = await jornadaTms(base.db, { fecha: '2026-09-03', vehiculoOdooId: 1 })
+      const [a, b] = await base.db
+        .insert(destinos)
+        .values([
+          { clave: 'dir:prueba a', nombre: 'A', direccion: 'A 1' },
+          { clave: 'dir:prueba b', nombre: 'B', direccion: 'B 2' },
+        ])
+        .returning({ id: destinos.id })
+      const [pa, pb] = await base.db
+        .insert(paradas)
+        .values([
+          { jornadaId: id, destinoId: a.id, orden: 1 },
+          { jornadaId: id, destinoId: b.id, orden: 2 },
+        ])
+        .returning({ id: paradas.id })
+      await base.db.insert(pedidos).values([
+        { nombre: 'R1', bultos: 180, paradaId: pa.id, estado: 'planificado', importe: 900_000 },
+        // El cliente lo anuló en Odoo: la sincronización lo pasa a anulado y queda colgado de su parada.
+        { nombre: 'R2', bultos: 40, paradaId: pb.id, estado: 'anulado', importe: 200_000 },
+      ])
+      const [f] = await filasDeCostos(base.db, { desde: '2026-09-03', hasta: '2026-09-03' })
+      expect(f).toMatchObject({ bultos: 180, remitos: 1, paradas: 1, importe: 900_000, remitosConImporte: 1 })
+    } finally {
+      await base.close()
+    }
   })
 })
 

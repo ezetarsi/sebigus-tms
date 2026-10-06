@@ -2,7 +2,7 @@
  * De la base a las filas de costos: junta cada jornada con su vehículo, su transportista, lo que
  * llevó (renglones de las hojas de ruta de Odoo, o paradas y remitos del TMS) y sus gastos.
  */
-import { and, between, eq, inArray, or, sql } from 'drizzle-orm'
+import { and, between, eq, inArray, ne, or, sql } from 'drizzle-orm'
 import type { Executor } from '../db/client'
 import { gastos, jornadas, odooHojasRuta, odooHojasRutaLineas, paradas, pedidos, planes, transportistas, vehiculos } from '../db/schema'
 import { normalizarClave } from '../geo/geocodificador'
@@ -102,21 +102,22 @@ export async function filasDeCostos(db: Executor, f: FiltroCostos): Promise<Fila
     for (const [id, s] of vueltas) volumen.get(id)!.vueltas = s.size
   }
 
-  // ── Jornadas del TMS: sus paradas y los remitos de cada una.
+  // ── Jornadas del TMS: sus paradas y los remitos de cada una. Los remitos que Odoo anuló después de
+  // planificar no cuentan (tampoco van en la hoja de carga), ni la parada a la que no le queda ninguno.
   const idsTms = conArea.filter((x) => x.j.origen === 'tms').map((x) => x.j.id)
   if (idsTms.length) {
     const ps = await db
       .select({
         jornadaId: paradas.jornadaId,
-        paradas: sql<number>`count(distinct ${paradas.id})::int`,
-        vueltas: sql<number>`count(distinct ${paradas.vuelta})::int`,
+        paradas: sql<number>`count(distinct ${paradas.id}) filter (where ${pedidos.id} is not null)::int`,
+        vueltas: sql<number>`count(distinct ${paradas.vuelta}) filter (where ${pedidos.id} is not null)::int`,
         remitos: sql<number>`count(${pedidos.id})::int`,
         bultos: sql<number>`coalesce(sum(${pedidos.bultos}), 0)::float8`,
         importe: sql<number | null>`sum(${pedidos.importe})::float8`,
         conImporte: sql<number>`count(${pedidos.importe}) filter (where ${pedidos.importe} > 0)::int`,
       })
       .from(paradas)
-      .leftJoin(pedidos, eq(pedidos.paradaId, paradas.id))
+      .leftJoin(pedidos, and(eq(pedidos.paradaId, paradas.id), ne(pedidos.estado, 'anulado')))
       .where(inArray(paradas.jornadaId, idsTms))
       .groupBy(paradas.jornadaId)
     for (const p of ps) {
