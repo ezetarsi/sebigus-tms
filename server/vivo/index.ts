@@ -104,7 +104,8 @@ export function iniciarVigilante(ctx: Contexto, cadaMs = 30_000): () => void {
     try {
       const ahora = ahoraDe(ctx)
       const antes = await estadoVivo(ctx.database.db, fechaBA(ahora), ahora, seg)
-      for (const j of antes.jornadas) if (j.estado === 'en_curso') await seg.analizar(j.id)
+      // Las en curso; y las confirmadas que ya llevan un rastreador (cargando, o sin nadie con la app: el rastreador solo).
+      for (const j of antes.jornadas) if (j.estado === 'en_curso' || (j.estado === 'confirmada' && j.rastreador && !j.rastreador.hasta)) await seg.analizar(j.id)
       const despues = ahoraDe(ctx)
       const estado = await estadoVivo(ctx.database.db, fechaBA(despues), despues, seg)
       for (const j of estado.jornadas) seg.publicarAlertas(j.id, j.alertas)

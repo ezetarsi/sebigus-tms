@@ -17,6 +17,7 @@ import { registrarChofer } from './chofer'
 import { registrarMonitor } from './vivo'
 import { registrarZona } from './zona'
 import { registrarDemo } from './demo/rutas'
+import { registrarRastreo } from './rastreo'
 
 export type Modulo = (app: Hono<AppEnv>, ctx: Contexto) => void
 
@@ -34,4 +35,5 @@ export const MODULOS: Modulo[] = [
   registrarMonitor,
   registrarZona,
   registrarDemo,
+  registrarRastreo,
 ]
