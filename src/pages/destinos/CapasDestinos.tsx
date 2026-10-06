@@ -5,9 +5,16 @@
 import type { FeatureCollection } from 'geojson'
 import maplibregl from 'maplibre-gl'
 import { useEffect, useMemo, useRef } from 'react'
+import { useTema } from '@/lib/tema'
 import { useCapa, useFuente, useMapa } from '@/mapa/Mapa'
 import { CAPA_PUNTOS } from './clic'
 import { ESTADOS_GEO, estadoGeo, type Candidato, type FilaDestino } from './tipos'
+
+/** Los nombres de los destinos sobre el mapa, legibles en los dos temas. */
+const ETIQUETAS = {
+  dark: { 'text-color': '#a9abb9', 'text-halo-color': 'rgba(20,22,29,0.85)', 'text-halo-width': 1.2 },
+  light: { 'text-color': '#4a4152', 'text-halo-color': 'rgba(255,255,255,0.92)', 'text-halo-width': 1.4 },
+} as const
 
 export function CapasDestinos({
   filas,
@@ -19,6 +26,7 @@ export function CapasDestinos({
   alElegir: (id: number) => void
 }) {
   const { mapa } = useMapa()
+  const tema = useTema()
   const fc = useMemo<FeatureCollection>(
     () => ({
       type: 'FeatureCollection',
@@ -70,7 +78,8 @@ export function CapasDestinos({
     minzoom: 13.5,
     filter: ['!', ['get', 'elegido']],
     layout: { 'text-field': ['get', 'nombre'], 'text-font': ['Noto Sans Regular'], 'text-size': 11, 'text-offset': [0, 1.1], 'text-anchor': 'top', 'text-max-width': 12, 'text-optional': true },
-    paint: { 'text-color': '#a9abb9', 'text-halo-color': 'rgba(20,22,29,0.85)', 'text-halo-width': 1.2 },
+    // Siguen el tema (los tonos de --t-suave y --t-fondo de styles.css): en el claro, texto oscuro con halo blanco.
+    paint: ETIQUETAS[tema],
   })
 
   // Clic en un punto: elegirlo. Cursor de mano encima.
