@@ -45,6 +45,11 @@ function mismoPunto(d: Pick<Destino, 'id' | 'lat' | 'lng' | 'geoFuente'>): SQL {
   )!
 }
 
+/** ¿Cambia algo de verdad? (sin contar la fecha de actualizado). */
+function cambiaAlgo(d: Destino, cambios: Partial<typeof destinos.$inferInsert>): boolean {
+  return Object.entries(cambios).some(([k, v]) => k !== 'actualizado' && (d[k as keyof Destino] ?? null) !== (v ?? null))
+}
+
 export function ubicarPendientes(ctx: Contexto): Promise<number> {
   corriendo ??= (async () => {
     let n = 0
@@ -55,6 +60,9 @@ export function ubicarPendientes(ctx: Contexto): Promise<number> {
         if (d.geoFuente === 'manual') continue
         const r = await ctx.geocodificador.geocodificar({ texto: d.direccion, localidad: d.localidad, cp: d.cp, provincia: d.provincia })
         const cambios = cambiosDeGeo(d, r, await leerZona(ctx.database.db))
+        // Un "no encontrado" que ya estaba no se vuelve a escribir: cambiaría `actualizado` cada vez
+        // que se sincroniza y la ficha abierta de ese destino se rearmaría.
+        if (!cambiaAlgo(d, cambios)) continue
         const escritos = await ctx.database.db.update(destinos).set(cambios).where(mismoPunto(d)).returning({ id: destinos.id })
         if (!r || !escritos.length) continue
         n++

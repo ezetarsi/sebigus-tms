@@ -111,6 +111,17 @@ describe('ubicarPendientes', () => {
     expect(await destino(d.id)).toMatchObject({ lat: -34.7, lng: -58.5, geoFuente: 'georef', geoRevisar: true })
     expect(eventos.filter((e) => e.tipo === 'destino-ubicado')).toHaveLength(1)
   })
+
+  it('un "no encontrado" que se repite no toca el destino (la ficha abierta no pierde lo que se escribe)', async () => {
+    const d = await nuevoDestino()
+    geo.respuesta = null
+    await ubicarPendientes(ctx)
+    const primera = await destino(d.id)
+    expect(primera).toMatchObject({ lat: null, geoRevisar: true, geoMotivo: expect.stringMatching(/No se encontró/) })
+    await new Promise((ok) => setTimeout(ok, 5))
+    await ubicarPendientes(ctx)
+    expect((await destino(d.id)).actualizado).toEqual(primera.actualizado)
+  })
 })
 
 describe('reubicarDestino ("volver a geocodificar")', () => {
