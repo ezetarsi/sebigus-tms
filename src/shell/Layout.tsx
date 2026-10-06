@@ -2,12 +2,12 @@
  * La cáscara: un riel de íconos a la izquierda y la pantalla a pantalla completa (el mapa manda).
  */
 import * as Menu from '@radix-ui/react-dropdown-menu'
-import { BadgeDollarSign, LogOut, MapPin, Moon, Radio, Route, Settings, Sun, Truck } from 'lucide-react'
+import { BadgeDollarSign, Check, LogOut, Map as IconoMapa, MapPin, Moon, Radio, Route, Settings, Sun, Truck } from 'lucide-react'
 import type { ReactNode } from 'react'
 import { Link, useLocation } from 'wouter'
 import { useSesion } from '@/lib/auth'
 import { cn } from '@/lib/cn'
-import { aplicarTema, useTema } from '@/lib/tema'
+import { aplicarTema, aplicarTemaMapa, useTema, useTemaMapa, useTemaMapaElegido, type TemaMapa } from '@/lib/tema'
 import { api } from '@/lib/api'
 import { Pista } from '@/ui/Pista'
 
@@ -58,11 +58,13 @@ export function Layout({ children }: { children: ReactNode }) {
           )
         })}
         <div className="flex-1" />
-        <Pista texto={oscuro ? 'Tema claro' : 'Tema oscuro'} lado="right">
-          <button onClick={cambiarTema} className="flex size-11 items-center justify-center rounded-xl text-tenue hover:bg-superficie-2 hover:text-texto" aria-label="Cambiar tema">
+        {/* Dos interruptores: el tema de toda la interfaz y, aparte, el del mapa. */}
+        <Pista texto={oscuro ? 'Interfaz clara' : 'Interfaz oscura'} lado="right">
+          <button onClick={cambiarTema} className="flex size-11 items-center justify-center rounded-xl text-tenue hover:bg-superficie-2 hover:text-texto" aria-label="Cambiar el tema de la interfaz">
             {oscuro ? <Sun className="size-5" /> : <Moon className="size-5" />}
           </button>
         </Pista>
+        <InterruptorMapa />
         <Menu.Root>
           <Menu.Trigger asChild>
             <button className="mt-1 flex size-10 items-center justify-center rounded-full bg-gradient-to-br from-magenta to-naranja font-display text-sm font-semibold text-white" aria-label="Mi cuenta">
@@ -87,5 +89,56 @@ export function Layout({ children }: { children: ReactNode }) {
       </nav>
       <main className="relative min-w-0 flex-1 overflow-hidden">{children}</main>
     </div>
+  )
+}
+
+const OPCIONES_MAPA: { valor: TemaMapa; nombre: string; detalle: string }[] = [
+  { valor: 'igual', nombre: 'Igual que la interfaz', detalle: 'Cambia junto con el tema de arriba' },
+  { valor: 'dark', nombre: 'Mapa oscuro', detalle: 'Siempre oscuro' },
+  { valor: 'light', nombre: 'Mapa claro', detalle: 'Siempre claro' },
+]
+
+/** El tema del mapa, aparte del de la interfaz (se guarda en este navegador). */
+function InterruptorMapa() {
+  const elegido = useTemaMapaElegido()
+  const efectivo = useTemaMapa()
+  const texto = elegido === 'igual' ? `Mapa ${efectivo === 'dark' ? 'oscuro' : 'claro'} (igual que la interfaz)` : `Mapa ${efectivo === 'dark' ? 'oscuro' : 'claro'}`
+  return (
+    <Menu.Root>
+      <Pista texto={texto} lado="right">
+        <Menu.Trigger asChild>
+          <button className="relative flex size-11 items-center justify-center rounded-xl text-tenue outline-none hover:bg-superficie-2 hover:text-texto data-[state=open]:bg-superficie-2 data-[state=open]:text-texto" aria-label="Tema del mapa">
+            <IconoMapa className="size-5" />
+            <span
+              className={cn(
+                'absolute right-1.5 bottom-1.5 flex size-4 items-center justify-center rounded-full border border-borde',
+                efectivo === 'dark' ? 'bg-[#1b1d26] text-[#e8e8ef]' : 'bg-[#f6f2ec] text-[#2a2230]',
+              )}
+            >
+              {efectivo === 'dark' ? <Moon className="size-2.5" /> : <Sun className="size-2.5" />}
+            </span>
+            {elegido !== 'igual' && <span className="absolute top-1.5 right-1.5 size-1.5 rounded-full bg-celeste" />}
+          </button>
+        </Menu.Trigger>
+      </Pista>
+      <Menu.Portal>
+        <Menu.Content side="right" align="end" sideOffset={10} className="z-50 min-w-60 rounded-xl border border-borde bg-superficie p-1.5 shadow-flota">
+          <div className="px-2.5 pt-1.5 pb-2 text-[11px] font-medium tracking-wide text-tenue uppercase">Tema del mapa</div>
+          {OPCIONES_MAPA.map((o) => (
+            <Menu.Item
+              key={o.valor}
+              onSelect={() => aplicarTemaMapa(o.valor)}
+              className="flex cursor-pointer items-start gap-2.5 rounded-lg px-2.5 py-2 text-sm outline-none hover:bg-superficie-2 data-[highlighted]:bg-superficie-2"
+            >
+              <span className="mt-0.5 flex size-4 shrink-0 items-center justify-center text-magenta">{elegido === o.valor && <Check className="size-4" />}</span>
+              <span>
+                <span className="block font-medium text-texto">{o.nombre}</span>
+                <span className="block text-xs text-tenue">{o.detalle}</span>
+              </span>
+            </Menu.Item>
+          ))}
+        </Menu.Content>
+      </Menu.Portal>
+    </Menu.Root>
   )
 }

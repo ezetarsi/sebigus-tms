@@ -55,6 +55,13 @@ describe('los filtros guardados de En vivo', () => {
     expect(filtrar(hoy, sanearFiltros(manana, hoy)).map((x) => x.id)).toEqual([52, 54])
   })
 
+  it('repitiendo el día, el estado con el que se filtra es el de esa hora (no el de ahora)', () => {
+    // Ahora están los tres en ruta; a la hora repetida, el 53 estaba en el cliente.
+    const f: Filtros = { ...SIN_FILTROS, estados: ['en_cliente'] }
+    expect(filtrar(hoy, f)).toHaveLength(0)
+    expect(filtrar(hoy, f, (x) => (x.id === 53 ? 'en_cliente' : 'en_ruta')).map((x) => x.id)).toEqual([53])
+  })
+
   it('con la pantalla abierta, al pasar la medianoche deja de aplicar lo del día anterior', () => {
     const v = { dia: '2026-10-05', f: { ...SIN_FILTROS, estados: ['termino'], transportistas: ['Expreso Sur'] } as Filtros }
     expect(filtrosDeHoy(v, '2026-10-05')).toBe(v.f)

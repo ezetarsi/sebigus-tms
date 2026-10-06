@@ -359,8 +359,21 @@ type Corrida = { zona: Zona; i0: number; i1: number }
 const clave = (z: Zona) => (z.tipo === 'parada' ? `p${z.id}` : z.tipo)
 /** Para salir de una geocerca hay que alejarse esto × su radio (histéresis contra el ruido del GPS). */
 const FACTOR_SALIDA = 1.5
-/** Salir y volver a la misma geocerca en menos de esto es la misma estadía. */
+/** Salir y volver a la misma geocerca en menos de esto es la misma estadía… */
 const REINGRESO_MS = 2 * 60_000
+/** …salvo que en el medio haya manejado de verdad (dar la vuelta a la manzana no es irse). */
+const MANEJO_REAL_M = 700
+/**
+ * Un camión que pasa por al lado del depósito a esta velocidad (sostenida: la mediana con los puntos
+ * vecinos) no está en el depósito: va por la avenida de al lado.
+ */
+const VELOCIDAD_PASO_MS = 15 / 3.6
+/** Lo que se da por sentado después del último dato del teléfono (manda cada pocos segundos). */
+const TOLERANCIA_SENAL_MS = 30_000
+/** Con el latido diciendo que el GPS está apagado, un hueco más largo que esto ya es "GPS apagado". */
+export const HUECO_GPS_APAGADO_MS = 20_000
+/** Lo que puede tardar el primer punto después de volver a prender el GPS: mientras tanto sigue siendo "GPS apagado". */
+export const PRIMER_PUNTO_GPS_MS = 60_000
 /** Margen para decir que un botón del chofer cae en una estadía del GPS. */
 const MARGEN_BOTON_MS = 5 * 60_000
 const minutos = (ms: number) => ms / 60_000
@@ -555,9 +568,17 @@ export function analizarRecorrido(e: EntradaAnalisis): ResultadoAnalisis {
   // claramente más cerca.
   const porId = new Map(paradasGeo.map((q) => [q.id, q]))
   const zonas: Zona[] = []
-  for (const p of ps) {
+  /** Ya estuvo en el depósito y se fue (lo que venga es volver… o pasar por al lado). */
+  let estuvo = false
+  let seFue = false
+  for (let i = 0; i < ps.length; i++) {
+    const p = ps[i]
     const previa = zonas.at(-1)
-    const dDep = e.deposito ? metrosEntre(p, e.deposito) : Infinity
+    if (previa?.tipo === 'deposito') estuvo = true
+    else if (previa && estuvo) seFue = true
+    // Después de irse, pasar rápido (sostenido) cerca del depósito es ir por la calle de al lado, no volver.
+    const dePaso = seFue && mediana(vel.slice(Math.max(0, i - 1), i + 2)) > VELOCIDAD_PASO_MS
+    const dDep = e.deposito && !dePaso ? metrosEntre(p, e.deposito) : Infinity
     let mejor: { id: number; d: number } | null = null
     for (const q of paradasGeo) {
       const d = metrosEntre(p, q)
@@ -588,13 +609,26 @@ export function analizarRecorrido(e: EntradaAnalisis): ResultadoAnalisis {
     if (u && clave(u.zona) === clave(zonas[i])) u.i1 = i
     else crudas.push({ zona: zonas[i], i0: i, i1: i })
   }
-  // Salió un momento y volvió a la misma parada (o al depósito): es la misma estadía.
+  // Salió un momento y volvió a la misma parada (o al depósito): es la misma estadía. Si en el medio
+  // manejó de verdad (salió del depósito y volvió a pasar por al lado), no: ya se había ido.
+  const recorrido = (i0: number, i1: number) => {
+    let m = 0
+    for (let i = i0 + 1; i <= i1; i++) m += metrosEntre(ps[i - 1], ps[i])
+    return m
+  }
   const corridas: Corrida[] = []
   for (const c of crudas) {
     const n = corridas.length
     const medio = corridas[n - 1]
     const antes = corridas[n - 2]
-    if (c.zona.tipo !== 'ruta' && medio?.zona.tipo === 'ruta' && antes && clave(antes.zona) === clave(c.zona) && ps[c.i0].ts - ps[antes.i1].ts <= REINGRESO_MS) {
+    if (
+      c.zona.tipo !== 'ruta' &&
+      medio?.zona.tipo === 'ruta' &&
+      antes &&
+      clave(antes.zona) === clave(c.zona) &&
+      ps[c.i0].ts - ps[antes.i1].ts <= REINGRESO_MS &&
+      recorrido(antes.i1, c.i0) < MANEJO_REAL_M
+    ) {
       for (let i = medio.i0; i <= medio.i1; i++) zonas[i] = c.zona
       corridas.pop()
       antes.i1 = c.i1
@@ -681,10 +715,13 @@ export function analizarRecorrido(e: EntradaAnalisis): ResultadoAnalisis {
       }
     }
     if (c.zona.tipo !== 'deposito') continue
-    for (let i = c.i0; i <= c.i1; i++) enDeposito.add(i)
     const llegada = ps[c.i0].ts
     const salida = salidaDe(c)
     const actual = vueltas.at(-1)
+    // Ya había salido y vuelve a pasar cerca sin entregar nada ni frenar (despacio, en el tránsito de
+    // la avenida de al lado): no volvió al depósito, sigue en camino (no "Cargando" de nuevo).
+    if (actual && !visitoAlgo && (salida ?? e.ahora) - llegada < 2 * 60_000 && mediana(vel.slice(c.i0, c.i1 + 1)) > aj.velocidadQuietoMs) continue
+    for (let i = c.i0; i <= c.i1; i++) enDeposito.add(i)
     if (!actual) {
       if (visitoAlgo) {
         // El GPS arrancó afuera y ya entregó (prendió tarde la app): esto es el regreso de esa vuelta,
@@ -771,8 +808,11 @@ export function analizarRecorrido(e: EntradaAnalisis): ResultadoAnalisis {
   }
 
   // ── Paradas no planificadas: quieto (radio ~60 m) más de N minutos fuera de paradas y depósito.
+  // Lo que sigue quieto cuenta hasta ahora sólo mientras el teléfono sigue mandando: en un corte de
+  // señal no se sabe si se quedó (los puntos que llegan después dicen qué pasó).
   type Quieto = { i0: number; i1: number; lat: number; lng: number }
   const quietos: Quieto[] = []
+  const hastaDondeSeSabe = Math.min(e.ahora, (crudos.at(-1)?.ts ?? e.ahora) + TOLERANCIA_SENAL_MS)
   {
     let i0 = 0
     for (let i = 1; i <= ps.length; i++) {
@@ -780,7 +820,7 @@ export function analizarRecorrido(e: EntradaAnalisis): ResultadoAnalisis {
       if (!fuera) continue
       const i1 = i - 1
       const sigue = i === ps.length && !e.finReal
-      const largo = ps[i1].ts - ps[i0].ts + (sigue ? Math.max(0, e.ahora - ps[i1].ts) : 0)
+      const largo = ps[i1].ts - ps[i0].ts + (sigue ? Math.max(0, hastaDondeSeSabe - ps[i1].ts) : 0)
       if (largo >= aj.paradaNoPlanificadaMin * 60_000) {
         let lat = 0
         let lng = 0
@@ -901,19 +941,28 @@ export function analizarRecorrido(e: EntradaAnalisis): ResultadoAnalisis {
     return 'sin_senal'
   }
   const senal = crudos.map((p) => p.ts)
+  // Si el latido dice que el GPS está apagado, es un hueco sin esperar los huecoSeg (alcanza con que
+  // falten unos puntos), y queda aunque el GPS vuelva enseguida.
   const huecos: { desde: number; hasta: number; estado: EstadoSeguimiento; enCurso: boolean }[] = []
   for (let i = 1; i < senal.length; i++) {
     const [desde, hasta] = [senal[i - 1], senal[i]]
-    if (hasta - desde > aj.huecoSeg * 1000) huecos.push({ desde, hasta, estado: clasificar(latidos.filter((l) => l.ts > desde && l.ts <= hasta), hasta >= e.ahora - 1000 ? 'sin_senal' : 'app_cerrada'), enCurso: false })
+    const enElMedio = latidos.filter((l) => l.ts > desde && l.ts <= hasta)
+    const apagado = hasta - desde > HUECO_GPS_APAGADO_MS && enElMedio.some((l) => l.gps === false)
+    if (hasta - desde > aj.huecoSeg * 1000 || apagado) huecos.push({ desde, hasta, estado: clasificar(enElMedio, hasta >= e.ahora - 1000 ? 'sin_senal' : 'app_cerrada'), enCurso: false })
   }
   const ultimo = ps.at(-1) ?? null
   const ultimaSenal = senal.at(-1) ?? null
   if (!e.finReal) {
     const desde = ultimaSenal ?? Math.max(citacion, latidos[0]?.ts ?? citacion)
-    if (e.ahora - desde > aj.huecoSeg * 1000 && (ultimaSenal != null || latidos.length)) {
-      // En curso: lo dice el último latido (si es reciente).
-      const reciente = latidos.filter((l) => l.ts > desde && e.ahora - l.ts <= aj.huecoSeg * 1000).at(-1)
-      huecos.push({ desde, hasta: e.ahora, estado: clasificar(reciente ? [reciente] : [], 'sin_senal'), enCurso: true })
+    // En curso: lo dice el último latido (si es reciente). Si en este hueco el GPS estuvo apagado y el
+    // último latido dice que se prendió hace muy poco, todavía es el GPS apagado: el primer punto tarda
+    // unos segundos en llegar (no es un "sin señal" que dura lo que tarda ese punto).
+    const enElHueco = latidos.filter((l) => l.ts > desde)
+    const reciente = enElHueco.filter((l) => e.ahora - l.ts <= aj.huecoSeg * 1000).at(-1)
+    const recienPrendido = reciente != null && reciente.gps !== false && e.ahora - reciente.ts < PRIMER_PUNTO_GPS_MS && enElHueco.some((l) => l.gps === false)
+    const apagado = (reciente?.gps === false || recienPrendido) && e.ahora - desde > HUECO_GPS_APAGADO_MS
+    if ((e.ahora - desde > aj.huecoSeg * 1000 || apagado) && (ultimaSenal != null || latidos.length)) {
+      huecos.push({ desde, hasta: e.ahora, estado: recienPrendido ? 'gps_apagado' : clasificar(reciente ? [reciente] : [], 'sin_senal'), enCurso: true })
     }
   }
   for (const h of huecos) {
@@ -1136,12 +1185,15 @@ export function cargasPorVuelta(cargaMin: number, cargaMinPorBulto: number, para
  *   y la carga planificada de esa vuelta. Si está en el depósito cargando, la carga que le falta
  *   (desde la citación si todavía no es la hora). Antes de la citación, si todavía no pasó por el
  *   depósito, también: ir y cargar desde la citación.
+ * - Si el GPS arrancó ya adentro del depósito y después de la citación (prendió la app tarde: no se
+ *   sabe a qué hora llegó), la carga se cuenta desde la citación, como en el plan: contarla entera
+ *   desde el primer punto inventaría un atraso grave que no existe (y se iría solo al salir).
  * - "Todavía no cargó" se decide con las vueltas anteriores a esa, no con todo lo cerrado: una parada
  *   de una vuelta posterior que se cerró antes de tiempo (un cliente que canceló) no la saltea.
  */
 export function pendientesEta(d: {
   paradas: ParadaEta[]
-  analisis: Pick<ResultadoAnalisis, 'visitas' | 'vueltas' | 'paradaActualId' | 'paradaActualDesde'>
+  analisis: Pick<ResultadoAnalisis, 'visitas' | 'vueltas' | 'paradaActualId' | 'paradaActualDesde' | 'citacion'>
   deposito: { lat: number; lng: number } | null
   finModo: FinModo
   cargaMin: number
@@ -1194,7 +1246,9 @@ export function pendientesEta(d: {
       const salioAntes = r.vueltas.at(-2)?.salida ?? null
       const volvioAMitad = salioAntes != null && (!anteriores.length || (terminoAnteriores > 0 && salioAntes >= terminoAnteriores))
       if (!volvioAMitad) {
-        const desde = Math.max(ultima.llegadaDeposito, d.citacion)
+        // El GPS arrancó acá adentro, tarde: no se sabe cuándo llegó y se supone que carga desde la citación.
+        const sinLaLlegada = r.citacion.sinDato === true && r.citacion.llegada != null && r.citacion.llegada === ultima.llegadaDeposito
+        const desde = sinLaLlegada ? d.citacion : Math.max(ultima.llegadaDeposito, d.citacion)
         deposito(Math.max(0, cargaDe(primera.vuelta) - Math.max(0, d.ahora - desde) / 60_000), desde)
       }
     } else if (anteriores.length) {

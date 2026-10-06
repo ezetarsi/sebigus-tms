@@ -19,7 +19,7 @@ import { guardarParametros, PARAMETROS_POR_DEFECTO } from '../parametros'
 import { factorTrafico } from '../../shared/optimizador/evaluar'
 import type { RegresoEstimado } from '../../shared/costos'
 import { importarHistoriaOdoo } from './importar'
-import { estimarRegresos } from './regreso'
+import { dudaDeLugar, estimarRegresos, fueraDelRecorrido } from './regreso'
 import { baseDePrueba, lecturaChica } from './prueba-base'
 
 /** Todo cae en el Obelisco + 0,01° al sur por número de calle. */
@@ -118,5 +118,63 @@ describe('si OSRM no responde', () => {
     } finally {
       ctx.motor = new MotorDistancia()
     }
+  })
+})
+
+describe('paradas que parecen mal ubicadas (calles homónimas)', () => {
+  // CT/00028: repartió en Balvanera saliendo de Dock Sud. "PERON 2278, CABA" cayó en la Av. Eva Perón (Flores); LUJAN
+  // 2968 (Barracas) queda lejos del centro pero en el camino.
+  const deposito = { lat: -34.6383, lng: -58.3547 }
+  const vuelta: [string, number, number][] = [
+    ['CONSTITUCION 2574', -34.6263, -58.4012],
+    ['CONSTITUCION 2510', -34.6262, -58.4003],
+    ['URIBURU 663', -34.6015, -58.3985],
+    ['SARMIENTO 2339', -34.6061, -58.3999],
+    ['SARMIENTO 2468', -34.6062, -58.4016],
+    ['PERON 2278', -34.6385, -58.4533],
+    ['PASTEUR 142', -34.608, -58.3992],
+    ['HIPOLITO YRIGOYEN 2575', -34.6111, -58.4029],
+    ['CONSTITUCION 2538', -34.6263, -58.4007],
+    ['LUJAN 2968', -34.6569, -58.388],
+    ['LAVALLE 2540', -34.6034, -58.4028],
+  ]
+  // Georef dudó entre la Av. Eva Perón y Tte. Gral. Juan D. Perón (encontró la altura en las dos).
+  const conDuda = (...nombres: string[]) => vuelta.map(([n, lat, lng]) => ({ lat, lng, ...(nombres.includes(n) ? { duda: true } : {}) }))
+  const marcadas = (r: boolean[]) => vuelta.filter((_, i) => r[i]).map((x) => x[0])
+
+  it('una que el mapa dudó dónde es y cayó muy lejos del recorrido de la vuelta se marca; una en el camino, no', () => {
+    expect(marcadas(fueraDelRecorrido(deposito, conDuda('PERON 2278')))).toEqual(['PERON 2278'])
+    expect(marcadas(fueraDelRecorrido(deposito, conDuda('PERON 2278', 'LUJAN 2968')))).toEqual(['PERON 2278'])
+  })
+
+  it('lejos pero sin duda de dónde es, no: el camión fue hasta ahí', () => {
+    expect(fueraDelRecorrido(deposito, conDuda()).some(Boolean)).toBe(false)
+    // CT/00019: Pompeya y después Quilmes Oeste y Florencio Varela ("Georef no tiene la altura 2430": sólo la calle, pero
+    // la calle y la localidad son ésas).
+    const ct19 = [
+      { lat: -34.668, lng: -58.434 },
+      { lat: -34.668, lng: -58.436 },
+      { lat: -34.663, lng: -58.436 },
+      { lat: -34.758, lng: -58.28 },
+      { lat: -34.801, lng: -58.275, ...(dudaDeLugar(true, 'calle') ? { duda: true } : {}) },
+    ]
+    expect(fueraDelRecorrido(deposito, ct19).some(Boolean)).toBe(false)
+  })
+
+  it('un pin marcado a mano no se discute, y sin otras paradas contra las que comparar no se marca nada', () => {
+    expect(fueraDelRecorrido(deposito, conDuda('PERON 2278').map((p) => (p.duda ? { ...p, manual: true } : p))).some(Boolean)).toBe(false)
+    const peron = { lat: -34.6385, lng: -58.4533, duda: true }
+    expect(fueraDelRecorrido(deposito, [peron])).toEqual([false])
+    expect(fueraDelRecorrido(deposito, [peron, { ...peron, lat: -34.6386 }])).toEqual([false, false])
+    // Con una sola parada segura en Balvanera ya se ve que Flores queda fuera del camino.
+    expect(fueraDelRecorrido(deposito, [{ lat: -34.6061, lng: -58.3999 }, peron])).toEqual([false, true])
+  })
+
+  it('la duda que cuenta es la del lugar, no la de la altura', () => {
+    expect(dudaDeLugar(true, 'exacta')).toBe(true)
+    expect(dudaDeLugar(true, 'calle')).toBe(false)
+    expect(dudaDeLugar(true, 'localidad')).toBe(false)
+    expect(dudaDeLugar(false, 'exacta')).toBe(false)
+    expect(dudaDeLugar(null, null)).toBe(false)
   })
 })

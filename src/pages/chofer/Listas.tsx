@@ -7,6 +7,9 @@ import { entero } from '@/lib/formato'
 import { hhmm } from '@shared/tiempo'
 import { textoMotivo, type MiJornada, type OpChofer, type ParadaChofer } from '@shared/chofer'
 import type { ItemCola } from './almacen'
+import { direccionLegible, nombreLegible } from './destino'
+import { paradaActual } from './estado'
+import { CLASE_ESTADO, estadoVisible } from './puntos'
 import { cola, esperaConfirmacion, pausaDe, rechazadasDeVerdad, type EstadoCola } from './cola'
 import { pesosExactos } from './numeros'
 import { fmtBultos, horaDe } from './TarjetaParada'
@@ -23,6 +26,7 @@ const ESTADO: Record<string, { texto: string; clase: string }> = {
 
 export function HojaParadas({ j, abierta, alCerrar, alElegir }: { j: MiJornada; abierta: boolean; alCerrar: () => void; alElegir: (p: ParadaChofer) => void }) {
   let n = 0
+  const actualId = paradaActual(j)?.id ?? null
   return (
     <Hoja abierta={abierta} alCerrar={alCerrar} titulo="Ruta del día" subtitulo={`${j.vueltas.reduce((s, v) => s + v.paradas.length, 0)} paradas`}>
       <div className="space-y-5">
@@ -41,19 +45,14 @@ export function HojaParadas({ j, abierta, alCerrar, alElegir }: { j: MiJornada; 
                 const cerrada = ['entregada', 'parcial', 'no_entregada'].includes(p.estado)
                 return (
                   <li key={p.id}>
-                    <button onClick={() => alElegir(p)} className={cn('flex w-full items-start gap-3 rounded-2xl border-2 border-borde bg-superficie p-3 text-left active:scale-[0.99]', cerrada && 'opacity-75')}>
-                      <span
-                        className={cn(
-                          'flex size-10 shrink-0 items-center justify-center rounded-full font-display text-lg font-bold text-white',
-                          p.estado === 'entregada' || p.estado === 'parcial' ? 'bg-verde' : p.estado === 'no_entregada' ? 'bg-rojo' : '',
-                        )}
-                        style={cerrada ? undefined : { background: j.color }}
-                      >
+                    <button onClick={() => alElegir(p)} className={cn('flex w-full items-start gap-3 rounded-2xl border-2 border-borde p-3 text-left active:scale-[0.99]', cerrada ? 'bg-transparent' : 'bg-superficie')}>
+                      {/* El color dice el estado (como en el mapa), nunca el color de la jornada. */}
+                      <span className={cn('flex size-10 shrink-0 items-center justify-center rounded-full font-display text-lg font-bold', CLASE_ESTADO[estadoVisible(p, actualId)])}>
                         {n}
                       </span>
                       <span className="min-w-0 flex-1">
-                        <span className="block truncate text-lg leading-tight font-bold">{p.destino.nombre}</span>
-                        <span className="block truncate text-base text-suave">{p.destino.direccion}</span>
+                        <span className="block truncate text-lg leading-tight font-bold">{nombreLegible(p.destino.nombre, p.destino.direccion)}</span>
+                        <span className="block truncate text-base text-suave">{direccionLegible(p.destino.direccion, p.destino.localidad)}</span>
                         <span className="mt-1 flex flex-wrap items-center gap-2 text-sm">
                           <span className={cn('rounded-full px-2 py-0.5 font-bold', e.clase)}>{e.texto}</span>
                           <span className="numeros text-suave">{fmtBultos(p.bultos)}</span>
@@ -93,8 +92,8 @@ function describir(it: ItemCola, j: MiJornada | null): string {
   const op = it.op
   const parada = 'paradaId' in op && j ? j.vueltas.flatMap((v) => v.paradas).find((p) => p.id === op.paradaId) : null
   const otra = j && it.jornadaId !== j.id ? ' · de otra jornada' : ''
-  if (op.tipo === 'posiciones') return `${NOMBRE_OP.posiciones} (${entero(op.posiciones.length)} puntos)${otra}`
-  return `${NOMBRE_OP[op.tipo]}${parada ? ` · ${parada.destino.nombre}` : ''}${op.tipo === 'gasto' ? ` · ${pesosExactos(op.importe)}` : ''}${it.foto ? ' · con foto' : ''}${otra}`
+  if (op.tipo === 'posiciones') return `${NOMBRE_OP.posiciones} (${entero(op.posiciones.length)} ${op.posiciones.length === 1 ? 'punto' : 'puntos'})${otra}`
+  return `${NOMBRE_OP[op.tipo]}${parada ? ` · ${nombreLegible(parada.destino.nombre, parada.destino.direccion)}` : ''}${op.tipo === 'gasto' ? ` · ${pesosExactos(op.importe)}` : ''}${it.foto ? ' · con foto' : ''}${otra}`
 }
 
 /** Chip de la cabecera: lo que no se guardó / en espera / al día / enviando / sin señal. */
@@ -103,7 +102,8 @@ export function ChipEnvio({ c, token, jornadaId, alTocar }: { c: EstadoCola; tok
   const noGuardadas = rechazadasDeVerdad(c).length
   // "En espera" si logística está cambiando esta jornada, o si todo lo que falta es de otra que está en espera.
   const enEspera = !!pausaDe(c, jornadaId) || (n > 0 && c.items.every((it) => esperaConfirmacion(c, it)))
-  const base = 'flex h-10 items-center gap-1.5 rounded-full px-3 text-sm font-bold active:scale-95'
+  // 48 px de alto: se toca con guantes.
+  const base = 'flex h-12 items-center gap-1.5 rounded-full px-3.5 text-sm font-bold active:scale-95'
   if (c.tokenVencido === token)
     return (
       <button onClick={alTocar} className={cn(base, 'bg-rojo/15 text-rojo')}>
@@ -214,7 +214,7 @@ export function HojaPendientes({ c, j, abierta, alCerrar }: { c: EstadoCola; j: 
               </div>
               <div className="mt-2 flex gap-2">
                 {!sinFoto && (
-                  <button onClick={() => void cola.reintentar(it.seq!)} className="flex h-11 flex-1 items-center justify-center gap-1.5 rounded-xl bg-superficie-2 font-semibold active:scale-95">
+                  <button onClick={() => void cola.reintentar(it.seq!)} className="flex h-12 flex-1 items-center justify-center gap-1.5 rounded-xl bg-superficie-2 font-semibold active:scale-95">
                     <RefreshCw className="size-4" /> Reintentar
                   </button>
                 )}
@@ -223,7 +223,7 @@ export function HojaPendientes({ c, j, abierta, alCerrar }: { c: EstadoCola; j: 
                     if (!sinFoto && !window.confirm('¿Ya le avisaste a logística? Esto se borra del teléfono.')) return
                     void cola.olvidar(it.seq!)
                   }}
-                  className="flex h-11 flex-1 items-center justify-center gap-1.5 rounded-xl border-2 border-borde font-semibold active:scale-95"
+                  className="flex h-12 flex-1 items-center justify-center gap-1.5 rounded-xl border-2 border-borde font-semibold active:scale-95"
                 >
                   <Check className="size-4" /> Entendido
                 </button>

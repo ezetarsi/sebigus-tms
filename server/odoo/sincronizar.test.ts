@@ -5,10 +5,10 @@
 import { eq } from 'drizzle-orm'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { openDatabase, type Database } from '../db/client'
-import { destinos, jornadas, paradas, pedidos, planes, vehiculos } from '../db/schema'
+import { destinos, eventos, jornadas, paradas, pedidos, planes, vehiculos } from '../db/schema'
 import { instanteBA } from '../../shared/tiempo'
 import { MARCA_RENGLON } from './escrituraRpc'
-import { aplicarLectura, numeroDeCalle } from './sincronizar'
+import { aplicarLectura, calleYNumero, numeroDeCalle } from './sincronizar'
 import type { ContactoOdoo, LecturaOdoo, LineaHojaRutaOdoo, RemitoOdoo } from './tipos'
 
 let database: Database
@@ -156,6 +156,100 @@ describe('destinos', () => {
   })
 })
 
+describe('el mismo cliente en el mismo punto es un solo destino', () => {
+  it('la calle y el número, sin el código postal ni la localidad', () => {
+    expect(calleYNumero('AVENIDA PRESIDENTE PERON 4408, B1665, JOSE CLEMENTE PAZ')).toBe('peron 4408')
+    expect(calleYNumero('AVENIDA PRESIDENTE PERON 4408, 1665, JOSE C. PAZ')).toBe('peron 4408')
+    expect(calleYNumero('AVENIDA PRESIDENTE PERON 4408 - JOSE C. PAZ, BUENOS AIRES, -, -')).toBe('peron 4408')
+    expect(calleYNumero('TTE. GRAL. JUAN DOMINGO PERON 4408')).toBe('peron 4408')
+    expect(calleYNumero('FERRE 1487, NUEVA POMPEYA')).toBe('ferre 1487')
+    expect(calleYNumero('Ferré 1487, C1437 Cdad. Autónoma de Buenos Aires')).toBe('ferre 1487')
+    expect(calleYNumero('RIVADAVIA AV. 1234, CABA')).toBe('rivadavia 1234')
+    expect(calleYNumero('VALENTIN GOMEZ 3756 - Piso 1, 1191, Capital Federal')).toBe('gomez 3756')
+    expect(calleYNumero('Calle sin número, CABA')).toBeNull()
+  })
+
+  it('dos contactos de entrega del mismo cliente con la misma calle (CP con o sin letra, la localidad escrita distinto) son uno', async () => {
+    const cs = [
+      contacto(7299, 'WANG HONGYU', ''),
+      contacto(7300, 'WANG HONGYU, AVENIDA PRESIDENTE PERON 4408', 'AVENIDA PRESIDENTE PERON 4408', { parent_id: 7299, zip: 'B1665', city: 'JOSE CLEMENTE PAZ' }),
+      contacto(7302, 'WANG HONGYU, AVENIDA PRESIDENTE PERON 4408', 'AVENIDA PRESIDENTE PERON 4408', { parent_id: 7299, zip: '1665', city: 'JOSE C. PAZ' }),
+    ]
+    await aplicarLectura(
+      database.db,
+      lectura(
+        [
+          remito(700, 7299, 'AVENIDA PRESIDENTE PERON 4408, B1665, JOSE CLEMENTE PAZ', { partner_address_id: 7300 }),
+          remito(701, 7299, 'AVENIDA PRESIDENTE PERON 4408, 1665, JOSE C. PAZ', { partner_address_id: 7302 }),
+          remito(702, 7299, 'AVENIDA PRESIDENTE PERON 4408 - JOSE C. PAZ, BUENOS AIRES, -, -', { partner_address_id: 7302 }),
+          // Otra sucursal del mismo cliente: otro destino.
+          remito(703, 7299, 'AVENIDA PRESIDENTE PERON 5100, 1665, JOSE C. PAZ', { partner_address_id: 7302 }),
+        ],
+        cs,
+      ),
+    )
+    const d = await destinoDe(700)
+    expect(await destinoDe(701)).toBe(d)
+    expect(await destinoDe(702)).toBe(d)
+    expect(await destinoDe(703)).not.toBe(d)
+  })
+
+  it('el mismo expreso con la dirección escrita de dos formas es un solo depósito', async () => {
+    const cs = [contacto(4121, 'LIBRERÍA CÓRDOBA', 'San Martín 10', { city: 'Córdoba', zip: '5000' }), contacto(4389, 'JUGUETERÍA RÍO CUARTO', 'Belgrano 20', { city: 'Río Cuarto', zip: '5800' })]
+    await aplicarLectura(
+      database.db,
+      lectura([remito(710, 4121, 'FERRE 1487, NUEVA POMPEYA', { carrier_id: 400 }), remito(711, 4389, 'Ferré 1487, C1437 Cdad. Autónoma de Buenos Aires', { carrier_id: 400 })], cs),
+    )
+    expect(await destinoDe(711)).toBe(await destinoDe(710))
+  })
+
+  it('clientes distintos en el mismo edificio siguen siendo destinos distintos', async () => {
+    const cs = [contacto(471, 'GONZALEZ JORGE', 'RAMON FALCON 7283', { zip: '1609', city: 'LINIERS' }), contacto(637, 'RUGGIERO OLGA ISABEL', 'RAMON FALCON 7283', { zip: '1408', city: 'LINIERS' })]
+    await aplicarLectura(database.db, lectura([remito(720, 471, 'RAMON FALCON 7283   , 1609, LINIERS'), remito(721, 637, 'RAMON FALCON 7283   , 1408, LINIERS')], cs))
+    expect(await destinoDe(721)).not.toBe(await destinoDe(720))
+  })
+
+  it('los que ya habían quedado repetidos se juntan: los remitos pasan al más viejo, con lo que se le cargó al otro', async () => {
+    const db = database.db
+    // Como los dejaba la sincronización de antes: uno por cada forma de escribir la dirección.
+    const [viejo] = await db.insert(destinos).values({ clave: 'dir:uriarte 1500, 1414, palermo', nombre: 'KIOSCO URIARTE', direccion: 'URIARTE 1500, 1414, PALERMO', odooPartnerId: 8001 }).returning()
+    const [repetido] = await db
+      .insert(destinos)
+      .values({ clave: 'dir:uriarte 1500, c1414, caba', nombre: 'KIOSCO URIARTE', direccion: 'URIARTE 1500, C1414, CABA', odooPartnerId: 8002, ventanas: [{ desde: 840, hasta: 1020 }], notas: 'Timbre 2' })
+      .returning()
+    await db.insert(pedidos).values([
+      { odooId: 730, nombre: 'RI/730', clienteOdooId: 8000, destinoId: viejo.id, bultos: 3 },
+      { odooId: 731, nombre: 'RI/731', clienteOdooId: 8000, destinoId: repetido.id, bultos: 4 },
+    ])
+    const cs = [contacto(8000, 'KIOSCO URIARTE', ''), contacto(8001, 'KIOSCO URIARTE', 'URIARTE 1500', { parent_id: 8000 }), contacto(8002, 'KIOSCO URIARTE', 'URIARTE 1500', { parent_id: 8000 })]
+    const r = await aplicarLectura(
+      db,
+      lectura([remito(730, 8000, 'URIARTE 1500, 1414, PALERMO', { partner_address_id: 8001 }), remito(731, 8000, 'URIARTE 1500, C1414, CABA', { partner_address_id: 8002 })], cs),
+    )
+    expect(r.destinosUnidos).toBe(1)
+    expect(await destinoDe(731)).toBe(viejo.id)
+    expect(await db.select().from(destinos).where(eq(destinos.id, repetido.id))).toEqual([])
+    const [queda] = await db.select().from(destinos).where(eq(destinos.id, viejo.id))
+    expect(queda).toMatchObject({ ventanas: [{ desde: 840, hasta: 1020 }], notas: 'Timbre 2' })
+    expect((await db.select().from(eventos).where(eq(eventos.tipo, 'destino.unido'))).some((e) => e.entidadId === String(viejo.id))).toBe(true)
+  })
+
+  it('escrita distinto del todo pero en el mismo punto (ya ubicadas, a menos de 25 m): también es una', async () => {
+    const db = database.db
+    const cs = [contacto(8100, 'DON PEPE', 'Mitre 900'), contacto(8101, 'DON PEPE', 'Mitre 900', { parent_id: 8100 })]
+    const l = () => lectura([remito(740, 8100, 'BARTOLOME MITRE 900, CABA'), remito(741, 8100, 'MITRE BARTOLOME 900 ESQ LIBERTAD, CABA', { partner_address_id: 8101 })], cs)
+    await aplicarLectura(db, l())
+    const a = (await destinoDe(740))!
+    const b = (await destinoDe(741))!
+    expect(b).not.toBe(a)
+    // Se ubicaron (georef) a 10 m: en la próxima lectura se juntan.
+    await db.update(destinos).set({ lat: -34.6083, lng: -58.3765, geoFuente: 'georef', geoPrecision: 'exacta' }).where(eq(destinos.id, a))
+    await db.update(destinos).set({ lat: -34.6084, lng: -58.3765, geoFuente: 'georef', geoPrecision: 'exacta' }).where(eq(destinos.id, b))
+    await aplicarLectura(db, l())
+    expect(await destinoDe(741)).toBe(a)
+  })
+})
+
 describe('remitos que ya están en una parada', () => {
   it('uno que no se entregó ayer sigue a Odoo si le corrigen la dirección (la parada de ayer es historia)', async () => {
     const db = database.db
@@ -219,6 +313,16 @@ describe('lo que Odoo entrega o anula de un camión con el plan confirmado', () 
     await manana.entregar(instanteBA('2026-09-24', 15 * 60))
     expect(await manana.fila()).toMatchObject({ estado: 'entregado', paradaId: null })
     expect(await manana.laParada()).toBeUndefined()
+  })
+})
+
+describe('los bultos', () => {
+  it('Odoo los trae con decimales (bultos equivalentes): cada remito queda entero, redondeado para arriba', async () => {
+    const db = database.db
+    const cs = [contacto(4200, 'BAZAR DE LOS BULTOS', 'Rivadavia 2000')]
+    await aplicarLectura(db, lectura([remito(70, 4200, 'Rivadavia 2000, CABA', { cantidad_bultos: 14.791666666666668 }), remito(71, 4200, 'Rivadavia 2000, CABA', { cantidad_bultos: 0.12 }), remito(72, 4200, 'Rivadavia 2000, CABA', { cantidad_bultos: 30.0000001 })], cs))
+    const bultos = async (odooId: number) => (await db.select({ b: pedidos.bultos }).from(pedidos).where(eq(pedidos.odooId, odooId)))[0].b
+    expect([await bultos(70), await bultos(71), await bultos(72)]).toEqual([15, 1, 30])
   })
 })
 

@@ -415,14 +415,27 @@ export function registrarAuth(app: Hono<AppEnv>, ctx: Contexto): void {
       return c.json({ error: 'No encontré una jornada confirmada de hoy con ese código.' }, 404)
     }
     devolverIntento(clave)
+    // El nombre de la jornada es el del primer teléfono que entró (el que se sigue en En vivo). Otro teléfono con la
+    // jornada en curso (el acompañante, alguien que miró la ruta) guarda su nombre en su dispositivo y no lo pisa.
+    const nombre = body.data.nombre?.trim()
+    if (nombre) {
+      const [otro] = await db
+        .select({ t: dispositivos.tokenHash })
+        .from(dispositivos)
+        .where(and(eq(dispositivos.jornadaId, j.id), isNull(dispositivos.revocado)))
+        .limit(1)
+      await db
+        .update(jornadas)
+        .set({ choferNombre: nombre })
+        .where(otro ? and(eq(jornadas.id, j.id), isNull(jornadas.choferNombre)) : eq(jornadas.id, j.id))
+    }
     const token = ctx.esDemo ? PREFIJO_TOKEN_DEMO + nuevoToken() : nuevoToken()
     await db.insert(dispositivos).values({
       tokenHash: hashToken(token),
       jornadaId: j.id,
       agente: c.req.header('user-agent')?.slice(0, 300),
-      nombre: body.data.nombre,
+      nombre: nombre || null,
     })
-    if (body.data.nombre) await db.update(jornadas).set({ choferNombre: body.data.nombre }).where(eq(jornadas.id, j.id))
     return c.json({ token, jornadaId: j.id })
   })
 }

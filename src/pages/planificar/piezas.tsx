@@ -76,15 +76,18 @@ export function Tecla({ children, className }: { children: ReactNode; className?
   return <kbd className={cn('inline-flex min-w-[1.25rem] items-center justify-center rounded-md border border-borde bg-superficie-2 px-1 font-mono text-[10px] text-suave', className)}>{children}</kbd>
 }
 
-/** Estado que se recuerda en este navegador (filtros, pestaña). Si no hay localStorage, anda igual. */
-export function useRecordado<T>(clave: string, inicial: T): [T, (v: T | ((p: T) => T)) => void] {
+/**
+ * Estado que se recuerda en este navegador (filtros, pestaña). Si no hay localStorage, anda igual.
+ * `alLeer` arregla lo leído (lo que no conviene recordar de una vez para otra).
+ */
+export function useRecordado<T>(clave: string, inicial: T, alLeer: (v: T) => T = (v) => v): [T, (v: T | ((p: T) => T)) => void] {
   const [valor, setValor] = useState<T>(() => {
     try {
       const g = localStorage.getItem(clave)
       if (!g) return inicial
       const leido = JSON.parse(g) as T
-      if (inicial && typeof inicial === 'object' && !Array.isArray(inicial)) return { ...inicial, ...leido }
-      return typeof leido === typeof inicial ? leido : inicial
+      if (inicial && typeof inicial === 'object' && !Array.isArray(inicial)) return alLeer({ ...inicial, ...leido })
+      return typeof leido === typeof inicial ? alLeer(leido) : inicial
     } catch {
       return inicial
     }

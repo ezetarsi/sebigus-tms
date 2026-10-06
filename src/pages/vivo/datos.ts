@@ -1,8 +1,8 @@
 /**
  * Los datos de En vivo: el estado del día, el detalle de cada jornada (recorridos, hitos, estados) y
  * todo lo que llega por SSE al instante (posiciones, seguimiento recalculado, ruta por las calles,
- * hitos, latidos, alertas). También mide la latencia de punta a punta: hora del punto en el
- * teléfono → llegada acá.
+ * hitos nuevos, cambiados y borrados, latidos, alertas). El feed de alertas se arma con eso (feed.ts),
+ * no se acumula. También mide la latencia de punta a punta: hora del punto en el teléfono → llegada acá.
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { toast } from 'sonner'
@@ -11,7 +11,7 @@ import { useDatos } from '@/lib/useDatos'
 import { useVivo, type EventoVivo } from '@/lib/vivo'
 import type { DetalleJornada, EstadoVivo, JornadaVivo, NivelAlerta, ProximaVivo, ResumenLiviano } from '@shared/chofer'
 import type { HitoSeguimiento, LatidoGps } from '@shared/seguimiento'
-import { conAlertaDelEvento, conAlertasDelEstado, type Aviso } from './feed'
+import { armarFeed, conAlertaDelEvento, conAlertaEnJornada, conAlertasDelEstado, type AlertasVivas } from './feed'
 
 export type { Aviso } from './feed'
 
@@ -27,24 +27,17 @@ export function enDirecto(ultimaSenal: number | null, caida: boolean, ahora: num
 
 type EventoPosicion = { jornadaId: number; lat: number; lng: number; ts: string; velocidad: number | null; rumbo: number | null; precision: number | null; bateria?: number | null }
 
-const TEXTO_HITO: Partial<Record<HitoSeguimiento['tipo'], string>> = {
-  llegada_deposito: 'Llegó al depósito',
-  salida_deposito: 'Salió del depósito',
-  regreso_deposito: 'Volvió al depósito',
-  llegada_parada: 'Llegó a',
-  salida_parada: 'Salió de',
-  parada_no_planificada: 'Parada no planificada',
-  desvio: 'Se desvió de la ruta',
-  exceso_velocidad: 'Exceso de velocidad',
-  fuera_de_secuencia: 'Entregó fuera de secuencia',
-  gps_apagado: 'GPS apagado',
-  app_cerrada: 'App cerrada',
+/** Un hito que llegó por el SSE (nuevo o que empezó/terminó), metido en el detalle de su jornada. */
+export function conHito(d: DetalleJornada, h: HitoSeguimiento): DetalleJornada {
+  const nuevo = { ...h, ts: new Date(h.ts).toISOString(), hasta: h.hasta != null ? new Date(h.hasta).toISOString() : null, origen: 'auto' }
+  const hitos = d.hitos.some((x) => x.clave === h.clave) ? d.hitos.map((x) => (x.clave === h.clave ? { ...x, ...nuevo } : x)) : [...d.hitos, nuevo]
+  return { ...d, hitos: hitos.sort((a, b) => Date.parse(a.ts) - Date.parse(b.ts)) }
 }
 
-function avisoDeHito(id: number, h: Pick<HitoSeguimiento, 'tipo' | 'clave' | 'ts' | 'paradaId'>, d: DetalleJornada | undefined): Aviso {
-  const parada = h.paradaId != null ? d?.paradas.find((p) => p.id === h.paradaId)?.nombre : null
-  const texto = `${TEXTO_HITO[h.tipo] ?? h.tipo}${parada ? ` ${h.tipo.endsWith('_parada') ? '' : '· '}${parada}` : ''}`
-  return { clave: `hito:${id}:${h.clave}`, jornadaId: id, nivel: 'info', texto, ts: new Date(h.ts).toISOString(), clase: 'hito' }
+/** Los hitos que el servidor borró (llegaron puntos atrasados y no pasaron), afuera del detalle: del feed y del mapa. */
+export function sinHitos(d: DetalleJornada, claves: string[]): DetalleJornada {
+  const fuera = new Set(claves)
+  return d.hitos.some((h) => fuera.has(h.clave)) ? { ...d, hitos: d.hitos.filter((h) => !fuera.has(h.clave)) } : d
 }
 
 /** Latencias medidas (ms): punto en el teléfono → evento en esta pantalla. */
@@ -55,7 +48,7 @@ export function useEnVivo(fecha: string) {
   const [detalles, setDetalles] = useState<Map<number, DetalleJornada>>(new Map())
   const [objetivos, setObjetivos] = useState<Map<number, Objetivo>>(new Map())
   const [rutas, setRutas] = useState<Map<number, [number, number][]>>(new Map())
-  const [feed, setFeed] = useState<Aviso[]>([])
+  const [vivas, setVivas] = useState<AlertasVivas>(new Map())
   const [conectado, setConectado] = useState(false)
   const [huboConexion, setHuboConexion] = useState(false)
   const ultimaSenal = useRef<number | null>(null)
@@ -66,21 +59,18 @@ export function useEnVivo(fecha: string) {
   const porId = useMemo(() => new Map(jornadas.map((j) => [j.id, j])), [jornadas])
   const porIdRef = useRef(porId)
   porIdRef.current = porId
-  const detallesRef = useRef(detalles)
-  detallesRef.current = detalles
 
+  // Si se piden dos detalles de la misma jornada seguidos, vale el último pedido (el viejo puede volver
+  // después y traer un hito que ya se borró).
+  const pedidos = useRef(new Map<number, number>())
   const cargarDetalle = useCallback(async (id: number) => {
+    const n = (pedidos.current.get(id) ?? 0) + 1
+    pedidos.current.set(id, n)
     try {
       const d = await get<DetalleJornada>(`/api/vivo/jornadas/${id}`)
+      if (pedidos.current.get(id) !== n) return
       recordarNombres(d)
       setDetalles((m) => new Map(m).set(id, d))
-      // Lo que ya detectó el GPS hoy, al feed (si no estaba).
-      const avisos = d.hitos.filter((h) => TEXTO_HITO[h.tipo]).map((h) => avisoDeHito(id, { ...h, ts: Date.parse(h.ts) }, d))
-      setFeed((f) => {
-        const ya = new Set(f.map((a) => a.clave))
-        const nuevos = avisos.filter((a) => !ya.has(a.clave))
-        return nuevos.length ? [...f, ...nuevos].sort((a, b) => Date.parse(b.ts) - Date.parse(a.ts)).slice(0, 150) : f
-      })
     } catch {
       /* con la próxima actualización */
     }
@@ -91,7 +81,7 @@ export function useEnVivo(fecha: string) {
     setDetalles(new Map())
     setObjetivos(new Map())
     setRutas(new Map())
-    setFeed([])
+    setVivas(new Map())
   }, [fecha])
   useEffect(() => {
     for (const id of ids ? ids.split(',').map(Number) : []) void cargarDetalle(id)
@@ -147,9 +137,12 @@ export function useEnVivo(fecha: string) {
       for (const j of jornadas) if (j.estado === 'terminada') m.delete(j.id)
       return m
     })
-    // Alertas al feed: una fila por alerta (la misma clave que el SSE), resueltas cuando el estado ya no las trae.
-    setFeed((f) => conAlertasDelEstado(f, jornadas, estado?.ahora ?? null))
+    // Las alertas de cada camión: al día con el estado (resueltas cuando ya no las trae).
+    setVivas((v) => conAlertasDelEstado(v, jornadas, estado?.ahora ?? null))
   }, [jornadas, estado?.ahora])
+
+  // El feed se arma con lo que hay (los hitos de los detalles y las alertas): igual después de recargar.
+  const feed = useMemo(() => armarFeed(detalles.values(), vivas), [detalles, vivas])
 
   const recarga = useRef<ReturnType<typeof setTimeout> | null>(null)
   const programarRecarga = useCallback(() => {
@@ -191,16 +184,30 @@ export function useEnVivo(fecha: string) {
       const l = e.datos as LatidoGps & { ts: string }
       cambiarJornada(id, (j) => (j.seguimiento ? { ...j, seguimiento: { ...j.seguimiento, ultimoLatido: { ...l, ts: Date.parse(l.ts) }, ultimaSenal: Math.max(j.seguimiento.ultimaSenal ?? 0, Date.parse(l.ts)) } } : j))
     } else if (e.tipo === 'hito') {
+      // Nuevo, o empezó/terminó: al detalle ya (el feed y el mapa lo muestran) y después el detalle entero.
       const { hito } = e.datos as { hito: HitoSeguimiento }
-      const aviso = avisoDeHito(id, hito, detallesRef.current.get(id))
-      setFeed((f) => (f.some((x) => x.clave === aviso.clave) ? f : [aviso, ...f].slice(0, 150)))
+      setDetalles((m) => {
+        const d = m.get(id)
+        return d ? new Map(m).set(id, conHito(d, hito)) : m
+      })
+      void cargarDetalle(id)
+    } else if (e.tipo === 'hitos-borrados') {
+      // No pasaron (llegaron los puntos de un corte de señal): afuera del feed y del mapa.
+      const { claves } = e.datos as { claves: string[] }
+      setDetalles((m) => {
+        const d = m.get(id)
+        const sin = d ? sinHitos(d, claves) : d
+        return d && sin !== d ? new Map(m).set(id, sin!) : m
+      })
       void cargarDetalle(id)
     } else if (e.tipo === 'parada' || e.tipo === 'jornada') {
       programarRecarga()
       void cargarDetalle(id)
     } else if (e.tipo === 'alerta') {
-      const a = e.datos as { nivel: NivelAlerta; texto: string; ts: string; clave?: string }
-      setFeed((f) => conAlertaDelEvento(f, id, a))
+      const a = e.datos as { nivel: NivelAlerta; texto: string; ts: string; clave?: string; tipo?: string; desde?: string }
+      setVivas((v) => conAlertaDelEvento(v, id, a))
+      // La tarjeta del camión, a la vez que el aviso y el feed (no con el estado de cada 20 s).
+      cambiarJornada(id, (j) => conAlertaEnJornada(j, a))
       if (a.nivel !== 'info') toast.warning(a.texto, { description: porIdRef.current.get(id)?.vehiculo, duration: 6000 })
     }
   }

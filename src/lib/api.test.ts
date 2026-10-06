@@ -3,7 +3,7 @@
  * de ingreso. No avisa por una contraseña mal puesta al ingresar ni por el chofer (usa su token).
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { api, ErrorApi, EVENTO_SIN_SESION } from './api'
+import { api, ErrorApi, EVENTO_SIN_SESION, SERVIDOR_CAIDO } from './api'
 import { esperaReintento } from './vivo'
 
 let avisos = 0
@@ -29,6 +29,16 @@ describe('sesión cerrada desde otro lado', () => {
 
   it('el chofer (con su token) tampoco', async () => {
     await expect(api('/api/chofer/jornada', { chofer: 'token' })).rejects.toBeInstanceOf(ErrorApi)
+    expect(avisos).toBe(0)
+  })
+
+  it('un 502/503/504 sin mensaje (servidor reiniciando o caído) se explica, no "Error 502"', async () => {
+    vi.stubGlobal('fetch', async () => new Response('Bad Gateway', { status: 502 }))
+    await expect(api('/api/destinos')).rejects.toThrow(SERVIDOR_CAIDO)
+    vi.stubGlobal('fetch', async () => new Response(JSON.stringify({ error: 'Otro motivo del servidor.' }), { status: 503 }))
+    await expect(api('/api/destinos')).rejects.toThrow('Otro motivo del servidor.')
+    vi.stubGlobal('fetch', async () => new Response('', { status: 500 }))
+    await expect(api('/api/destinos')).rejects.toThrow('Error 500')
     expect(avisos).toBe(0)
   })
 

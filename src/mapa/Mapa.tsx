@@ -1,6 +1,6 @@
 /**
  * Mapa base (MapLibre GL + teselas vectoriales de OpenFreeMap, sin clave). Oscuro o claro según el
- * tema. Los hijos agregan fuentes y capas con useFuente / useCapa: se vuelven a poner solas cuando
+ * tema del mapa (lib/tema: el de la interfaz, salvo que se haya elegido otro para el mapa). Los hijos agregan fuentes y capas con useFuente / useCapa: se vuelven a poner solas cuando
  * cambia el estilo (cambio de tema).
  *
  *   <Mapa>
@@ -11,6 +11,8 @@ import type { Feature, FeatureCollection } from 'geojson'
 import maplibregl, { type LayerSpecification, type Map as MapaML, type SourceSpecification } from 'maplibre-gl'
 import { createContext, useContext, useEffect, useRef, useState, type ReactNode } from 'react'
 import { cn } from '@/lib/cn'
+import { suscribirTemaMapa, temaMapaActual } from '@/lib/tema'
+import { creditosEnCastellano } from './creditos'
 
 export const ESTILOS = {
   dark: 'https://tiles.openfreemap.org/styles/dark',
@@ -20,16 +22,41 @@ export const ESTILOS = {
 /** AMBA. */
 export const CENTRO_INICIAL: [number, number] = [-58.45, -34.63]
 
+/** Los textos de MapLibre (pistas de los botones, el nombre del mapa para los lectores de pantalla…) en castellano. */
+export const TEXTOS_MAPA: Record<string, string> = {
+  'AttributionControl.ToggleAttribution': 'Mostrar u ocultar los créditos del mapa',
+  'AttributionControl.MapFeedback': 'Avisar un error en el mapa',
+  'FullscreenControl.Enter': 'Pantalla completa',
+  'FullscreenControl.Exit': 'Salir de pantalla completa',
+  'GeolocateControl.FindMyLocation': 'Dónde estoy',
+  'GeolocateControl.LocationNotAvailable': 'No se puede saber dónde estás',
+  'LogoControl.Title': 'Logo de MapLibre',
+  'Map.Title': 'Mapa',
+  'Marker.Title': 'Marcador',
+  'NavigationControl.ResetBearing': 'Arrastrá para girar el mapa; clic para volver al norte',
+  'NavigationControl.ZoomIn': 'Acercar',
+  'NavigationControl.ZoomOut': 'Alejar',
+  'Popup.Close': 'Cerrar',
+  'ScaleControl.Feet': 'pies',
+  'ScaleControl.Meters': 'm',
+  'ScaleControl.Kilometers': 'km',
+  'ScaleControl.Miles': 'millas',
+  'ScaleControl.NauticalMiles': 'mn',
+  'GlobeControl.Enable': 'Ver como globo',
+  'GlobeControl.Disable': 'Ver plano',
+  'TerrainControl.Enable': 'Mostrar el relieve',
+  'TerrainControl.Disable': 'Ocultar el relieve',
+  'CooperativeGesturesHandler.WindowsHelpText': 'Usá Ctrl + la rueda del mouse para acercar o alejar',
+  'CooperativeGesturesHandler.MacHelpText': 'Usá ⌘ + la rueda del mouse para acercar o alejar',
+  'CooperativeGesturesHandler.MobileHelpText': 'Usá dos dedos para mover el mapa',
+}
+
 type EstadoMapa = { mapa: MapaML | null; version: number }
 const Ctx = createContext<EstadoMapa>({ mapa: null, version: 0 })
 
 /** El mapa y la versión del estilo (cambia cuando hay que volver a poner capas). */
 export function useMapa(): EstadoMapa {
   return useContext(Ctx)
-}
-
-function temaActual(): 'dark' | 'light' {
-  return document.documentElement.dataset.theme === 'light' ? 'light' : 'dark'
 }
 
 export function Mapa({
@@ -50,29 +77,35 @@ export function Mapa({
 
   useEffect(() => {
     if (!div.current) return
+    // El estilo va con setStyle y no en el constructor, que no acepta transformStyle: así los créditos del mapa
+    // salen en castellano (ver creditos.ts).
     const m = new maplibregl.Map({
       container: div.current,
-      style: ESTILOS[temaActual()],
       center: centro,
       zoom,
       attributionControl: { compact: true },
+      locale: TEXTOS_MAPA,
       dragRotate: false,
       pitchWithRotate: false,
       fadeDuration: 150,
     })
+    m.setStyle(ESTILOS[temaMapaActual()], { transformStyle: creditosEnCastellano })
     m.touchZoomRotate.disableRotation()
     m.addControl(new maplibregl.NavigationControl({ showCompass: false }), 'bottom-right')
     m.on('style.load', () => setEstado((e) => ({ mapa: m, version: e.version + 1 })))
     alCrear?.(m)
-    const alCambiarTema = (ev: Event) => {
-      const t = (ev as CustomEvent<'dark' | 'light'>).detail
-      m.setStyle(ESTILOS[t])
-    }
-    window.addEventListener('tms:tema', alCambiarTema)
+    // Cambia el estilo sólo si cambió el tema del mapa (un cambio de la interfaz con el mapa fijo no lo toca).
+    let estilo = temaMapaActual()
+    const dejarDeEscuchar = suscribirTemaMapa(() => {
+      const t = temaMapaActual()
+      if (t === estilo) return
+      estilo = t
+      m.setStyle(ESTILOS[t], { transformStyle: creditosEnCastellano })
+    })
     const ro = new ResizeObserver(() => m.resize())
     ro.observe(div.current)
     return () => {
-      window.removeEventListener('tms:tema', alCambiarTema)
+      dejarDeEscuchar()
       ro.disconnect()
       m.remove()
       setEstado({ mapa: null, version: 0 })

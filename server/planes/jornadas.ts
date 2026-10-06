@@ -4,6 +4,7 @@
  */
 import { and, eq, inArray, ne } from 'drizzle-orm'
 import { z } from 'zod'
+import { habilidadesVehiculo } from '../../shared/requisitos'
 import { deHoraOdoo } from '../../shared/tiempo'
 import { revocarDispositivos } from '../auth'
 import type { Contexto } from '../contexto'
@@ -46,7 +47,7 @@ export function valoresJornada(p: Parametros, v: Vehiculo, color: string, extra:
     redondeo: p.redondeoExtra,
     costoRegresoOperario: p.costoRegresoOperario,
     costoKm: p.costoKm,
-    habilidades: v.habilidades,
+    habilidades: habilidadesVehiculo(v),
     ...extra,
   }
 }
@@ -220,6 +221,13 @@ export function motivoCitacionAjena(c: Pick<CitacionOdoo, 'state' | 'area'>, cop
   return null
 }
 
+/** "vie 2/10", como muestra las fechas la pantalla (fechaCorta): para la nota de un camión copiado de otro día. */
+function fechaCortaNota(iso: string): string {
+  const [y, m, d] = iso.split('-').map(Number)
+  const dia = new Intl.DateTimeFormat('es-AR', { weekday: 'short', timeZone: 'UTC' }).format(new Date(Date.UTC(y, m - 1, d, 12))).replace('.', '')
+  return `${dia} ${d}/${m}`
+}
+
 /**
  * Las citaciones de Odoo de una fecha como jornadas: sólo las de reparto (área PG) que siguen vivas (borrador o
  * pendiente); las canceladas, las despachadas y las de Grandes Cadenas / Millán se informan como omitidas. Con
@@ -317,7 +325,7 @@ export async function traerCitaciones(ctx: Contexto, fecha: string, autor: Autor
         planId: plan.id,
         odooCitacionId: copia ? null : c.id,
         ...(inicio != null && inicio > 0 ? { inicioMin: inicio } : {}),
-        notas: copia ? `Como la citación ${c.name} del ${desdeFecha}` : (c.observations ?? null),
+        notas: copia ? `Como la citación ${c.name} del ${fechaCortaNota(buscada)}` : (c.observations ?? null),
       })
     }
     if (!nuevas.length) return null

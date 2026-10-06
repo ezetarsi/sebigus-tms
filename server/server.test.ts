@@ -70,7 +70,9 @@ async function leerDespues(pglite: string) {
   }
 }
 
-describe('cierre del servidor', () => {
+// Cada prueba levanta un servidor con su base (PGlite): con toda la suite en paralelo eso solo puede
+// pasar los 30 s de vitest; lo que se mide (el cierre, el pedido lento) tiene sus propios topes.
+describe('cierre del servidor', { timeout: 90_000 }, () => {
   it('con un stream de /api/vivo abierto, close() termina en segundos y cierra la base', async () => {
     const { running, base, cookie } = await arrancar()
     expect(running.port).toBeGreaterThan(0)
@@ -100,7 +102,7 @@ describe('cierre del servidor', () => {
     const despues = await leerDespues(pglite)
     expect(despues.destinos.find((d) => d.id === id)).toMatchObject({ lat: -34.61, geoFuente: 'georef' })
     expect(despues.eventos.filter((e) => e.tipo === 'destino.geocodificado')).toHaveLength(1)
-  }, 20_000)
+  })
 
   it('si el que pidió ya se fue, el handler igual termina con la base abierta', async () => {
     const { running, base, cookie, pglite } = await arrancar()

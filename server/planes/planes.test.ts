@@ -363,6 +363,32 @@ describe('confirmar', () => {
     await database.db.update(destinos).set({ ventanas: [] }).where(eq(destinos.id, ids.d[2]))
   })
 
+  it('"No entra semi" con un semi de Odoo: las habilidades se releen del vehículo (su tipo) al validar y al sugerir', async () => {
+    const db = database.db
+    // El camión ya está en el plan (sumado sin habilidades) y recién después se sabe que es un semi.
+    await db.update(destinos).set({ requiere: ['no_semi'] }).where(eq(destinos.id, ids.d[1]))
+    await db.update(vehiculos).set({ tipo: 'Semi' }).where(eq(vehiculos.id, ids.v1))
+    try {
+      const d = await plan()
+      const [j1, j2] = d.jornadas
+      expect(j1.opt.habilidades).toEqual(['semi'])
+      const v = (await api<Validacion>('GET', `/api/planes/${FECHA}/validar`)).json
+      expect(v.errores.some((e) => e.includes('no puede ir a Destino 2'))).toBe(true)
+      // El sugerido lo pasa al otro camión.
+      const r = await api<Propuesta>('POST', `/api/planes/${FECHA}/sugerir`, { modo: 'reoptimizar' })
+      const de = (jid: number) => r.json.asignacion.find((a) => a.jornadaId === jid)!.vueltas.flat().map((x) => x.destinoId)
+      expect(de(j1.id)).not.toContain(ids.d[1])
+      expect(de(j2.id)).toContain(ids.d[1])
+      // Cargado en Flota (sin tocar el tipo) también cuenta, sin sacar el camión del plan.
+      await db.update(vehiculos).set({ tipo: null, habilidades: ['semi'] }).where(eq(vehiculos.id, ids.v1))
+      expect((await api<Validacion>('GET', `/api/planes/${FECHA}/validar`)).json.errores.some((e) => e.includes('no puede ir a Destino 2'))).toBe(true)
+    } finally {
+      await db.update(destinos).set({ requiere: [] }).where(eq(destinos.id, ids.d[1]))
+      await db.update(vehiculos).set({ tipo: null, habilidades: [] }).where(eq(vehiculos.id, ids.v1))
+    }
+    expect((await api<Validacion>('GET', `/api/planes/${FECHA}/validar`)).json.errores).toEqual([])
+  })
+
   it('confirma: códigos de 6 dígitos, remitos planificados y Odoo (apagado) informado', async () => {
     const d = await plan()
     const r = await api<ResultadoConfirmar>('POST', `/api/planes/${FECHA}/confirmar`, { version: d.plan.version })

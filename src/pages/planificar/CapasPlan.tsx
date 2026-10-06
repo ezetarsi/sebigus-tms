@@ -1,7 +1,8 @@
 /**
  * Lo que se dibuja en el mapa del planificador (todo con capas GeoJSON: son cientos de puntos) y lo
  * que se hace con el mouse:
- *  - pendientes: blancos con anillo magenta (celeste si es un expreso), tamaño por bultos;
+ *  - pendientes: pines con ícono (magenta con caja el cliente, celeste con camión el expreso; insignia naranja si hay
+ *    que revisar la ubicación y roja si no se entregó), tamaño y número por bultos y, de cerca, el nombre;
  *  - asignados: del color de su camión con el número de parada (doble anillo = fijado);
  *  - rutas por vuelta (por calle cuando está el dibujo; si no, rectas punteadas) y el regreso que
  *    ya no se paga del camión elegido;
@@ -14,8 +15,10 @@ import { useEffect, useMemo, useRef, useState } from 'react'
 import { vuelveAlDeposito } from '@shared/planes/armar'
 import type { DestinoPlan } from '@shared/planes/tipos'
 import { useCapa, useFuente, useMapa } from '@/mapa/Mapa'
+import { AL_LADO_PIN, BAJAR_PIN, BAJAR_PIN_HOVER, IMAGEN_PIN, IMAGEN_PIN_HOVER, usePines } from '@/mapa/pines'
 import { adentro, claveDibujo } from './modelo'
 import type { Plan } from './usePlan'
+import { useTemaMapa } from '@/lib/tema'
 
 const VACIA: FeatureCollection = { type: 'FeatureCollection', features: [] }
 
@@ -31,15 +34,8 @@ const ICONO_DEPOSITO =
       `<path d="M6 13h12"/><path d="M6 17h12"/></g></svg>`,
   )
 
-export function useTemaMapa(): 'dark' | 'light' {
-  const [tema, setTema] = useState<'dark' | 'light'>(() => (document.documentElement.dataset.theme === 'light' ? 'light' : 'dark'))
-  useEffect(() => {
-    const f = (e: Event) => setTema((e as CustomEvent<'dark' | 'light'>).detail)
-    window.addEventListener('tms:tema', f)
-    return () => window.removeEventListener('tms:tema', f)
-  }, [])
-  return tema
-}
+// El tema del mapa (el de la interfaz, salvo que se haya fijado otro para el mapa): lib/tema.
+export { useTemaMapa }
 
 export type AccionesMapa = {
   alClic: (destinoId: number, x: number, y: number) => void
@@ -90,7 +86,7 @@ export function CapasPlan({
           type: 'Feature',
           id: d.id,
           geometry: { type: 'Point', coordinates: [d.lng!, d.lat!] },
-          properties: { id: d.id, bultos: d.bultos, expreso: d.esExpreso, revisar: d.geoRevisar, reintento: d.noEntregados > 0 },
+          properties: { id: d.id, bultos: d.bultos, nombre: d.nombre, expreso: d.esExpreso, revisar: d.geoRevisar, reintento: d.noEntregados > 0 },
         })),
     }),
     [pendientesVisibles],
@@ -174,7 +170,8 @@ export function CapasPlan({
   useFuente('p-asig', asignados, { promoteId: 'id' })
   useFuente('p-deposito', deposito)
 
-  // ── Ícono del depósito (se vuelve a poner con cada estilo)
+  // ── Imágenes de los pines y ícono del depósito (se vuelven a poner con cada estilo)
+  const pinesListos = usePines()
   const [iconoListo, setIconoListo] = useState(0)
   useEffect(() => {
     if (!mapa || !version) return
@@ -221,26 +218,16 @@ export function CapasPlan({
     source: 'p-regreso',
     paint: { 'line-color': ['get', 'color'], 'line-width': 2, 'line-dasharray': [0.6, 2.2], 'line-opacity': 0.55 },
   })
+  // El brillo en el piso, debajo de la punta del pin (más fuerte con el mouse encima).
   useCapa({
     id: 'p-pend-halo',
     type: 'circle',
     source: 'p-pend',
     paint: {
-      'circle-radius': ['interpolate', ['linear'], ['get', 'bultos'], 1, 9, 80, 16, 400, 26],
-      'circle-color': ['case', ['get', 'expreso'], '#00a8e2', '#df1484'],
-      'circle-opacity': ['case', ['boolean', ['feature-state', 'hover'], false], 0.35, 0.12],
-      'circle-blur': 0.5,
-    },
-  })
-  useCapa({
-    id: 'p-pend',
-    type: 'circle',
-    source: 'p-pend',
-    paint: {
-      'circle-radius': ['+', ['interpolate', ['linear'], ['get', 'bultos'], 1, 4.5, 40, 7, 150, 10, 400, 14], ['case', ['boolean', ['feature-state', 'hover'], false], 2, 0]],
-      'circle-color': '#ffffff',
-      'circle-stroke-color': ['case', ['get', 'reintento'], '#ef4444', ['get', 'revisar'], '#f08a01', ['get', 'expreso'], '#00a8e2', '#df1484'],
-      'circle-stroke-width': ['case', ['boolean', ['feature-state', 'hover'], false], 4, 2.6],
+      'circle-radius': ['interpolate', ['linear'], ['get', 'bultos'], 1, 7, 80, 10, 400, 15],
+      'circle-color': ['case', ['get', 'reintento'], '#ef4444', ['get', 'revisar'], '#f08a01', ['get', 'expreso'], '#00a8e2', '#df1484'],
+      'circle-opacity': ['case', ['boolean', ['feature-state', 'hover'], false], 0.55, 0.16],
+      'circle-blur': 0.6,
     },
   })
   useCapa({
@@ -492,11 +479,81 @@ export function CapasPlan({
 
   return (
     <>
+      {pinesListos && <CapaPines oscuro={oscuro} hover={hover} />}
       {iconoListo === version && <CapaDeposito />}
       {lazo && lazo.length > 1 && <Lazo puntos={lazo} />}
       {arrastre && <LineaArrastre a={arrastre} />}
     </>
   )
+}
+
+/**
+ * Los pendientes como pines, debajo de las paradas asignadas (se monta cuando las imágenes ya están en el estilo).
+ * Los bultos van a la derecha de la cabeza del pin; de cerca, el nombre abajo. Si no entran, se esconden los
+ * textos y quedan los pines.
+ */
+function CapaPines({ oscuro, hover }: { oscuro: boolean; hover: number | null }) {
+  const texto = oscuro ? '#e8e8ef' : '#2a2230'
+  const halo = oscuro ? '#14161d' : '#ffffff'
+  // Las imágenes ya vienen de su tamaño (pines.ts): sin icon-size, que las achicaría sin suavizar.
+  const pin = {
+    'icon-anchor': 'bottom' as const,
+    'icon-allow-overlap': true,
+    'icon-ignore-placement': true,
+  }
+  useCapa(
+    {
+      id: 'p-pend',
+      type: 'symbol',
+      source: 'p-pend',
+      layout: {
+        ...pin,
+        'icon-image': IMAGEN_PIN,
+        'icon-offset': BAJAR_PIN,
+        // Los de más abajo en la pantalla, adelante (como pines clavados en un plano).
+        'symbol-z-order': 'viewport-y',
+        'text-field': ['to-string', ['get', 'bultos']],
+        'text-font': ['Noto Sans Bold'],
+        'text-size': 11,
+        'text-anchor': 'left',
+        'text-offset': AL_LADO_PIN,
+        'text-optional': true,
+      },
+      paint: { 'text-color': texto, 'text-halo-color': halo, 'text-halo-width': 1.6 },
+    },
+    'p-asig-fija',
+  )
+  useCapa(
+    {
+      id: 'p-pend-nombre',
+      type: 'symbol',
+      source: 'p-pend',
+      minzoom: 13,
+      layout: {
+        'text-field': ['get', 'nombre'],
+        'text-font': ['Noto Sans Regular'],
+        'text-size': 10.5,
+        'text-anchor': 'top',
+        'text-offset': [0, 0.5],
+        'text-max-width': 11,
+        'text-optional': true,
+      },
+      paint: { 'text-color': texto, 'text-halo-color': halo, 'text-halo-width': 1.6, 'text-opacity': 0.85 },
+    },
+    'p-asig-fija',
+  )
+  // El que tiene el mouse encima (en el mapa o en la lista): el mismo pin, más grande y adelante de todos.
+  useCapa(
+    {
+      id: 'p-pend-hover',
+      type: 'symbol',
+      source: 'p-pend',
+      filter: ['==', ['get', 'id'], hover ?? -1],
+      layout: { ...pin, 'icon-image': IMAGEN_PIN_HOVER, 'icon-offset': BAJAR_PIN_HOVER },
+    },
+    'p-asig-fija',
+  )
+  return null
 }
 
 /** El depósito, arriba de todo (se monta cuando el ícono ya está en el estilo). */
@@ -525,18 +582,21 @@ function Lazo({ puntos }: { puntos: [number, number][] }) {
   )
 }
 
-/** Mientras se arrastra un punto: la línea desde donde estaba y qué pasa si se suelta. */
+/**
+ * Mientras se arrastra un punto: la línea desde donde estaba y qué pasa si se suelta. Va por encima de
+ * los paneles (z-20 contra su z-10): al soltar sobre la pastilla de un camión se tiene que ver adónde va.
+ */
 function LineaArrastre({ a }: { a: Arrastre }) {
   const [x, y] = a.hasta
   return (
     <>
-      <svg className="pointer-events-none absolute inset-0 z-[6] h-full w-full">
+      <svg className="pointer-events-none absolute inset-0 z-20 h-full w-full">
         <line x1={a.desde[0]} y1={a.desde[1]} x2={x} y2={y} stroke={a.color} strokeWidth={2.5} strokeDasharray="5 4" strokeLinecap="round" />
         <circle cx={x} cy={y} r={7} fill={a.color} stroke="#ffffff" strokeWidth={2} />
       </svg>
       {/* Cerca del borde derecho (donde está el panel de la ruta) el cartel va a la izquierda del mouse. */}
       <div
-        className="pointer-events-none absolute z-[6] rounded-lg border border-borde bg-superficie/95 px-2 py-1 text-[11px] font-medium whitespace-nowrap shadow-flota"
+        className="pointer-events-none absolute z-20 rounded-lg border border-borde bg-superficie/95 px-2 py-1 text-[11px] font-medium whitespace-nowrap shadow-flota"
         style={x > a.ancho - 700 ? { left: x - 14, top: y + 12, transform: 'translateX(-100%)' } : { left: x + 14, top: y + 12 }}
       >
         {a.texto}

@@ -7,7 +7,7 @@ import { cn } from '@/lib/cn'
 import { entero, numero } from '@/lib/formato'
 import { Boton } from '@/ui/Boton'
 import { Campo } from '@/ui/Campo'
-import { Cargando, Vacio } from '@/ui/Estados'
+import { Cargando, MensajeError, Vacio } from '@/ui/Estados'
 import { Insignia } from '@/ui/Insignia'
 import { Panel } from '@/ui/Panel'
 import { Pista } from '@/ui/Pista'
@@ -26,10 +26,17 @@ export function Lista({
   alUbicarFaltantes,
   ubicando,
   puedeEditar,
+  listos = true,
+  error,
+  alReintentar,
 }: {
   filas: FilaDestino[]
   todas: FilaDestino[]
   cargando: boolean
+  /** false mientras no llegaron los destinos (cargando o falló): no se dibuja como si no hubiera ninguno. */
+  listos?: boolean
+  error?: string | null
+  alReintentar?: () => void
   texto: string
   setTexto: (s: string) => void
   filtro: Filtro
@@ -59,7 +66,11 @@ export function Lista({
           <div>
             <h1 className="text-base font-semibold">Destinos</h1>
             <p className="numeros text-xs text-suave">
-              {entero(todas.length)} puntos de entrega · {todas.length ? Math.round((100 * exactas) / todas.length) : 0} % bien ubicados
+              {listos
+                ? `${entero(todas.length)} puntos de entrega · ${todas.length ? Math.round((100 * exactas) / todas.length) : 0} % bien ubicados`
+                : error
+                  ? 'No se pudieron leer los destinos'
+                  : 'Leyendo los destinos…'}
             </p>
           </div>
           {puedeEditar && sinUbicar > 0 && (
@@ -89,14 +100,23 @@ export function Lista({
                 )}
               >
                 {f.nombre}
-                <span className={cn('rounded-full px-1.5 text-[10px]', activo ? 'bg-magenta/20' : 'bg-borde/60', f.id === 'revisar' && n > 0 && !activo && 'text-naranja')}>{n}</span>
+                {listos && <span className={cn('rounded-full px-1.5 text-[10px]', activo ? 'bg-magenta/20' : 'bg-borde/60', f.id === 'revisar' && n > 0 && !activo && 'text-naranja')}>{n}</span>}
               </button>
             )
           })}
         </div>
       </div>
       <div ref={lista} className="min-h-0 flex-1 overflow-auto">
-        {cargando && !todas.length ? (
+        {!listos ? (
+          error && !cargando ? (
+            <div className="p-4">
+              <MensajeError alReintentar={alReintentar}>{error}</MensajeError>
+              <p className="mt-2 px-1 text-xs text-tenue">Cuando el servidor vuelva a responder, la lista se carga sola.</p>
+            </div>
+          ) : (
+            <Cargando texto="Leyendo los destinos…" />
+          )
+        ) : cargando && !todas.length ? (
           <Cargando />
         ) : !filas.length ? (
           <Vacio icono={<MapPin className="size-7" />} titulo={texto ? 'Nada con ese texto' : 'No hay destinos acá'}>

@@ -98,13 +98,13 @@ export function PantallaCodigo({
           <div className="confeti mt-1 h-1 w-20 rounded-full" />
         </div>
         {esNativo() && (
-          <button onClick={() => setServidor(true)} className="flex size-11 items-center justify-center rounded-full text-tenue active:bg-superficie-2" aria-label="Servidor">
+          <button onClick={() => setServidor(true)} className="flex size-12 items-center justify-center rounded-full text-tenue active:bg-superficie-2" aria-label="Servidor">
             <Server className="size-5" />
           </button>
         )}
       </header>
 
-      <div className="mt-8">
+      <div className="mt-8 [@media(max-height:760px)]:mt-4">
         <h1 className="font-display text-[1.75rem] leading-tight font-bold">Ingresá el código de tu jornada</h1>
         <p className="mt-1 text-lg text-suave">Son 6 números. Te los pasa logística (o escaneá el QR).</p>
       </div>
@@ -114,7 +114,7 @@ export function PantallaCodigo({
           <div
             key={i}
             className={cn(
-              'numeros flex h-[4.5rem] items-center justify-center rounded-2xl border-2 bg-superficie font-display text-[2.4rem] font-bold',
+              'numeros flex h-[4.5rem] items-center justify-center rounded-2xl border-2 bg-superficie font-display text-[2.4rem] font-bold [@media(max-height:760px)]:h-16',
               i < codigo.length ? 'border-texto/40' : 'border-borde',
               i === codigo.length && !enviando && 'border-magenta',
               error && 'border-rojo/60',
@@ -159,7 +159,7 @@ export function PantallaCodigo({
 
       <div className="flex-1" />
 
-      <div className="mt-5 grid grid-cols-3 gap-2.5">
+      <div className="mt-5 grid grid-cols-3 gap-2.5 [@media(max-height:760px)]:mt-3">
         {['1', '2', '3', '4', '5', '6', '7', '8', '9', '', '0', '<'].map((d, i) =>
           d === '' ? (
             <div key={i} />
@@ -170,7 +170,7 @@ export function PantallaCodigo({
               disabled={enviando}
               aria-label={d === '<' ? 'Borrar' : d}
               className={cn(
-                'numeros flex h-[4.25rem] items-center justify-center rounded-2xl font-display text-[1.9rem] font-semibold transition-transform select-none active:scale-95 active:bg-superficie-2',
+                'numeros flex h-[4.25rem] items-center justify-center rounded-2xl font-display text-[1.9rem] font-semibold transition-transform select-none active:scale-95 active:bg-superficie-2 [@media(max-height:760px)]:h-14',
                 d === '<' ? 'text-suave' : 'border border-borde bg-superficie shadow-sm',
               )}
             >

@@ -10,7 +10,8 @@ import { Bus } from './bus'
 import { loadConfig } from './config'
 import type { AppEnv, Contexto } from './contexto'
 import { openDatabase, type Database } from './db/client'
-import { depositos, jornadas, planes, transportistas, vehiculos } from './db/schema'
+import { eq } from 'drizzle-orm'
+import { depositos, dispositivos, jornadas, planes, transportistas, vehiculos } from './db/schema'
 import { MotorDistancia } from './geo/motores'
 import { silentLogger } from './log'
 import { OdooApagado } from './odoo/snapshot'
@@ -63,6 +64,10 @@ beforeAll(async () => {
     const [p] = await db.insert(planes).values({ fecha, depositoId: dep.id, estado: 'confirmado' }).returning()
     await db.insert(jornadas).values({ ...base, planId: p.id, estado, codigo })
   }
+  // Otra jornada de hoy, en curso: dos teléfonos en la misma jornada.
+  const [hoy] = await db.select().from(planes).where(eq(planes.fecha, HOY))
+  const [v2] = await db.insert(vehiculos).values({ nombre: 'Balancín', transportistaId: t.id }).returning()
+  await db.insert(jornadas).values({ ...base, vehiculoId: v2.id, planId: hoy.id, estado: 'en_curso', codigo: '555555' })
 })
 
 afterAll(async () => {
@@ -128,6 +133,27 @@ describe('código de la jornada del chofer', () => {
 
   it('el de pasado mañana todavía no (el código no anda dando vueltas días antes)', async () => {
     expect((await entrar('444444')).status).toBe(404)
+  })
+})
+
+describe('el nombre del chofer de la jornada', () => {
+  it('lo pone el primer teléfono; un segundo teléfono guarda el suyo sin pisarlo', async () => {
+    reiniciarFrenos()
+    const entrar = (nombre: string, ip: string) =>
+      app.request('/api/chofer/ingresar', { method: 'POST', headers: { ...json, 'x-real-ip': ip }, body: JSON.stringify({ codigo: '555555', nombre }) })
+    const nombreDeLaJornada = async () => (await database.db.select({ n: jornadas.choferNombre }).from(jornadas).where(eq(jornadas.codigo, '555555')))[0].n
+    expect((await entrar('Balancín', '40.0.0.1')).status).toBe(200)
+    expect(await nombreDeLaJornada()).toBe('Balancín')
+    expect((await entrar('Medidor', '40.0.0.2')).status).toBe(200)
+    expect(await nombreDeLaJornada()).toBe('Balancín')
+    // Cada teléfono queda con su nombre (logística los ve en En vivo).
+    const [j] = await database.db.select({ id: jornadas.id }).from(jornadas).where(eq(jornadas.codigo, '555555'))
+    const nombres = (await database.db.select({ n: dispositivos.nombre }).from(dispositivos).where(eq(dispositivos.jornadaId, j.id))).map((d) => d.n).sort()
+    expect(nombres).toEqual(['Balancín', 'Medidor'])
+    // Si logística desconectó a todos, el próximo que entra pone su nombre.
+    await database.db.update(dispositivos).set({ revocado: new Date() }).where(eq(dispositivos.jornadaId, j.id))
+    expect((await entrar('Carlos', '40.0.0.3')).status).toBe(200)
+    expect(await nombreDeLaJornada()).toBe('Carlos')
   })
 })
 

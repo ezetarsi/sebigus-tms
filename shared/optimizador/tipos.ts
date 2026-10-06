@@ -111,6 +111,12 @@ export type ProblemaRuteo = {
     pesoKm: number
     /** Penaliza el desbalance de horas entre jornadas (0 = no importa). */
     pesoBalance: number
+    /**
+     * Pesos por minuto pago de cada jornada usada (0 o ausente = no importa). Dentro de las horas pagas la espera
+     * no cuesta plata, pero un camión que espera horas una ventana pudiendo hacer otras entregas antes termina más
+     * tarde: con esto el sugerido prefiere terminar antes (y esperar menos) cuando da lo mismo en plata.
+     */
+    pesoMinuto?: number
   }
   /** Corte del ALNS en milisegundos. */
   tiempoLimiteMs: number

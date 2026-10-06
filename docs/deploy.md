@@ -4,8 +4,9 @@
 Odoo, el ERP de Walden y las otras apps. Todo se maneja desde la PC con Git Bash y la llave
 `~/.ssh/id_ed25519` (variables `TMS_HOST` y `TMS_KEY` para cambiarlas).
 
-> **Nada de esto está ejecutado todavía.** Los scripts están listos y probados en sintaxis; el deploy a
-> Producción se corre con la aprobación de Ezequiel (panel de aprobaciones del tablero).
+> **Nada de esto está ejecutado todavía**, salvo nginx con el certificado (paso 5, certbot ya agregó el bloque 443):
+> ahí **falta prender HTTP/2** ([cómo](#hoy-prender-http2-en-el-servidor)). Los scripts están listos y probados en
+> sintaxis; el deploy a Producción se corre con la aprobación de Ezequiel (panel de aprobaciones del tablero).
 
 ## Qué queda dónde
 
@@ -120,7 +121,44 @@ reintenta el domingo). Los programas de cada versión quedan en `programa/` para
 
 ### 5. nginx, página de "próximamente" y certificado
 
-Esto lo hace el coordinador con la aprobación de Ezequiel (toca el nginx que comparten todas las apps):
+Esto lo hace el coordinador con la aprobación de Ezequiel (toca el nginx que comparten todas las apps).
+
+#### Hoy: prender HTTP/2 en el servidor
+
+En el servidor ya está el sitio con el certificado: `certbot --nginx --redirect` le agregó el bloque 443 a
+`/etc/nginx/sites-available/tms` con `listen 443 ssl; # managed by Certbot`. Falta **HTTP/2** en esa línea:
+
+```bash
+# En el servidor
+sudo cp /etc/nginx/sites-available/tms /root/nginx-tms.antes-http2
+sudo sed -i 's/listen 443 ssl;/listen 443 ssl http2;/' /etc/nginx/sites-available/tms
+grep -n 'listen' /etc/nginx/sites-available/tms          # → listen 443 ssl http2; # managed by Certbot
+sudo nginx -t && sudo systemctl reload nginx             # si nginx -t falla: volver a /root/nginx-tms.antes-http2
+
+# Desde la PC: tiene que decir 2
+curl -s -o /dev/null -w '%{http_version}\n' https://tms.sebigus.com.ar/api/sistema/salud
+```
+
+Por qué: cada pestaña del TMS tiene abierta una conexión larga a `/api/vivo` (En vivo, los avisos de otros
+analistas, Odoo). Con HTTP/1.1 el navegador abre a lo sumo **6 conexiones por servidor, compartidas por todas las
+pestañas**: con Planificar, En vivo, Destinos y Costos abiertos, lo demás quedaba en cola para siempre
+("Cargando…"). Con HTTP/2 todo va por una sola conexión. (La web además junta los canales de todas las pestañas
+del navegador en una sola conexión, en un SharedWorker, y cada pestaña suelta los suyos al salir de la página; si el
+navegador no tiene SharedWorker, es una por pestaña: `src/lib/vivo.ts`.)
+
+- En nginx 1.22 (el de Debian 12) `http2` es del **puerto**, no del sitio: vale para todos los sitios del 443 del
+  servidor. El ERP y la pizarra de Walden ya lo piden en su bloque, así que de hecho puede que ya esté andando; igual
+  va explícito en el del TMS para no depender de otro sitio (Walden se muda).
+- Ver la línea con `grep` en vez de confiar en el `sed`: si certbot dejó otra variante (por ejemplo
+  `listen [::]:443 ssl ipv6only=on;`), agregarle `http2` a mano a cada `listen … 443 ssl`.
+- La copia del repo (`infra/nginx/tms.conf`) ya es la versión después de certbot con `http2`: instalarla en vez de
+  editar da lo mismo, pero antes comparar con `diff` lo que haya en el servidor (si alguien cambió algo allá, se
+  pierde).
+
+#### Desde cero (un servidor nuevo)
+
+El bloque 443 necesita el certificado para que `nginx -t` pase: primero el certificado (`certonly` no toca la
+configuración), después el sitio.
 
 ```bash
 # Desde la PC
@@ -129,19 +167,23 @@ scp infra/nginx/tms.conf infra/nginx/pronto.html admin@191.239.245.105:/tmp/
 # En el servidor
 sudo install -d -m 755 /var/www/tms
 sudo install -m 644 -o root -g root /tmp/pronto.html /var/www/tms/pronto.html
-sudo install -m 644 -o root -g root /tmp/tms.conf /etc/nginx/sites-available/tms
-sudo ln -s /etc/nginx/sites-available/tms /etc/nginx/sites-enabled/tms
-sudo nginx -t && sudo systemctl reload nginx
-rm /tmp/tms.conf /tmp/pronto.html
 
 # Los 6 servidores de GoDNS tienen que responder 191.239.245.105 (Let's Encrypt puede preguntarle a cualquiera)
 for i in 1 2 3 4 5 6; do echo "ns$i: $(dig +short tms.sebigus.com.ar @ns$i.godns.net)"; done
 
-sudo certbot --nginx -d tms.sebigus.com.ar --redirect
+sudo certbot certonly --nginx -d tms.sebigus.com.ar --deploy-hook 'systemctl reload nginx'
+ls /etc/letsencrypt/options-ssl-nginx.conf /etc/letsencrypt/ssl-dhparams.pem   # los deja certbot (acá ya estaban)
+
+sudo install -m 644 -o root -g root /tmp/tms.conf /etc/nginx/sites-available/tms
+sudo ln -s /etc/nginx/sites-available/tms /etc/nginx/sites-enabled/tms
+sudo nginx -t && sudo systemctl reload nginx
+rm /tmp/tms.conf /tmp/pronto.html
 ```
 
 Qué hace `infra/nginx/tms.conf`:
 
+- **https con HTTP/2** (`listen 443 ssl http2`); el 80 sólo redirige a https (y atiende las validaciones de Let's
+  Encrypt).
 - Proxy de todo a **127.0.0.1:8099** con `Host`, `X-Forwarded-For`, `X-Forwarded-Proto` y `X-Real-IP` repetidos en
   cada `location` (si una `location` define algún `proxy_set_header`, no hereda los del `server`).
 - **`/api/vivo` sin buffer** (Server-Sent Events: `proxy_buffering off`, una hora de lectura).
@@ -149,10 +191,11 @@ Qué hace `infra/nginx/tms.conf`:
 - **502/503/504 → `/var/www/tms/pronto.html`** para las pantallas (antes del primer deploy y unos segundos en cada
   uno). La página toma el tema del TMS y se recarga sola cuando `/api/sistema/salud` vuelve a responder. La API no
   muestra esa página: si el TMS no responde, contesta un JSON 503 con el motivo (para la web, la app del chofer y el WMS).
-- Es la versión **antes de certbot** (puerto 80): `certbot --nginx` le suma el bloque 443 y la redirección, y lo
-  renueva solo. Después, la copia del servidor es la que manda.
+- Es la versión **después de certbot** (con las líneas `# managed by Certbot`), como queda en el servidor. Si se
+  cambia algo allá a mano, actualizarlo acá (y viceversa).
 
-Comprobación: `curl -sI https://tms.sebigus.com.ar` → 200 con la página de "próximamente" (antes del deploy) o la app.
+Comprobación: `curl -sI https://tms.sebigus.com.ar` → 200 con la página de "próximamente" (antes del deploy) o la app,
+y `curl -s -o /dev/null -w '%{http_version}\n' https://tms.sebigus.com.ar/api/sistema/salud` → `2`.
 
 ### 6. Primer deploy — `bash scripts/deploy.sh`
 
@@ -191,6 +234,7 @@ impreso (`sudo /opt/tms/restaurar.sh <respaldo>`, ver abajo).
 
 ```bash
 curl -fsS https://tms.sebigus.com.ar/api/sistema/salud                       # {"ok":true,"version":…}
+curl -s -o /dev/null -w '%{http_version}\n' https://tms.sebigus.com.ar/       # 2 (HTTP/2: si dice 1.1, paso 5)
 ssh admin@191.239.245.105 'systemctl is-active tms osrm; systemctl list-timers tms-respaldo osrm-actualizar --no-pager'
 ssh admin@191.239.245.105 'sudo journalctl -u tms --since today -o cat | grep -E "⚠|✖"'
 ssh admin@191.239.245.105 'curl -s "http://127.0.0.1:5000/route/v1/driving/-58.3816,-34.6037;-58.4183,-34.6466?overview=false" | head -c 200'

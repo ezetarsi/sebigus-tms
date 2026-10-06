@@ -67,13 +67,25 @@ export function Dock({
         {!jornadas.length && !agregar && <span className="px-3 py-1.5 text-xs text-tenue">Sin camiones para este día</span>}
       </Panel>
       {elegida && (
-        <motion.div initial={{ opacity: 0, y: -4 }} animate={{ opacity: 1, y: 0 }} key={elegida.id} className="pointer-events-auto">
-          <Panel className="flex items-center gap-1 rounded-full py-1 pr-1.5 pl-3 text-xs">
-            <span className="mr-1 text-suave">
+        // Nunca más ancho que el lugar entre los paneles: si no entra en un renglón, el texto pasa a dos
+        // (cortando entre las indicaciones) y los botones quedan a la derecha.
+        <motion.div initial={{ opacity: 0, y: -4 }} animate={{ opacity: 1, y: 0 }} key={elegida.id} className="pointer-events-auto max-w-full">
+          <Panel className="flex max-w-full items-center gap-1 rounded-[18px] py-1 pr-1.5 pl-3 text-xs">
+            <span className="mr-1 min-w-0 leading-snug text-suave">
               {editable ? (
-                <span className="whitespace-nowrap">
-                  Conectando en la <b className="text-texto">vuelta {vueltaActiva}</b> · clic suma o saca · arrastrá para reordenar · <Tecla>Shift</Tecla> lazo
-                </span>
+                <>
+                  <span className="whitespace-nowrap">
+                    Conectando en la <b className="text-texto">vuelta {vueltaActiva}</b>
+                  </span>{' '}
+                  {/* Debajo de 1440 px quedan sólo la vuelta y el lazo (lo demás está en las pistas). */}
+                  <span className="max-[1439px]:hidden">
+                    · <span className="whitespace-nowrap">clic suma o saca</span> · <span className="whitespace-nowrap">arrastrá para reordenar</span>
+                  </span>{' '}
+                  ·{' '}
+                  <span className="whitespace-nowrap">
+                    <Tecla>Shift</Tecla> lazo
+                  </span>
+                </>
               ) : (
                 <>Mirando la ruta de {elegida.vehiculo.nombre}</>
               )}
@@ -81,17 +93,17 @@ export function Dock({
             {editable && (
               <>
                 <Accion texto="Empezar otra vuelta" tecla="N" alHacer={acciones.alNuevaVuelta}>
-                  <Split className="size-3.5" /> Vuelta
+                  <Split className="size-3.5" /> <span className="max-[1439px]:sr-only">Vuelta</span>
                 </Accion>
                 <Accion texto="Optimizar el orden de este camión" tecla="O" alHacer={acciones.alOptimizar} ocupado={optimizando}>
-                  <WandSparkles className="size-3.5 text-celeste" /> Orden
+                  <WandSparkles className="size-3.5 text-celeste" /> <span className="max-[1439px]:sr-only">Orden</span>
                 </Accion>
                 <Accion texto="Citación, capacidad, costos, chofer" alHacer={acciones.alEditar}>
                   <Settings2 className="size-3.5" />
                 </Accion>
               </>
             )}
-            <Tecla className="ml-1">Esc</Tecla>
+            <Tecla className="ml-1 shrink-0">Esc</Tecla>
           </Panel>
         </motion.div>
       )}
@@ -116,6 +128,8 @@ const Pastilla = memo(function Pastilla({
 }) {
   const usada = !!plan?.paradas
   const extra = (plan?.extraMin ?? 0) > 0.5
+  // La extra que se paga va en rojo; la de la tolerancia (no se paga), en naranja.
+  const extraPaga = (plan?.extraPagaMin ?? 0) > 0.5
   const problema = plan?.vueltas.some((v) => v.sobrecarga || v.paradas.some((p) => p.fueraDeVentana))
   return (
     <button
@@ -135,7 +149,7 @@ const Pastilla = memo(function Pastilla({
         {usada ? (
           <>
             {plan!.paradas} p ·{' '}
-            <b className={cn(extra && (elegida ? 'rounded bg-white/25 px-1' : 'text-rojo'))}>{hhmm(plan!.fin)}</b>
+            <b className={cn(extra && (elegida ? 'rounded bg-white/25 px-1' : extraPaga ? 'text-rojo' : 'text-naranja'))}>{hhmm(plan!.fin)}</b>
           </>
         ) : (
           'vacío'
@@ -155,7 +169,7 @@ function Accion({ texto, tecla, alHacer, ocupado, children }: { texto: string; t
         </span>
       }
     >
-      <button onClick={alHacer} disabled={ocupado} className="inline-flex items-center gap-1 rounded-full px-2 py-1 font-medium text-suave transition hover:bg-superficie-2 hover:text-texto disabled:opacity-50">
+      <button onClick={alHacer} disabled={ocupado} className="inline-flex shrink-0 items-center gap-1 rounded-full px-2 py-1 font-medium whitespace-nowrap text-suave transition hover:bg-superficie-2 hover:text-texto disabled:opacity-50">
         {children}
       </button>
     </Pista>

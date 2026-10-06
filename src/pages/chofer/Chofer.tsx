@@ -11,19 +11,23 @@ import { CheckCircle2, Clock, CloudOff, Flag, Loader2, Menu, Package, Play, Refr
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { AnimatePresence, motion } from 'motion/react'
 import { cn } from '@/lib/cn'
-import { entero, pesos } from '@/lib/formato'
+import './chofer.css'
+import { entero } from '@/lib/formato'
 import { duracion, hhmm } from '@shared/tiempo'
 import { estaCerrada, metrosEntre, type MiJornada, type OpChofer, type ParadaChofer } from '@shared/chofer'
 import { guardar, leer } from './almacen'
 import { cola, pausaDe, rechazadasDeVerdad, useCola, type EstadoCola } from './cola'
+import { direccionLegible, nombreLegible } from './destino'
 import { esSinConexion, esSinSesion, guardarSesion, leerSesion, nuevoId, pedir, type Sesion } from './conexion'
 import { aplicarOp, enEspera, fusionar, hastaDeJornada, numeroDe, paradaActual, progreso, rastreoActivo, todasLasParadas, vuelveACargar } from './estado'
 import { HojaEntrega, HojaGastos, HojaNoPude } from './Formularios'
 import { avisoDelRastreo, useGps, usePuntosSinMandar } from './gps'
 import { ChipEnvio, HojaMenu, HojaParadas, HojaPendientes } from './Listas'
 import { MapaRuta } from './MapaRuta'
+import { pesosExactos } from './numeros'
 import { esNativo, Rastreo } from './nativo'
 import { PantallaCodigo } from './PantallaCodigo'
+import { registrarSinSenal } from './sinSenal'
 import { fmtBultos, horaDe, TarjetaDeposito, TarjetaParada } from './TarjetaParada'
 import { BotonGrande, Hoja, vibrar } from './ui'
 
@@ -46,6 +50,13 @@ function useTemaChofer(): [boolean, () => void] {
     document.querySelector('meta[name="theme-color"]')?.setAttribute('content', oscuro ? '#14161d' : '#f6f2ec')
     window.dispatchEvent(new CustomEvent('tms:tema', { detail: t }))
   }, [oscuro])
+  // Los acentos más oscuros del tema claro (chofer.css) valen sólo mientras está abierta la app del chofer.
+  useEffect(() => {
+    document.documentElement.dataset.app = 'chofer'
+    return () => {
+      delete document.documentElement.dataset.app
+    }
+  }, [])
   const alternar = useCallback(() => {
     setOscuro((o) => {
       try {
@@ -74,6 +85,8 @@ export function Chofer() {
   useEffect(() => {
     void cola.iniciar().then(() => cola.ahora())
   }, [])
+  // Si el navegador recarga la pestaña sin señal, la app abre igual (sinSenal.ts).
+  useEffect(() => registrarSinSenal(), [])
 
   const entrar = (s: Sesion) => {
     guardarSesion(s)
@@ -97,8 +110,27 @@ export function Chofer() {
     setSesion(null)
   }, [])
 
-  if (!sesion) return <CodigoConCola inicial={codigoUrl} aviso={aviso} alEntrar={entrar} />
-  return <PantallaJornada key={`${sesion.jornadaId}:${sesion.token}`} sesion={sesion} oscuro={oscuro} alternarTema={alternarTema} alVencer={alVencer} alSalir={alSalir} />
+  return (
+    <Marco>
+      {sesion ? (
+        <PantallaJornada key={`${sesion.jornadaId}:${sesion.token}`} sesion={sesion} oscuro={oscuro} alternarTema={alternarTema} alVencer={alVencer} alSalir={alSalir} />
+      ) : (
+        <CodigoConCola inicial={codigoUrl} aviso={aviso} alEntrar={entrar} />
+      )}
+    </Marco>
+  )
+}
+
+/**
+ * Una columna del ancho de un celular: en la compu (quien toca "¿Sos chofer?" en el ingreso) no se estira a
+ * 1920 px con teclas de 600 px. En el teléfono es la pantalla entera.
+ */
+function Marco({ children }: { children: React.ReactNode }) {
+  return (
+    <div className="min-h-[100dvh] bg-fondo md:bg-superficie-2">
+      <div className="relative mx-auto min-h-[100dvh] w-full max-w-md bg-fondo md:border-x md:border-borde md:shadow-flota">{children}</div>
+    </div>
+  )
 }
 
 /** La pantalla del código, con lo que quedó de antes y se sigue mandando solo. */
@@ -218,7 +250,6 @@ function PantallaJornada({ sesion, oscuro, alternarTema, alVencer, alSalir }: { 
       const textos: Partial<Record<OpChofer['tipo'], string>> = {
         entregada: '¡Entrega registrada!',
         no_entregada: 'Quedó registrado que no se entregó',
-        gasto: 'Gasto guardado',
         llegue: 'Llegada marcada',
         iniciar: '¡Buen viaje!',
       }
@@ -246,7 +277,7 @@ function PantallaJornada({ sesion, oscuro, alternarTema, alVencer, alSalir }: { 
             <BotonGrande chico className="max-w-xs" icono={<RefreshCw className="size-5" />} onClick={() => void recargar()}>
               Probar de nuevo
             </BotonGrande>
-            <button className="text-base text-suave underline" onClick={alSalir}>
+            <button className="min-h-12 px-3 text-base text-suave underline" onClick={alSalir}>
               Entrar con otro código
             </button>
           </>
@@ -290,7 +321,7 @@ function PantallaJornada({ sesion, oscuro, alternarTema, alVencer, alSalir }: { 
             </div>
           </div>
           <ChipEnvio c={c} token={sesion.token} jornadaId={sesion.jornadaId} alTocar={() => setHoja('pendientes')} />
-          <button onClick={() => setHoja('menu')} className="flex size-11 items-center justify-center rounded-full bg-superficie-2 active:scale-95" aria-label="Menú">
+          <button onClick={() => setHoja('menu')} className="flex size-12 items-center justify-center rounded-full bg-superficie-2 active:scale-95" aria-label="Menú">
             <Menu className="size-6" />
           </button>
         </div>
@@ -323,7 +354,7 @@ function PantallaJornada({ sesion, oscuro, alternarTema, alVencer, alSalir }: { 
 
       {/* Mapa */}
       <div className="relative min-h-[20dvh] flex-1">
-        <MapaRuta j={j} actualId={actual?.id ?? null} yo={gps.posicion} />
+        <MapaRuta j={j} actualId={actual?.id ?? null} yo={gps.posicion} oscuro={oscuro} />
         <AnimatePresence>
           {aviso && (
             <motion.div
@@ -332,7 +363,7 @@ function PantallaJornada({ sesion, oscuro, alternarTema, alVencer, alSalir }: { 
               initial={{ opacity: 0, y: -12 }}
               animate={{ opacity: 1, y: 0 }}
               exit={{ opacity: 0, y: -12 }}
-              className="pointer-events-none absolute top-3 right-[4.5rem] left-3 z-20 flex items-start gap-2.5 rounded-2xl bg-texto px-4 py-3 text-fondo shadow-flota"
+              className="invertido pointer-events-none absolute top-3 right-[4.5rem] left-3 z-20 flex items-start gap-2.5 rounded-2xl bg-texto px-4 py-3 text-fondo shadow-flota"
             >
               <CheckCircle2 className="mt-0.5 size-6 shrink-0 text-verde" />
               <div>
@@ -367,7 +398,7 @@ function PantallaJornada({ sesion, oscuro, alternarTema, alVencer, alSalir }: { 
               alNoPude={() => abrir('nopude')}
               cerca={!!gps.posicion && actual.destino.lat != null && actual.destino.lng != null && metrosEntre(gps.posicion, { lat: actual.destino.lat, lng: actual.destino.lng }) < 120}
             />
-            <button onClick={() => setHoja('paradas')} className="mt-3 flex w-full items-center justify-center gap-2 py-2 text-base font-semibold text-suave">
+            <button onClick={() => setHoja('paradas')} className="mt-2 flex min-h-12 w-full items-center justify-center gap-2 text-base font-semibold text-suave">
               <Route className="size-5" /> Ver toda la ruta ({pr.total - pr.cerradas} por hacer)
             </button>
           </>
@@ -439,7 +470,7 @@ function TarjetaInicio({ j, alIniciar, alVerRuta }: { j: MiJornada; alIniciar: (
       </div>
       <div className="grid grid-cols-3 gap-2">
         <Cifra icono={<Flag className="size-5" />} valor={String(pr.total)} texto="paradas" />
-        <Cifra icono={<Package className="size-5" />} valor={String(Math.round(pr.bultos))} texto="bultos" />
+        <Cifra icono={<Package className="size-5" />} valor={entero(pr.bultos)} texto="bultos" />
         <Cifra icono={<Clock className="size-5" />} valor={hhmm(j.inicioMin)} texto="citación" />
       </div>
       {j.vueltas.length > 1 && <div className="rounded-xl bg-celeste/10 px-3 py-2 text-base font-semibold">Son {j.vueltas.length} vueltas: entre una y otra volvés al depósito a cargar.</div>}
@@ -451,7 +482,7 @@ function TarjetaInicio({ j, alIniciar, alVerRuta }: { j: MiJornada; alIniciar: (
       <BotonGrande icono={<Play className="size-7 fill-current" />} onClick={alIniciar}>
         Iniciar jornada
       </BotonGrande>
-      <button onClick={alVerRuta} className="flex w-full items-center justify-center gap-2 py-1 text-base font-semibold text-suave">
+      <button onClick={alVerRuta} className="flex min-h-12 w-full items-center justify-center gap-2 text-base font-semibold text-suave">
         <Route className="size-5" /> Ver las paradas
       </button>
     </div>
@@ -511,7 +542,7 @@ function HojaTerminar({ j, abierta, alCerrar, alConfirmar }: { j: MiJornada; abi
           </p>
           <ul className="list-disc pl-6 text-base text-suave">
             {faltan.map((p) => (
-              <li key={p.id}>{p.destino.nombre}</li>
+              <li key={p.id}>{nombreLegible(p.destino.nombre, p.destino.direccion)}</li>
             ))}
           </ul>
         </div>
@@ -548,8 +579,8 @@ function HojaDetalleParada({
       {cerrada ? (
         <div className="space-y-4">
           <div>
-            <h3 className="font-display text-2xl font-bold">{p.destino.nombre}</h3>
-            <div className="text-lg text-suave">{p.destino.direccion}</div>
+            <h3 className="font-display text-2xl font-bold">{nombreLegible(p.destino.nombre, p.destino.direccion)}</h3>
+            <div className="text-lg text-suave">{direccionLegible(p.destino.direccion, p.destino.localidad)}</div>
           </div>
           <div className="rounded-2xl border-2 border-borde bg-superficie p-4 text-lg">
             {p.estado === 'no_entregada' ? 'No se entregó' : p.estado === 'parcial' ? 'Entrega parcial' : 'Entregada'}
@@ -608,11 +639,11 @@ function PantallaFin({ j, c, alSalir, alVerPendientes, hoja }: { j: MiJornada; c
         )}
         <div className="mt-7 grid w-full max-w-sm grid-cols-2 gap-2 text-left">
           <Cifra icono={<CheckCircle2 className="size-5 text-verde" />} valor={String(pr.entregadas)} texto={`entregadas de ${pr.total}`} />
-          <Cifra icono={<Package className="size-5" />} valor={String(Math.round(pr.bultosEntregados))} texto="bultos entregados" />
+          <Cifra icono={<Package className="size-5" />} valor={entero(pr.bultosEntregados)} texto="bultos entregados" />
           <Cifra icono={<Clock className="size-5" />} valor={j.finReal ? horaDe(j.finReal) : '—'} texto={pago != null ? `fin · ${duracion(pago)} pagas` : 'hora de fin'} />
-          <Cifra icono={<Flag className="size-5" />} valor={gastos ? pesos(gastos) : '—'} texto="gastos" />
+          <Cifra icono={<Flag className="size-5" />} valor={gastos ? pesosExactos(gastos) : '—'} texto="gastos" />
         </div>
-        {pr.noEntregadas > 0 && <p className="mt-4 text-base text-suave">{pr.noEntregadas === 1 ? '1 parada quedó' : `${pr.noEntregadas} paradas quedaron`} sin entregar: logística las vuelve a programar.</p>}
+        {pr.noEntregadas > 0 && <p className="mt-4 text-base text-suave">{pr.noEntregadas === 1 ? '1 parada quedó sin entregar: logística la vuelve a programar.' : `${pr.noEntregadas} paradas quedaron sin entregar: logística las vuelve a programar.`}</p>}
       </div>
 
       {noGuardadas > 0 && (

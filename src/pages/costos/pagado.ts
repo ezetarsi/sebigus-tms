@@ -3,6 +3,7 @@
  * tocó: lo que la pantalla muestra y nadie cambió (una extra que se calcula en $0, la observación de
  * Odoo) no se manda, porque lo que llega al servidor queda como cargado a mano y Odoo ya no lo corrige.
  */
+import { textoNumero } from '@/lib/formato'
 import { leerImporte } from './importe'
 
 /** Lo que está guardado en la jornada (de Odoo o del analista), no lo que se calcula. */
@@ -12,7 +13,8 @@ export type FormPagado = { servicio: string; extra: string; fin: string; nota: s
 
 export type CambiosPagado = Partial<{ costoRealServicio: number | null; costoRealExtra: number | null; fin: string | null; notas: string | null }>
 
-const importe = (n: number | null) => (n == null ? '' : String(n).replace('.', ','))
+/** Como se ve en pantalla, con el punto de miles (676.141, 67.614,1): `leerImporte` lo vuelve a leer igual. */
+const importe = (n: number | null) => textoNumero(n)
 
 /** Con qué arranca el formulario: lo guardado; lo que no hay queda vacío (el calculado va de pista). */
 export function formPagado(c: Cargado, notas: string | null): FormPagado {

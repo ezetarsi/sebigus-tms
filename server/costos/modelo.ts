@@ -7,7 +7,7 @@
  */
 import { redondearExtra } from '../../shared/optimizador/evaluar'
 import type { FinModo, JornadaPlan, RedondeoExtra } from '../../shared/optimizador/tipos'
-import { deHoraOdoo } from '../../shared/tiempo'
+import { deHoraOdoo, instanteBA } from '../../shared/tiempo'
 import {
   AREAS,
   lunesDe,
@@ -87,6 +87,8 @@ export type EntradaFila = {
   odoo: DatosCitacionOdoo | null
   volumen: { bultos: number; bultosDemandados: number; paradas: number; remitos: number; vueltas: number; importe: number | null; remitosConImporte: number }
   gastos: { peaje: number; uber: number; combustible: number; otros: number; cantidad: number }
+  /** Lo que el analista cargó a mano (jornadas.manuales: 'fin', 'costoRealExtra'…): manda sobre lo de Odoo. */
+  manuales?: readonly string[]
 }
 
 const avisoEstimado = (codigo: string, texto: string): AvisoDato => ({ nivel: 'estimado', codigo, texto })
@@ -115,6 +117,10 @@ export function filaCosto(e: EntradaFila): FilaCosto {
   let extraFuente: Fuente
   let regresoOperario = 0
   let kmPlan = 0
+  /** El fin no es el de la citación de Odoo: lo cargó el analista (o lo marcó el chofer). */
+  let finDelTms = false
+  /** La extra estimada sale de una hora de fin real (no de lo que dijo Odoo de la extra). */
+  let extraDeLaHoraDeFin = false
 
   if (e.origen === 'odoo') {
     const x = extraDeCitacion(e.odoo ?? { horaCitacion: e.inicioMin / 60, horaLlegada: null, horasExtra: null, llegadaPorDefecto: true }, e.pagasMin)
@@ -122,12 +128,14 @@ export function filaCosto(e: EntradaFila): FilaCosto {
     finFuente = x.finMin != null ? 'real' : 'sin_dato'
     pagoMin = x.pagoMin
     extraMin = x.extraMin
-    // Odoo no tenía la hora de llegada y el analista la cargó en el TMS.
-    if (finMin == null && e.finRealMin != null && e.finRealMin > x.inicioMin) {
+    // Odoo no tenía la hora de llegada (o el analista la corrigió) y el analista la cargó en el TMS.
+    if ((finMin == null || e.manuales?.includes('fin')) && e.finRealMin != null && e.finRealMin > x.inicioMin) {
       finMin = e.finRealMin
       finFuente = 'real'
       pagoMin = finMin - x.inicioMin
-      if (!e.odoo?.horasExtra) extraMin = Math.max(0, pagoMin - e.pagasMin)
+      if (!e.odoo?.horasExtra || e.manuales?.includes('fin')) extraMin = Math.max(0, pagoMin - e.pagasMin)
+      finDelTms = true
+      extraDeLaHoraDeFin = true
     }
     extraPagaMin = redondearExtra(extraMin, e.redondeo)
     servicio = e.costoRealServicio ?? 0
@@ -154,6 +162,9 @@ export function filaCosto(e: EntradaFila): FilaCosto {
     if (e.finRealMin != null) {
       finMin = e.finRealMin
       finFuente = 'real'
+      // La que puso la importación con la hora de llegada de la citación sigue siendo la de Odoo.
+      const importado = e.odoo?.finImportado ? Math.round((Date.parse(e.odoo.finImportado) - instanteBA(e.fecha, 0).getTime()) / 60_000) : null
+      finDelTms = importado !== e.finRealMin
     } else if (p && p.paradas > 0) {
       finMin = p.fin
       finFuente = 'plan'
@@ -169,7 +180,7 @@ export function filaCosto(e: EntradaFila): FilaCosto {
     } else if (finFuente === 'real') {
       extra = extraPesos(extraPagaMin)
       extraFuente = extraPagaMin > 0 ? 'estimado' : 'real'
-      if (extraPagaMin > 0) avisos.push(avisoEstimado('extra_de_horas', 'La extra sale de la hora real de fin con la regla: falta cargar el importe pagado.'))
+      extraDeLaHoraDeFin = true
     } else {
       extra = p ? p.costo.extra : 0
       extraFuente = 'plan'
@@ -194,6 +205,23 @@ export function filaCosto(e: EntradaFila): FilaCosto {
     })
   }
   const total = servicio + extra + peajes + otros + regresoOperario
+
+  // Los avisos de la importación de Odoo, al día con lo que se cargó después en el TMS (la hora de fin, lo pagado de
+  // verdad): se rehacen en cada lectura, así la tabla, el filtro y la planilla dicen lo mismo que los números.
+  const vigentes = avisosAlDia(avisos, {
+    finReal: finFuente === 'real',
+    finDelTms,
+    servicioReal: servicioFuente === 'real',
+    extraFuente,
+    extraDelAnalista: e.costoRealExtra != null && (e.manuales?.includes('costoRealExtra') || e.costoRealExtra !== (e.odoo?.importeExtra ?? null)),
+    estimada:
+      extraFuente === 'estimado'
+        ? avisoEstimado(
+            extraDeLaHoraDeFin ? 'extra_de_horas' : 'extra_estimada',
+            `${extraDeLaHoraDeFin ? 'La extra sale de la hora real de fin' : 'Odoo no tiene el importe de la extra: se estima'} con la regla (${horasTexto(extraPagaMin)} × ${pctTexto(e.costoHoraExtra, servicio || e.costoServicio)} del servicio = ${pesos(extra)})${extraDeLaHoraDeFin ? ': falta cargar el importe pagado' : ''}.`,
+          )
+        : null,
+  })
 
   // ── El regreso al depósito (lo que se pagó o lo que ya no se paga) y la plata en juego.
   let regreso: RegresoJornada | null = null
@@ -293,8 +321,35 @@ export function filaCosto(e: EntradaFila): FilaCosto {
     ahorro,
     plan,
     desvio,
-    avisos,
+    avisos: vigentes,
   }
+}
+
+const horasTexto = (min: number) => `${(Math.round((min / 60) * 100) / 100).toLocaleString('es-AR')} h`
+const pctTexto = (horaExtra: number, servicio: number) => (servicio > 0 ? `${(Math.round((horaExtra / servicio) * 1000) / 10).toLocaleString('es-AR')} %` : 'el %')
+
+/** Avisos sobre la hora de llegada de la citación: dejan de valer si la hora de fin la cargó el TMS. */
+const DE_LA_LLEGADA_DE_ODOO = ['llegada_antes', 'extra_sin_horas']
+/** Avisos que comparan el importe de la extra de Odoo con la regla: dejan de valer si lo pagado o el fin vienen del TMS. */
+const DEL_IMPORTE_EXTRA_DE_ODOO = ['extra_importe_distinto', 'extra_sin_horas', 'extra_tolerancia']
+
+/**
+ * Los avisos de una jornada con lo que se sabe hoy. Los de la importación se calcularon con lo que decía Odoo; si
+ * después se cargó la hora de fin o lo que se pagó de verdad, los que ya no son ciertos se van ("Llegada a las
+ * 14:00…" con el fin cargado, "Estimado…" con la extra real) y el estimado se dice con la cuenta de ahora.
+ */
+export function avisosAlDia(
+  avisos: AvisoDato[],
+  c: { finReal: boolean; finDelTms: boolean; servicioReal: boolean; extraFuente: Fuente; extraDelAnalista: boolean; estimada: AvisoDato | null },
+): AvisoDato[] {
+  const fuera = new Set<string>(['extra_estimada', 'extra_de_horas'])
+  if (c.finReal) fuera.add('llegada_por_defecto')
+  if (c.finDelTms) for (const k of DE_LA_LLEGADA_DE_ODOO) fuera.add(k)
+  if (c.servicioReal) fuera.add('sin_servicio')
+  if (c.extraDelAnalista || c.finDelTms) for (const k of DEL_IMPORTE_EXTRA_DE_ODOO) fuera.add(k)
+  const quedan = avisos.filter((a) => !fuera.has(a.codigo))
+  // El estimado de la extra, uno solo y con la cuenta de ahora (si sigue siendo estimada).
+  return c.estimada ? [...quedan, c.estimada] : quedan
 }
 
 // ───────────────────────────── Totales y grupos ─────────────────────────────

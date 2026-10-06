@@ -294,6 +294,32 @@ describe('optimizar', () => {
     ])
   })
 
+  it('una ventana a la tarde no deja el camión horas esperando en la puerta: hace antes las entregas de al lado', () => {
+    // NUEVA ROMA (14 a 17 h) y tres vecinos a 100–200 m, sobre la misma calle. Por km da lo mismo ir primero a la de
+    // la ventana y esperar; con el minuto pago en el objetivo, la de la ventana va última y el día termina antes.
+    const puntos: [number, number][] = [[0, 0], [3, 0], [3, -0.1], [3, 0.15], [3, 0.25]]
+    const pa = (id: string, nodo: number, c: Partial<ParadaOpt> = {}): ParadaOpt => ({ id, nodo, bultos: 20, atencionMin: 16, ventanas: [], requiere: [], prioridad: 1, ...c })
+    const problema: ProblemaRuteo = {
+      jornadas: [jornadaPrueba('A', { vueltasMax: 1 })],
+      paradas: [pa('roma', 2, { ventanas: [{ desde: 14 * 60, hasta: 17 * 60 }] }), pa('chen', 1), pa('goods', 3), pa('medina', 4)],
+      matriz: matrizDePuntos(puntos),
+      trafico: [],
+      objetivo: { penalidadSinAsignar: 1e8, pesoKm: 150, pesoBalance: 0, pesoMinuto: 20 },
+      tiempoLimiteMs: 20_000,
+      iteracionesMax: 400,
+      semilla: 1,
+    }
+    const s = optimizar(problema)
+    verificar(problema, s)
+    const plan = s.jornadas[0]
+    const orden = plan.vueltas.flatMap((v) => v.paradas.map((x) => x.id))
+    expect(orden).toHaveLength(4)
+    expect(orden.at(-1)).toBe('roma')
+    expect(plan.fin).toBeLessThanOrEqual(14 * 60 + 16 + 1)
+    // El objetivo del optimizador y el de evaluar dicen lo mismo (con el minuto pago).
+    expect(s.objetivo).toBeCloseTo(costoObjetivo(problema, s.jornadas, []), 3)
+  })
+
   it('una sobrecarga que fijó el analista no le abre la puerta a más bultos: lo libre va a otra vuelta o a otro camión', () => {
     // A: f1 + f2 + f3 fijadas en la vuelta 1 con orden (210 bultos, entran 200). B lleva g1 (50).
     // x1 y x2 quedan al lado de las de A: antes se colaban en la vuelta ya sobrecargada (285 bultos).

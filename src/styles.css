@@ -1,5 +1,7 @@
 @import 'tailwindcss';
-@import 'maplibre-gl/dist/maplibre-gl.css';
+/* MapLibre va en una capa, debajo de las utilidades: suelto les ganaba siempre a las clases de Tailwind, y los
+   controles del mapa de Planificar no subían por encima de la línea de tiempo (tapaba Alejar y los créditos). */
+@import 'maplibre-gl/dist/maplibre-gl.css' layer(components);
 
 /*
  * Marca Sebigus (web_brand_color de Odoo): magenta #df1484 es el color de marca (el único que aguanta
@@ -21,6 +23,15 @@
   --color-rojo: #ef4444;
   --color-amarillo: #eab308;
 
+  --radius-xl2: 1.1rem;
+}
+
+/*
+ * Los colores que cambian con el tema, "inline": bg-superficie-2 queda como var(--t-superficie-2) en el elemento y no
+ * como var(--color-superficie-2), que se resuelve una sola vez en :root. Así un pedazo con otro data-theme que el de
+ * <html> (el ingreso, siempre oscuro) toma sus propios colores.
+ */
+@theme inline {
   --color-fondo: var(--t-fondo);
   --color-superficie: var(--t-superficie);
   --color-superficie-2: var(--t-superficie-2);
@@ -29,9 +40,7 @@
   --color-suave: var(--t-suave);
   --color-tenue: var(--t-tenue);
   --color-vidrio: var(--t-vidrio);
-
-  --radius-xl2: 1.1rem;
-  --shadow-flota: 0 18px 50px -12px rgb(0 0 0 / 0.55), 0 0 0 1px var(--t-borde);
+  --shadow-flota: var(--t-sombra-flota);
 }
 
 :root,
@@ -44,6 +53,8 @@
   --t-suave: #5d5466;
   --t-tenue: #8a8193;
   --t-vidrio: rgb(255 255 255 / 0.82);
+  /* En el claro la sombra es más corta y suave: la del oscuro manchaba lo que queda abajo. */
+  --t-sombra-flota: 0 10px 28px -14px rgb(42 34 48 / 0.22), 0 2px 6px -3px rgb(42 34 48 / 0.08), 0 0 0 1px var(--t-borde);
   color-scheme: light;
 }
 
@@ -56,7 +67,22 @@
   --t-suave: #a9abb9;
   --t-tenue: #737688;
   --t-vidrio: rgb(27 29 38 / 0.78);
+  --t-sombra-flota: 0 18px 50px -12px rgb(0 0 0 / 0.55), 0 0 0 1px var(--t-borde);
   color-scheme: dark;
+}
+
+/* Interfaz oscura sobre el mapa claro (lib/tema: data-mapa): el vidrio más tupido, que el blanco del mapa no lo lave. */
+[data-theme='dark'][data-mapa='light'] {
+  --t-vidrio: rgb(27 29 38 / 0.92);
+}
+
+/* Lo que va pintado directo sobre el mapa, sin vidrio (los créditos), sigue al tema del MAPA, que puede no ser
+   el de la interfaz: gris oscuro sobre el claro, gris claro sobre el oscuro. */
+[data-mapa='light'] {
+  --t-sobre-mapa: #5d5466;
+}
+[data-mapa='dark'] {
+  --t-sobre-mapa: #a9abb9;
 }
 
 html,
@@ -135,15 +161,31 @@ h3,
   font-size: 10px;
   opacity: 0.6;
 }
-[data-theme='dark'] .maplibregl-ctrl-attrib a {
-  color: #a9abb9;
+/* Los créditos: el texto suelto ("Datos de") y los enlaces, del color del tema del mapa (el negro de MapLibre no se
+   veía en el oscuro). */
+.maplibregl-ctrl.maplibregl-ctrl-attrib,
+.maplibregl-ctrl-attrib a {
+  color: var(--t-sobre-mapa, var(--t-suave));
+}
+/* Y el botón (i) que los muestra u oculta, del mismo color: el de MapLibre es un círculo negro. Va en un ::before
+   con máscara para no teñir el anillo de foco. */
+.maplibregl-ctrl-attrib .maplibregl-ctrl-attrib-button {
+  background: transparent !important;
+}
+.maplibregl-ctrl-attrib .maplibregl-ctrl-attrib-button::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: var(--t-sobre-mapa, var(--t-suave));
+  mask: url("data:image/svg+xml;charset=utf-8,%3Csvg xmlns='http://www.w3.org/2000/svg' width='24' height='24' fill-rule='evenodd' viewBox='0 0 20 20'%3E%3Cpath d='M4 10a6 6 0 1 0 12 0 6 6 0 1 0-12 0m5-3a1 1 0 1 0 2 0 1 1 0 1 0-2 0m0 3a1 1 0 1 1 2 0v3a1 1 0 1 1-2 0'/%3E%3C/svg%3E")
+    center / 24px no-repeat;
 }
 .maplibregl-popup-content {
   background: var(--t-superficie) !important;
   color: var(--t-texto);
   border: 1px solid var(--t-borde);
   border-radius: 14px !important;
-  box-shadow: var(--shadow-flota) !important;
+  box-shadow: var(--t-sombra-flota) !important;
   padding: 12px 14px !important;
   font-family: var(--font-sans);
 }

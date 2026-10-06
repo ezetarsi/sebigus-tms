@@ -40,7 +40,7 @@ export type JornadaEscrita = {
 }
 
 function apagada(ctx: Contexto): string | null {
-  if (!ctx.config.odoo.escritura) return 'La escritura en Odoo está apagada (ODOO_ESCRITURA=1 la prende).'
+  if (!ctx.config.odoo.escritura) return 'La escritura en Odoo está apagada: allá no se creó ni se cambió nada (la prende quien administra el servidor).'
   if (!ctx.odoo.escribe) return `Odoo en modo ${ctx.odoo.modo}: no escribe.`
   return null
 }

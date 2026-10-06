@@ -8,12 +8,20 @@ import type { JornadaOpt, JornadaPlan, ParadaOpt } from '@shared/optimizador/tip
 import type { DestinoFueraDelMapa, DestinoPlan, PedidoPlan, PlanDia } from '@shared/planes/tipos'
 import {
   adentro,
+  agruparSinAsignar,
   alternarFija,
   claveDibujo,
+  compararResumen,
   estadoTiempos,
+  extraDelDia,
+  fechaValida,
+  queNoEntra,
   desdeDiasHabiles,
+  ejeTiempo,
+  ANCHO_TEXTO_EXTRA,
   filtrar,
   filtrarFuera,
+  filtrosAlEntrar,
   firmaPuntos,
   FILTROS_INICIALES,
   indiceBusqueda,
@@ -22,12 +30,16 @@ import {
   limpia,
   matrizVigente,
   moverSobre,
+  mismaAsignacion,
+  motivoLegible,
   nuevaVuelta,
   numeroDeVuelta,
   ordenMasCorto,
+  paradasAntesDeCadaVuelta,
   planConIdsDeParada,
   planesDesactualizados,
   planesGuardados,
+  propuestaSinCambios,
   quitar,
   reemplazarVueltas,
   reintentarTiempos,
@@ -35,6 +47,7 @@ import {
   tramos,
   ubicaciones,
   vueltaDesde,
+  vistaVigente,
   type Asig,
 } from './modelo'
 
@@ -256,6 +269,17 @@ describe('lo que no entra al mapa', () => {
     expect(filtrarFuera(lista, { ...FILTROS_INICIALES, texto: 'centro rosario' }, '2026-10-06').map((x) => x.destino.id)).toEqual([2])
     expect(filtrarFuera(lista, { ...FILTROS_INICIALES, texto: 'propio reparto' }, '2026-10-06').map((x) => x.destino.id)).toEqual([2])
   })
+
+  it('la lista de fuera del mapa no se recuerda y, si queda vacía por la fecha de carga, se vuelve a la del mapa', () => {
+    expect(filtrosAlEntrar({ ...FILTROS_INICIALES, vista: 'fuera_de_zona', texto: 'x' })).toEqual({ ...FILTROS_INICIALES, vista: 'mapa', texto: 'x' })
+    // Un retiro cargado hace semanas sólo aparece con "Todo": con "Últimos 3 días" la lista queda vacía.
+    const viejos = [lista[2]]
+    expect(vistaVigente({ vista: 'retiro', recientes: false }, viejos, '2026-10-06')).toBe('retiro')
+    expect(vistaVigente({ vista: 'retiro', recientes: true }, viejos, '2026-10-06')).toBe('mapa')
+    // Buscar algo que no está no saca de la lista (la búsqueda no cuenta).
+    expect(vistaVigente({ vista: 'fuera_de_zona', recientes: true }, lista, '2026-10-06')).toBe('fuera_de_zona')
+    expect(vistaVigente({ vista: 'mapa', recientes: true }, lista, '2026-10-06')).toBe('mapa')
+  })
 })
 
 describe('arrastrar sobre otra parada en el mapa', () => {
@@ -396,5 +420,123 @@ describe('planes guardados (mientras no está la matriz)', () => {
     expect(planesDesactualizados(guardados, movido)).toEqual([1])
     // Un camión que no está en lo calculado no cuenta.
     expect(planesDesactualizados(guardados, new Map([[2, guardados.get(2)!]]))).toEqual([])
+  })
+})
+
+describe('la extra en la barra', () => {
+  it('roja sólo si se paga; dentro de la tolerancia es naranja y lo dice', () => {
+    expect(extraDelDia(498, 480)).toEqual({ valor: '+8 h 18 min', tono: 'rojo', detalle: 'se pagan 8 h' })
+    expect(extraDelDia(9, 0)).toEqual({ valor: '+9 min', tono: 'naranja', detalle: 'no se paga (tolerancia)' })
+    expect(extraDelDia(0, 0)).toEqual({ valor: '0', tono: 'verde', detalle: 'sin horas extra' })
+    // Menos de medio minuto no cuenta.
+    expect(extraDelDia(0.3, 0).tono).toBe('verde')
+  })
+})
+
+describe('los números que entran en la barra', () => {
+  const prioridad = ['costo', 'extra', 'camiones', 'horas', 'paradas']
+  const items = [
+    { clave: 'camiones', ancho: 105 },
+    { clave: 'paradas', ancho: 80 },
+    { clave: 'horas', ancho: 130 },
+    { clave: 'extra', ancho: 140 },
+    { clave: 'costo', ancho: 105 },
+  ]
+  it('si entra todo, no se esconde nada', () => {
+    expect(queNoEntra(items, 560, prioridad).size).toBe(0)
+  })
+  it('si no entra, se va entero el de menos prioridad (nunca el costo ni la extra)', () => {
+    expect([...queNoEntra(items, 540, prioridad)]).toEqual(['paradas'])
+    expect([...queNoEntra(items, 400, prioridad)].sort()).toEqual(['horas', 'paradas'])
+    expect(queNoEntra(items, 250, prioridad).has('costo')).toBe(false)
+    expect(queNoEntra(items, 250, prioridad).has('extra')).toBe(false)
+  })
+})
+
+describe('la propuesta del sugerido', () => {
+  const resumen = { camiones: 4, paradas: 30, bultos: 600, metros: 180_000, pagoMin: 1920, extraMin: 0, extraPagaMin: 0, costo: 2_700_000, productividad: 0.7, sinAsignar: 5 }
+  const asig: Asig = [
+    { jornadaId: 2, vueltas: [[{ destinoId: 20, fija: false, ordenFijo: false }]] },
+    { jornadaId: 1, vueltas: [[{ destinoId: 10, fija: false, ordenFijo: false }]] },
+  ]
+
+  it('el antes y el después: "=" sólo si no cambia de verdad', () => {
+    const filas = compararResumen(resumen, { ...resumen, metros: 180_020, costo: 2_600_000 })
+    expect(filas.find((f) => f.clave === 'metros')).toMatchObject({ igual: true })
+    expect(filas.find((f) => f.clave === 'costo')).toMatchObject({ igual: false, mejor: true })
+    expect(filas.find((f) => f.clave === 'paradas')).toMatchObject({ igual: true })
+  })
+
+  it('sin cambios: la misma asignación (en otro orden o con camiones vacíos) o los mismos números', () => {
+    const otroOrden = [asig[1], asig[0], { jornadaId: 3, vueltas: [] }]
+    expect(mismaAsignacion(otroOrden, asig)).toBe(true)
+    expect(propuestaSinCambios({ asignacion: otroOrden, antes: resumen, despues: { ...resumen, costo: 1 } }, asig)).toBe(true)
+    // "Usar menos camiones" que deja los mismos 4 y los mismos números, aunque reordene.
+    const reordenada: Asig = [{ jornadaId: 1, vueltas: [[{ destinoId: 20 }]] }, { jornadaId: 2, vueltas: [[{ destinoId: 10 }]] }]
+    expect(propuestaSinCambios({ asignacion: reordenada, antes: resumen, despues: { ...resumen } }, asig)).toBe(true)
+    expect(propuestaSinCambios({ asignacion: reordenada, antes: resumen, despues: { ...resumen, costo: 2_500_000 } }, asig)).toBe(false)
+  })
+
+  it('el motivo de lo que queda afuera, con el nombre del requisito y agrupado', () => {
+    expect(motivoLegible('Ningún vehículo tiene lo que pide (no_semi)', ['no_semi'])).toBe('Ningún camión del día cumple lo que pide: No entra semi')
+    expect(motivoLegible('Ningún vehículo tiene lo que pide (no_semi, entra_caba)')).toBe('Ningún camión del día cumple lo que pide: No entra semi, Vehículo que entra a CABA')
+    expect(motivoLegible('No se llega a tiempo a su horario de recepción')).toBe('No se llega a tiempo a su horario de recepción')
+    // Los de bultos van juntos (sin el número) y el general dice lo mismo venga de donde venga.
+    expect(motivoLegible('Lleva 1049 bultos y no entra en ningún vehículo')).toBe(motivoLegible('Lleva 296 bultos y no entra en ningún vehículo'))
+    expect(motivoLegible('No entra en ninguna jornada sin pasarse de horas, capacidad u horario')).toBe('No entra en ningún camión sin pasarse de horas, capacidad u horario')
+    const destinos = new Map([
+      [1, { id: 1, nombre: 'CHEN CHU CHU', requiere: ['no_semi'] }],
+      [2, { id: 2, nombre: 'A', requiere: [] }],
+      [3, { id: 3, nombre: 'B', requiere: [] }],
+    ])
+    const grupos = agruparSinAsignar(
+      [
+        { destinoId: 2, motivo: 'No entra en ningún camión sin pasarse de horas, capacidad u horario' },
+        { destinoId: 3, motivo: 'No entra en ningún camión sin pasarse de horas, capacidad u horario' },
+        { destinoId: 1, motivo: 'Ningún vehículo tiene lo que pide (no_semi)' },
+      ],
+      destinos,
+    )
+    // Lo propio de cada destino primero; el "no entra" general, al final.
+    expect(grupos.map((g) => [g.motivo, g.destinos.map((d) => d.id)])).toEqual([
+      ['Ningún camión del día cumple lo que pide: No entra semi', [1]],
+      ['No entra en ningún camión sin pasarse de horas, capacidad u horario', [2, 3]],
+    ])
+  })
+})
+
+describe('el eje de la línea de tiempo', () => {
+  const fila = { inicioMin: 420, pagasMin: 480, hasta: 15 * 60, finExtra: null }
+  it('de 6 a 19 como mínimo, en horas enteras', () => {
+    expect(ejeTiempo([fila], [], 600)).toEqual([360, 1140])
+    expect(ejeTiempo([{ ...fila, inicioMin: 330 }], [{ inicioMin: 400, finMin: 1210 }], 600)).toEqual([300, 1260])
+  })
+  it('con una extra que termina tarde deja lugar para su texto a la derecha', () => {
+    // Termina 23:18 (más el regreso que no se paga): el texto empieza en 23:48.
+    const tarde = { inicioMin: 930, pagasMin: 60, hasta: 23 * 60 + 48, finExtra: 23 * 60 + 48 }
+    for (const ancho of [584, 744, 1224]) {
+      const [desde, hasta] = ejeTiempo([fila, tarde], [], ancho)
+      const libre = ((hasta - tarde.finExtra) / (hasta - desde)) * ancho
+      expect(libre).toBeGreaterThanOrEqual(ANCHO_TEXTO_EXTRA)
+      expect(hasta % 60).toBe(0)
+    }
+  })
+})
+
+describe('la numeración de la hoja impresa', () => {
+  it('sigue la cuenta de una vuelta a la otra (como el mapa y la app del chofer)', () => {
+    const vueltas = [{ paradas: [1, 2, 3] }, { paradas: [4, 5, 6] }, { paradas: [7] }]
+    const antes = paradasAntesDeCadaVuelta(vueltas)
+    expect(antes).toEqual([0, 3, 6])
+    // La primera de la vuelta 2 es la 4, no la 1.
+    expect(antes[1] + 1).toBe(4)
+  })
+})
+
+describe('la fecha de la URL', () => {
+  it('sólo una fecha que existe; lo demás cae al día por defecto', () => {
+    expect(fechaValida('2026-10-06')).toBe(true)
+    expect(fechaValida('2028-02-29')).toBe(true)
+    for (const mala of ['2026-13-45', '2026-02-30', '2027-02-29', 'abc', '', undefined, '2026-1-5', '0000-01-01']) expect(fechaValida(mala)).toBe(false)
   })
 })

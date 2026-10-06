@@ -1,8 +1,9 @@
 import { asc, eq } from 'drizzle-orm'
-import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { crearUsuario } from '../auth'
 import { destinos, hitos, jornadas, paradas, planes, posiciones } from '../db/schema'
 import { crearEntorno, ingresar, nuevoId, sembrarJornada, type Entorno } from '../chofer/prueba'
+import { HUECO_GPS_APAGADO_MS } from '../../shared/seguimiento'
 import { fechaBA, minutoBA } from '../../shared/tiempo'
 import type { EstadoVivo } from '../../shared/chofer'
 import { estadoVivo } from './estado'
@@ -125,6 +126,30 @@ describe('seguimiento en vivo (servidor)', () => {
     expect(tipos).toEqual(expect.arrayContaining(['gps_apagado', 'bateria_baja']))
   })
 
+  it('si el latido dice que apagó el GPS, se vuelve a mirar sola en cuanto ya es un hueco (sin esperar al vigilante)', () => {
+    const seg = seguimiento(e.ctx)
+    const mirar = vi.spyOn(seg, 'programar').mockImplementation(() => {})
+    vi.useFakeTimers({ toFake: ['setTimeout'] })
+    try {
+      const latido = (gps: boolean) => seg.latido(s.jornada.id, { ts: Date.now(), gps, primerPlano: true, bateria: 80, red: '4g', app: 'android' })
+      // Un latido común: se mira una vez y nada más.
+      latido(true)
+      vi.advanceTimersByTime(seg.esperaGpsApagadoMs + 1000)
+      expect(mirar).toHaveBeenCalledTimes(1)
+      // GPS apagado: se mira ahora (todavía no falta nada) y otra vez cuando ya pasó el rato del hueco.
+      latido(false)
+      expect(mirar).toHaveBeenCalledTimes(2)
+      expect(seg.esperaGpsApagadoMs).toBeGreaterThan(HUECO_GPS_APAGADO_MS)
+      vi.advanceTimersByTime(seg.esperaGpsApagadoMs - 100)
+      expect(mirar).toHaveBeenCalledTimes(2)
+      vi.advanceTimersByTime(200)
+      expect(mirar).toHaveBeenCalledTimes(3)
+    } finally {
+      vi.useRealTimers()
+      mirar.mockRestore()
+    }
+  })
+
   it('ETA en vivo entre vueltas: suma el regreso al depósito y la carga de la vuelta (con sus bultos)', async () => {
     // C pasa a la vuelta 2; la carga es 45 min + 0,32 por bulto (C lleva 5: 46,6 min).
     await e.db.update(paradas).set({ vuelta: 2, orden: 1 }).where(eq(paradas.id, s.paradas[2].id))
@@ -204,6 +229,43 @@ describe('seguimiento en vivo (servidor)', () => {
     seg.publicarAlertas(id, [], t0 + 34_000 + 10 * 60_000)
     seg.publicarAlertas(id, [atraso(25)], t0 + 34_000 + 10.1 * 60_000)
     expect(avisos()).toHaveLength(3)
+  })
+
+  it('las alertas que no dicen desde cuándo pasan quedan con la primera vez que se avisaron (también en el estado)', () => {
+    const seg = seguimiento(e.ctx)
+    const id = s.jornada.id
+    const atraso = (min: number) => ({ clave: `${id}:atraso`, jornadaId: id, tipo: 'atraso' as const, nivel: 'atencion' as const, texto: `Va ${min} min atrasado contra el plan`, desde: null })
+    const t0 = Date.parse('2026-10-06T13:00:00.000Z')
+    seg.publicarAlertas(id, [atraso(25)], t0)
+    seg.publicarAlertas(id, [atraso(27)], t0 + 60_000)
+    const aviso = e.eventos.find((x) => x.tipo === 'alerta')!.datos as { desde: string }
+    expect(aviso.desde).toBe('2026-10-06T13:00:00.000Z')
+    expect(seg.conDesde([atraso(28)])[0].desde).toBe('2026-10-06T13:00:00.000Z')
+  })
+
+  it('los hitos que terminan y los que se borran (llegaron los puntos de un corte) se avisan por el bus', async () => {
+    const yo = await ingresar(e)
+    const ahora = Date.now()
+    await yo.post('/api/chofer/iniciar', { id: nuevoId(), ts: ahora - 12 * 60_000 })
+    const X = { lat: -34.61, lng: -58.41 }
+    const antes = tramo(A, X, ahora - 10 * 60_000, 30)
+    await yo.post('/api/chofer/posiciones', { posiciones: antes })
+    const seg = seguimiento(e.ctx)
+    // Hace rato que no manda nada: sin señal, en curso.
+    await seg.analizar(s.jornada.id, ahora)
+    const hueco = e.eventos.map((x) => x.datos as { hito?: { clave: string; tipo: string; hasta: number | null } }).find((d) => d.hito?.clave.startsWith('hueco:'))?.hito
+    expect(hueco).toMatchObject({ tipo: 'sin_senal', hasta: null })
+    // Vuelve la señal: llegan juntos los puntos del corte (siguió andando). El hueco no pasó: se borra y se avisa.
+    const corte = tramo(X, { lat: -34.64, lng: -58.44 }, antes.at(-1)!.ts, 30).filter((p) => p.ts <= ahora)
+    await yo.post('/api/chofer/posiciones', { posiciones: corte })
+    const n0 = e.eventos.length
+    await seg.analizar(s.jornada.id, ahora)
+    const nuevos = e.eventos.slice(n0)
+    const borrados = nuevos.filter((x) => x.tipo === 'hitos-borrados').flatMap((x) => (x.datos as { claves: string[] }).claves)
+    expect(borrados).toContain(hueco!.clave)
+    expect(await e.db.$count(hitos, eq(hitos.clave, hueco!.clave))).toBe(0)
+    // Y lo que sí pasó (los puntos llegaron tarde) se avisa como nuevo.
+    expect(nuevos.some((x) => x.tipo === 'hito' && (x.datos as { hito: { clave: string } }).hito.clave.startsWith('senal:'))).toBe(true)
   })
 
   it('un botón que se confirma mientras se leen las paradas no deja la parada vieja en memoria', async () => {

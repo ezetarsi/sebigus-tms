@@ -8,7 +8,7 @@ import { and, eq, inArray, isNotNull } from 'drizzle-orm'
 import type { JornadaPlan } from '../../shared/optimizador/tipos'
 import { duracion, hhmm } from '../../shared/tiempo'
 import type { AsignacionJornada, PlanDia, ResultadoConfirmar, Validacion } from '../../shared/planes/tipos'
-import { cumpleRequisitos } from '../../shared/requisitos'
+import { nombreRequisito, requisitosQueFaltan } from '../../shared/requisitos'
 import { nuevoCodigoJornada, revocarDispositivos } from '../auth'
 import type { Contexto } from '../contexto'
 import { jornadas, paradas, pedidos, planes, vehiculos } from '../db/schema'
@@ -45,7 +45,8 @@ export function validarPlan(dto: PlanDia, asignacion: AsignacionJornada[], plane
           const ventanas = (d?.ventanas ?? []).map((w) => `${hhmm(w.desde)}–${hhmm(w.hasta)}`).join(' / ')
           errores.push(`${nombre} llega a ${d?.nombre ?? 'una parada'} a las ${hhmm(p.llegada)} y recibe ${ventanas}.`)
         }
-        if (d && !cumpleRequisitos(d.requiere, j.opt.habilidades)) errores.push(`${nombre} no puede ir a ${d.nombre} (pide ${d.requiere.join(', ')}).`)
+        const faltan = d ? requisitosQueFaltan(d.requiere, j.opt.habilidades) : []
+        if (d && faltan.length) errores.push(`${nombre} no puede ir a ${d.nombre}: ${faltan.map((r) => `"${nombreRequisito(r)}"`).join(', ')}.`)
         if (d?.geoRevisar) avisos.push(`La ubicación de ${d.nombre} es dudosa: revisala en el mapa.`)
       }
     }
@@ -117,7 +118,8 @@ export async function confirmarPlan(ctx: Contexto, fecha: string, version: numbe
   const nueva = await db.transaction(async (tx) => {
     const nv = await subirVersion(tx, plan.id, version)
     await escribirAsignacion(ctx, tx, dto, asignacion, planesJ)
-    for (const j of filas) await tx.update(jornadas).set({ estado: 'confirmada', codigo: codigos.get(j.id)! }).where(eq(jornadas.id, j.id))
+    // Con las habilidades con que se validó (las del vehículo hoy): la foto de lo que se confirmó.
+    for (const j of filas) await tx.update(jornadas).set({ estado: 'confirmada', codigo: codigos.get(j.id)!, habilidades: j.habilidades }).where(eq(jornadas.id, j.id))
     const ps = await tx
       .select({ id: paradas.id })
       .from(paradas)

@@ -22,6 +22,7 @@ import { encuadrar, Mapa, useCapa, useFuente, useMapa } from '@/mapa/Mapa'
 import { Boton } from '@/ui/Boton'
 import { Campo, Etiqueta } from '@/ui/Campo'
 import { Cargando, MensajeError } from '@/ui/Estados'
+import { confirmar } from '@/ui/Dialogo'
 import { Insignia } from '@/ui/Insignia'
 import { Kpi } from '@/ui/Kpi'
 import type { FilaDestino } from '../destinos/tipos'
@@ -243,7 +244,7 @@ export function Zona() {
   }
 
   const restablecer = async () => {
-    if (!window.confirm('¿Volver a la zona de fábrica (el AMBA: CABA y los 40 partidos)?')) return
+    if (!(await confirmar({ titulo: '¿Volver a la zona de fábrica?', descripcion: 'El AMBA: CABA y los 40 partidos, en lugar de la zona de ahora.', aceptar: 'Volver al AMBA', peligro: true }))) return
     setGuardando(true)
     try {
       const r = await del<{ fuera: number }>('/api/zona')
