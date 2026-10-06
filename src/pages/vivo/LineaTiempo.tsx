@@ -24,7 +24,8 @@ export const COLOR_ESTADO: Record<EstadoSeguimiento, string> = {
   terminada: 'bg-tenue',
 }
 
-export function LineaTiempo({ d, j, ahora }: { d: DetalleJornada; j: JornadaVivo; ahora: number }) {
+/** `ahora`: la hora de ahora o, con `repitiendo`, la que se está repitiendo (la marca sigue a la reproducción). */
+export function LineaTiempo({ d, j, ahora, repitiendo = false }: { d: DetalleJornada; j: JornadaVivo; ahora: number; repitiendo?: boolean }) {
   const m = (iso: string | null) => (iso ? minutoDelPlan(d.fecha, iso) : null)
   const mm = (ms: number) => minutoDelPlan(d.fecha, ms)
   const ahoraMin = mm(ahora)
@@ -38,7 +39,7 @@ export function LineaTiempo({ d, j, ahora }: { d: DetalleJornada; j: JornadaVivo
   const marcas: number[] = []
   const pasoH = hasta - desde > 900 ? 120 : 60
   for (let h = Math.ceil(desde / pasoH) * pasoH; h <= hasta; h += pasoH) marcas.push(h)
-  const mostrarAhora = ahoraMin > desde && ahoraMin < hasta && (d.estado === 'en_curso' || d.estado === 'confirmada')
+  const mostrarAhora = ahoraMin > desde && ahoraMin < hasta && (repitiendo || d.estado === 'en_curso' || d.estado === 'confirmada')
 
   return (
     <div className="flex h-full min-h-0 flex-col">
@@ -128,8 +129,8 @@ export function LineaTiempo({ d, j, ahora }: { d: DetalleJornada; j: JornadaVivo
           </Fila>
           {mostrarAhora && (
             <div className="pointer-events-none absolute inset-y-0 right-0 left-16">
-              <div className="absolute inset-y-0 w-0.5 bg-celeste" style={{ left: x(ahoraMin) }}>
-                <span className="numeros absolute -top-1 left-1 rounded bg-celeste px-1 text-[9px] font-bold text-white">{hhmm(ahoraMin)}</span>
+              <div className={cn('absolute inset-y-0 w-0.5', repitiendo ? 'bg-magenta' : 'bg-celeste')} style={{ left: x(ahoraMin) }} data-marca={repitiendo ? 'repetir' : 'ahora'}>
+                <span className={cn('numeros absolute -top-1 left-1 rounded px-1 text-[9px] font-bold text-white', repitiendo ? 'bg-magenta' : 'bg-celeste')}>{hhmm(ahoraMin)}</span>
               </div>
             </div>
           )}
