@@ -47,6 +47,12 @@ export type Config = {
   }
   /** Clave para integraciones (WMS, Odoo → TMS). Header X-API-Key. */
   apiKey?: string
+  /**
+   * Rastreadores GPS (server/rastreo). `clave`: la que manda Traccar al reenviar las posiciones (header
+   * `Authorization: Bearer …` o `X-Clave-Rastreo`). `claveOsmand`: la de los equipos que mandan directo por OsmAnd
+   * (Traccar Client: va en la URL, `?clave=…`); si no se da, la misma. Sin clave, el ingreso de posiciones está apagado.
+   */
+  rastreo: { clave?: string; claveOsmand?: string }
 }
 
 function bool(v: string | undefined, def: boolean): boolean {
@@ -92,6 +98,10 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
       nominatimEmail: env.NOMINATIM_EMAIL,
     },
     apiKey: env.TMS_API_KEY?.trim() || undefined,
+    rastreo: {
+      clave: env.RASTREO_CLAVE?.trim() || undefined,
+      claveOsmand: env.RASTREO_CLAVE_OSMAND?.trim() || undefined,
+    },
   }
 }
 
@@ -103,5 +113,12 @@ export function configWarnings(c: Config): string[] {
   if (c.odoo.escritura) w.push('ODOO_ESCRITURA=1: el TMS ESCRIBE en Odoo (citaciones, hojas de ruta y entregas).')
   if (c.isProduction && !c.osrm.url) w.push('Sin OSRM_URL: los tiempos de viaje se estiman por distancia (menos precisos).')
   if (c.isProduction && c.osrm.demo) w.push('OSRM_DEMO=1 en producción: el servidor público de demostración no es para uso real.')
+  for (const [nombre, valor] of [
+    ['RASTREO_CLAVE', c.rastreo.clave],
+    ['RASTREO_CLAVE_OSMAND', c.rastreo.claveOsmand],
+  ] as const) {
+    if (valor && valor.length < 24) w.push(`${nombre} es muy corta (${valor.length} caracteres): generala con "openssl rand -hex 32".`)
+  }
+  if (c.rastreo.claveOsmand && !c.rastreo.clave) w.push('RASTREO_CLAVE_OSMAND sin RASTREO_CLAVE: los equipos por OsmAnd entran, pero Traccar no puede reenviar posiciones.')
   return w
 }

@@ -7,6 +7,7 @@
  * Al abrirla por primera vez se siembra: el depósito y los parámetros de lo real (se copian), y la flota de la demo
  * (en el Odoo de mentira, y de ahí al TMS con la sincronización de siempre).
  */
+import { randomBytes } from 'node:crypto'
 import path from 'node:path'
 import { eq, inArray } from 'drizzle-orm'
 import type { Hono } from 'hono'
@@ -101,6 +102,9 @@ export async function abrirBaseDemo(o: OpcionesBase): Promise<BaseDemo> {
         archivosDir: o.dir ? path.join(o.dir, 'archivos') : path.join(rc.archivosDir, 'demo'),
         odoo: { ...rc.odoo, modo: 'apagado', url: undefined, db: undefined, usuario: undefined, clave: undefined, escritura: true, cadaMin: 0 },
         apiKey: undefined,
+        // Los rastreadores de la demo los manda el simulador por el mismo camino que Traccar y OsmAnd, con una clave al azar
+        // de esta base (la de verdad no sirve acá; y a la demo no llega nadie de afuera sin una sesión que la tenga prendida).
+        rastreo: { clave: randomBytes(24).toString('base64url'), claveOsmand: undefined },
       },
       log,
       bus: new Bus(),

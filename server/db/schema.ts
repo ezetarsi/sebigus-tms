@@ -450,8 +450,9 @@ export const posiciones = pgTable(
     /** Cuándo llegó al servidor (si es mucho después de ts, el teléfono estaba sin señal). */
     recibido: ts('recibido').notNull().defaultNow(),
     /**
-     * De qué celular vino (el comienzo del hash de su token; '' = de antes de guardarlo). Si mandan
-     * dos (uno olvidado en el depósito, o el viejo y el nuevo), el seguimiento usa una sola traza.
+     * De qué celular vino (el comienzo del hash de su token; '' = de antes de guardarlo) o de qué rastreador GPS
+     * ('gps:<id>', shared/rastreo.ts). Si mandan dos (uno olvidado en el depósito, o el viejo y el nuevo), el seguimiento
+     * usa una sola traza; con rastreador, la del rastreador, y el teléfono cubre sus huecos.
      */
     dispositivo: text('dispositivo').notNull().default(''),
   },
@@ -556,6 +557,71 @@ export const latidos = pgTable(
     dispositivo: text('dispositivo').notNull().default(''),
   },
   (t) => [index('latidos_jornada_ts_idx').on(t.jornadaId, t.ts)],
+)
+
+// ───────────────────────────── Rastreadores GPS ─────────────────────────────
+
+/**
+ * Rastreadores GPS portátiles de Sebigus (Teltonika TMT250, Queclink GL320MG…): se entregan en el depósito al cargar y
+ * vuelven al final del día. Mandan a Traccar, que reenvía cada posición al TMS (/api/rastreo/traccar), o directo por
+ * OsmAnd (/api/rastreo/osmand). Lo último que mandó queda acá, tenga jornada o no (ver server/rastreo).
+ */
+export const rastreadores = pgTable('rastreadores', {
+  id: serial('id').primaryKey(),
+  /** Con qué se identifica el equipo: el IMEI (el "uniqueId" de Traccar, el "id" de OsmAnd). */
+  identificador: text('identificador').notNull().unique(),
+  /** Cómo le dice logística ("GPS 1"): va en la hoja de ruta y en En vivo. */
+  nombre: text('nombre').notNull().unique(),
+  modelo: text('modelo'),
+  activo: boolean('activo').notNull().default(true),
+  nota: text('nota'),
+  /** Su última posición (la hora es la del GPS). */
+  ultimaTs: ts('ultima_ts'),
+  ultimaLat: doublePrecision('ultima_lat'),
+  ultimaLng: doublePrecision('ultima_lng'),
+  /** m/s */
+  ultimaVelocidad: doublePrecision('ultima_velocidad'),
+  ultimoRumbo: doublePrecision('ultimo_rumbo'),
+  ultimaPrecision: doublePrecision('ultima_precision'),
+  /** Batería en % (la del mensaje más nuevo que la dijo). */
+  bateria: doublePrecision('bateria'),
+  cargando: boolean('cargando'),
+  /** La última vez que se supo algo del equipo, aunque sea sin posición (bajo techo): hora del servidor. */
+  ultimaSenal: ts('ultima_senal'),
+  /** Por dónde mandó lo último ('traccar' u 'osmand') y el protocolo del equipo en Traccar ("traccar · teltonika"). */
+  ultimoProtocolo: text('ultimo_protocolo'),
+  creado: creado(),
+})
+
+/**
+ * Qué rastreador lleva cada jornada y desde/hasta cuándo (el registro queda). Un rastreador está en una sola jornada a
+ * la vez y una jornada lleva uno solo a la vez (índices únicos sobre las vigentes); al terminar la jornada se libera
+ * solo. Una posición del rastreador va a la jornada cuya asignación la contiene (desde ≤ hora < hasta).
+ */
+export const rastreadorAsignaciones = pgTable(
+  'rastreador_asignaciones',
+  {
+    id: serial('id').primaryKey(),
+    rastreadorId: integer('rastreador_id')
+      .notNull()
+      .references(() => rastreadores.id, { onDelete: 'cascade' }),
+    jornadaId: integer('jornada_id')
+      .notNull()
+      .references(() => jornadas.id, { onDelete: 'cascade' }),
+    desde: ts('desde').notNull(),
+    /** null = la sigue llevando. */
+    hasta: ts('hasta'),
+    /** Por qué terminó (shared/rastreo.ts, MotivoFinAsignacion). */
+    motivoFin: text('motivo_fin'),
+    porUsuario: integer('por_usuario').references(() => usuarios.id, { onDelete: 'set null' }),
+    creado: creado(),
+  },
+  (t) => [
+    uniqueIndex('rastreador_asignaciones_rastreador_vigente_idx').on(t.rastreadorId).where(sql`${t.hasta} is null`),
+    uniqueIndex('rastreador_asignaciones_jornada_vigente_idx').on(t.jornadaId).where(sql`${t.hasta} is null`),
+    index('rastreador_asignaciones_rastreador_idx').on(t.rastreadorId, t.desde),
+    index('rastreador_asignaciones_jornada_idx').on(t.jornadaId),
+  ],
 )
 
 /**
