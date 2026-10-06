@@ -20,12 +20,7 @@ export const REQUISITOS_SUGERIDOS: { codigo: string; nombre: string }[] = [
   { codigo: 'refrigerado', nombre: 'Refrigerado' },
 ]
 
-/**
- * "Entra a CABA" → "entra_caba". Es LA forma de pasar un texto a código: la usan los requisitos de
- * un destino (Destinos) y las habilidades de un vehículo (Flota, `slugHabilidad`), así lo que se
- * escribe igual en los dos lados coincide.
- */
-export function codigoRequisito(texto: string): string {
+function slug(texto: string): string {
   return texto
     .normalize('NFD')
     .replace(/[̀-ͯ]/g, '')
@@ -36,6 +31,31 @@ export function codigoRequisito(texto: string): string {
     .replace(/[^a-z0-9]+/g, '_')
     .replace(/^_+|_+$/g, '')
     .slice(0, 40)
+}
+
+/**
+ * Otras formas de escribir uno de los sugeridos: su nombre ("Habilitado para Once", "Con hidrogrúa")
+ * y "Entra a Once", que es la habilidad 'once' (no otra distinta).
+ */
+const ALIAS: Record<string, string> = Object.fromEntries([
+  ...REQUISITOS_SUGERIDOS.map((r) => [slug(r.nombre), r.codigo]),
+  ['entra_once', 'once'],
+  ['no_entra_once', 'no_once'],
+])
+
+/** El código de siempre de algo ya guardado ('entra_once' de antes → 'once'). */
+export function canonico(codigo: string): string {
+  return ALIAS[codigo] ?? codigo
+}
+
+/**
+ * "Entra a CABA" → "entra_caba". Es LA forma de pasar un texto a código: la usan los requisitos de
+ * un destino (Destinos) y las habilidades de un vehículo (Flota, `slugHabilidad`), así lo que se
+ * escribe igual en los dos lados coincide. Los sugeridos quedan en su código aunque se escriba el
+ * nombre ("Entra a Once" → 'once').
+ */
+export function codigoRequisito(texto: string): string {
+  return canonico(slug(texto))
 }
 
 /**
@@ -56,7 +76,15 @@ export function nombreRequisito(codigo: string): string {
   return t.charAt(0).toUpperCase() + t.slice(1)
 }
 
-/** ¿Un vehículo con estas habilidades puede ir a una parada que requiere esto? */
+/**
+ * ¿Un vehículo con estas habilidades puede ir a una parada que requiere esto? Compara por el código
+ * de siempre (`canonico`): un 'entra_once' guardado antes sigue siendo 'once'.
+ */
 export function cumpleRequisitos(requiere: readonly string[], habilidades: readonly string[]): boolean {
-  return requiere.every((r) => (r.startsWith('no_') ? !habilidades.includes(r.slice(3)) : habilidades.includes(r)))
+  if (!requiere.length) return true
+  const tiene = (h: string) => habilidades.some((x) => x === h || canonico(x) === h)
+  return requiere.every((r0) => {
+    const r = canonico(r0)
+    return r.startsWith('no_') ? !tiene(r.slice(3)) : tiene(r)
+  })
 }

@@ -252,11 +252,11 @@ describe('repasarConReglasNuevas (lo ya ubicado con las reglas viejas del geocod
     }
   })
 
-  it('pasa a su código los requisitos guardados con la regla vieja ("entra_a_once" → "entra_once", como Flota)', async () => {
+  it('pasa a su código los requisitos guardados con la regla vieja ("entra_a_once" y "entra_once" → "once", como Flota)', async () => {
     const d = await nuevoDestino({ requiere: ['entra_a_once', 'hidrogrua', 'entra_once'] })
     const bien = await nuevoDestino({ requiere: ['entra_caba'] })
     expect(await normalizarRequisitosGuardados(ctx)).toBe(1)
-    expect((await destino(d.id)).requiere).toEqual(['entra_once', 'hidrogrua'])
+    expect((await destino(d.id)).requiere).toEqual(['once', 'hidrogrua'])
     expect((await destino(bien.id)).requiere).toEqual(['entra_caba'])
     expect(eventos.filter((e) => e.tipo === 'destino-editado')).toHaveLength(1)
     expect(await normalizarRequisitosGuardados(ctx)).toBe(0)

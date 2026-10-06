@@ -45,6 +45,7 @@ describe('PATCH /api/destinos/:id', () => {
       body: JSON.stringify({ requiere: ['Entra a Once', 'entra_a_once', 'Hidrogrúa', ' '] }),
     })
     expect(r.status).toBe(200)
-    expect(((await r.json()) as { requiere: string[] }).requiere).toEqual(['entra_once', 'hidrogrua'])
+    // "Entra a Once" es la habilidad 'once' de Flota (no una 'entra_once' aparte que ningún vehículo tiene).
+    expect(((await r.json()) as { requiere: string[] }).requiere).toEqual(['once', 'hidrogrua'])
   })
 })

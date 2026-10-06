@@ -81,7 +81,7 @@ export function registrarPedidos(app: Hono<AppEnv>, ctx: Contexto): void {
         nombre: z.string().min(1).max(200).optional(),
         ventanas: z.array(ventana).max(4).optional(),
         atencionMin: z.number().min(0).max(240).nullable().optional(),
-        // Cada uno en su código, como las habilidades de Flota ("Entra a Once" → "entra_once").
+        // Cada uno en su código, como las habilidades de Flota ("Entra a CABA" → "entra_caba", "Entra a Once" → "once").
         requiere: z.array(z.string().max(40)).max(10).transform(normalizarRequisitos).optional(),
         esExpreso: z.boolean().optional(),
         telefono: z.string().max(60).nullable().optional(),
