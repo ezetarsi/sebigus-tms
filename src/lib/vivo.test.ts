@@ -4,7 +4,8 @@
  * Planificar + Destinos + En vivo dejaban lo demás en "Cargando…" para siempre.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { crearCentralVivo, DEMORA_JUNTAR_MS, PLAZO_TRASPASO_MS, VENTANA_REPETIDOS_MS, type EventoVivo } from './vivo'
+import { crearCentralVivo, crearClienteVivo, crearConcentrador, DEMORA_JUNTAR_MS, ESPERA_SIN_PEDIDOS_MS, PLAZO_TRASPASO_MS, VENTANA_REPETIDOS_MS, type EventoVivo } from './vivo'
+import { conectarEnTandas, LATIDO_PESTANA_MS, MAX_CANALES, PESTANA_PERDIDA_MS, type MensajeVivo, type TransporteVivo } from './vivoNucleo'
 
 /** Una conexión de mentira: anota sus canales y deja emitir el saludo, eventos y cortes. */
 type Falsa = { clave: string; cerrada: boolean; recibir: (e: EventoVivo) => void; conexion: (a: boolean) => void }
@@ -51,8 +52,39 @@ describe('una sola conexión de En vivo por pestaña', () => {
     expect(abiertas()).toHaveLength(1)
     quitarB()
     vi.advanceTimersByTime(DEMORA_JUNTAR_MS)
+    // Se espera un poco por si la pantalla que viene pide lo mismo…
+    expect(abiertas()).toHaveLength(1)
+    vi.advanceTimersByTime(ESPERA_SIN_PEDIDOS_MS)
     expect(abiertas()).toHaveLength(0)
     expect(c.estado().conexiones).toBe(0)
+  })
+
+  it('al cambiar de pantalla, la que viene tarda en montarse y pide lo mismo: sigue la misma conexión, en directo desde ya', () => {
+    const c = crearCentralVivo({ conectar })
+    const quitar = c.suscribir(['pedidos'], { recibir: () => {} })
+    vi.advanceTimersByTime(DEMORA_JUNTAR_MS)
+    abiertas()[0].conexion(true)
+    quitar()
+    vi.advanceTimersByTime(500)
+    const estados: boolean[] = []
+    c.suscribir(['pedidos'], { recibir: () => {}, conexion: (a) => estados.push(a) })
+    expect(estados).toEqual([true])
+    vi.advanceTimersByTime(ESPERA_SIN_PEDIDOS_MS * 2)
+    expect(conexiones).toHaveLength(1)
+    expect(abiertas()).toHaveLength(1)
+  })
+
+  it('una pieza nueva con un canal que la conexión todavía no trae no queda "en directo" antes de tiempo', () => {
+    const c = crearCentralVivo({ conectar })
+    c.suscribir(['pedidos'], { recibir: () => {} })
+    vi.advanceTimersByTime(DEMORA_JUNTAR_MS)
+    abiertas()[0].conexion(true)
+    const estados: boolean[] = []
+    c.suscribir(['vivo'], { recibir: () => {}, conexion: (a) => estados.push(a) })
+    vi.advanceTimersByTime(DEMORA_JUNTAR_MS)
+    expect(estados).toEqual([])
+    conexiones[1].conexion(true)
+    expect(estados).toEqual([true])
   })
 
   it('montar, desmontar y volver a montar enseguida (StrictMode, cambio de pantalla) abre una sola', () => {
@@ -188,5 +220,291 @@ describe('la central de la pestaña', () => {
     } finally {
       vi.unstubAllGlobals()
     }
+  })
+})
+
+/**
+ * Varias pestañas, una conexión: cada pestaña (crearClienteVivo) le pide sus canales al SharedWorker
+ * (crearConcentrador sobre una central). Acá el "puerto" es una llamada directa, como un postMessage.
+ */
+describe('una sola conexión para todas las pestañas (SharedWorker)', () => {
+  function worker() {
+    const central = crearCentralVivo({ conectar })
+    const conectarPestana = crearConcentrador(central)
+    const pausas: string[] = []
+    /** Una pestaña: su cliente habla con el worker como lo hace el transporte del SharedWorker. */
+    const pestana = () => {
+      let puerto: ReturnType<typeof conectarPestana> | null = null
+      let ultimo: string[] = []
+      const cliente = crearClienteVivo((recibir: (m: MensajeVivo) => void): TransporteVivo => {
+        const p = (puerto = conectarPestana(recibir))
+        return {
+          pedir: (canales) => p.recibir({ t: 'canales', canales: (ultimo = canales) }),
+          pausar: () => {
+            pausas.push('pausa')
+            p.recibir({ t: 'canales', canales: [] })
+          },
+          reanudar: () => p.recibir({ t: 'canales', canales: ultimo }),
+        }
+      })
+      return { cliente, latir: () => puerto?.recibir({ t: 'canales', canales: ultimo }) }
+    }
+    return { central, pestana, pausas }
+  }
+
+  it('seis pestañas con sus pantallas abren UNA conexión con la unión de los canales, y cada una recibe lo suyo', () => {
+    const w = worker()
+    const recibido: Record<string, string[]> = {}
+    const anotar = (quien: string) => (e: EventoVivo) => (recibido[quien] ??= []).push(e.tipo)
+    const pantallas: [string, string[]][] = [
+      ['planificar', ['plan:2026-10-06', 'pedidos']],
+      ['vivo', ['vivo']],
+      ['costos', ['costos']],
+      ['destinos', ['pedidos']],
+      ['sistema', ['pedidos', 'costos']],
+      ['otra-vivo', ['vivo']],
+    ]
+    for (const [quien, canales] of pantallas) w.pestana().cliente.suscribir(canales, { recibir: anotar(quien) })
+    vi.advanceTimersByTime(DEMORA_JUNTAR_MS)
+    expect(abiertas().map((x) => x.clave)).toEqual(['costos,pedidos,plan:2026-10-06,vivo'])
+    const [f] = abiertas()
+    f.conexion(true)
+    f.recibir(ev('vivo', 'posicion'))
+    f.recibir(ev('costos', 'importado'))
+    f.recibir(ev('plan:2026-10-06', 'plan'))
+    expect(recibido).toEqual({ vivo: ['posicion'], 'otra-vivo': ['posicion'], costos: ['importado'], sistema: ['importado'], planificar: ['plan'] })
+    expect(conexiones).toHaveLength(1)
+  })
+
+  it('una pestaña que llega a canales que ya están abiertos queda en directo sin reabrir nada', () => {
+    const w = worker()
+    w.pestana().cliente.suscribir(['vivo'], { recibir: () => {} })
+    vi.advanceTimersByTime(DEMORA_JUNTAR_MS)
+    abiertas()[0].conexion(true)
+    const estados: boolean[] = []
+    w.pestana().cliente.suscribir(['vivo'], { recibir: () => {}, conexion: (a) => estados.push(a) })
+    vi.advanceTimersByTime(DEMORA_JUNTAR_MS)
+    expect(estados).toEqual([true])
+    expect(conexiones).toHaveLength(1)
+  })
+
+  it('al cambiar de pantalla en una pestaña, lo que sigue pidiendo no se corta ni se reabre por nada', () => {
+    const w = worker()
+    const a = w.pestana()
+    const quitarPlan = a.cliente.suscribir(['plan:2026-10-06', 'pedidos'], { recibir: () => {} })
+    a.cliente.suscribir(['pedidos'], { recibir: () => {} })
+    vi.advanceTimersByTime(DEMORA_JUNTAR_MS)
+    abiertas()[0].conexion(true)
+    // Sale de Planificar (queda la capa de la zona con "pedidos") y entra a Destinos ("pedidos").
+    quitarPlan()
+    const quitarDestinos = a.cliente.suscribir(['pedidos'], { recibir: () => {} })
+    vi.advanceTimersByTime(DEMORA_JUNTAR_MS)
+    expect(abiertas().map((x) => x.clave)).toEqual(['pedidos,plan:2026-10-06', 'pedidos'])
+    conexiones[1].conexion(true)
+    expect(abiertas().map((x) => x.clave)).toEqual(['pedidos'])
+    // Y desmontar y volver a montar lo mismo no abre otra.
+    quitarDestinos()
+    a.cliente.suscribir(['pedidos'], { recibir: () => {} })
+    vi.advanceTimersByTime(DEMORA_JUNTAR_MS * 3)
+    expect(conexiones).toHaveLength(2)
+  })
+
+  it('pagehide en una pestaña suelta sólo sus canales; si era la última, se cierra la conexión; pageshow los vuelve a pedir', () => {
+    const w = worker()
+    const a = w.pestana()
+    const b = w.pestana()
+    const estadosA: boolean[] = []
+    a.cliente.suscribir(['vivo'], { recibir: () => {}, conexion: (x) => estadosA.push(x) })
+    b.cliente.suscribir(['costos'], { recibir: () => {} })
+    vi.advanceTimersByTime(DEMORA_JUNTAR_MS)
+    abiertas()[0].conexion(true)
+    expect(estadosA.at(-1)).toBe(true)
+    a.cliente.pausar()
+    expect(estadosA.at(-1)).toBe(false)
+    vi.advanceTimersByTime(DEMORA_JUNTAR_MS)
+    expect(abiertas().at(-1)?.clave).toBe('costos')
+    b.cliente.pausar()
+    vi.advanceTimersByTime(DEMORA_JUNTAR_MS + PLAZO_TRASPASO_MS + ESPERA_SIN_PEDIDOS_MS)
+    expect(abiertas()).toHaveLength(0)
+    a.cliente.reanudar()
+    vi.advanceTimersByTime(DEMORA_JUNTAR_MS)
+    expect(abiertas().map((x) => x.clave)).toEqual(['vivo'])
+    expect(w.pausas).toHaveLength(2)
+  })
+
+  it('una pestaña que se perdió sin pagehide (y sin latidos) suelta sus canales; la que late, no', () => {
+    const w = worker()
+    const viva = w.pestana()
+    const perdida = w.pestana()
+    viva.cliente.suscribir(['vivo'], { recibir: () => {} })
+    perdida.cliente.suscribir(['costos'], { recibir: () => {} })
+    vi.advanceTimersByTime(DEMORA_JUNTAR_MS)
+    abiertas()[0].conexion(true)
+    for (let t = 0; t < PESTANA_PERDIDA_MS + 120_000; t += LATIDO_PESTANA_MS) {
+      viva.latir()
+      vi.advanceTimersByTime(LATIDO_PESTANA_MS)
+    }
+    abiertas().at(-1)?.conexion(true)
+    vi.advanceTimersByTime(PLAZO_TRASPASO_MS)
+    expect(abiertas().map((x) => x.clave)).toEqual(['vivo'])
+    // Si vuelve a dar señales, vuelve a pedir lo suyo.
+    perdida.latir()
+    vi.advanceTimersByTime(DEMORA_JUNTAR_MS)
+    expect(abiertas().at(-1)?.clave).toBe('costos,vivo')
+  })
+
+  it('si la conexión se corta, la pestaña se fija si la sesión sigue', () => {
+    const conectarPestana = crearConcentrador(crearCentralVivo({ conectar }))
+    const cortes: number[] = []
+    const cliente = crearClienteVivo(
+      (recibir) => {
+        const p = conectarPestana(recibir)
+        return { pedir: (canales) => p.recibir({ t: 'canales', canales }), pausar: () => {}, reanudar: () => {} }
+      },
+      { alCortarse: () => cortes.push(Date.now()) },
+    )
+    cliente.suscribir(['vivo'], { recibir: () => {} })
+    vi.advanceTimersByTime(DEMORA_JUNTAR_MS)
+    abiertas()[0].conexion(true)
+    expect(cortes).toHaveLength(0)
+    abiertas()[0].conexion(false)
+    expect(cortes).toHaveLength(1)
+  })
+})
+
+describe('más canales de los que atiende el servidor', () => {
+  it('con más de MAX_CANALES los reparte en tandas (si no, el servidor descartaría los últimos, como "vivo"), y está abierta cuando lo están todas', () => {
+    const c = crearCentralVivo({ conectar })
+    const dias = Array.from({ length: 9 }, (_, i) => `plan:2026-10-${String(i + 1).padStart(2, '0')}`)
+    const recibidos: string[] = []
+    const estados: boolean[] = []
+    c.suscribir([...dias, 'pedidos', 'vivo', 'costos'], { recibir: (e) => recibidos.push(e.canal), conexion: (a) => estados.push(a) })
+    vi.advanceTimersByTime(DEMORA_JUNTAR_MS)
+    const tandas = abiertas()
+    expect(tandas.map((t) => t.clave.split(',').length)).toEqual([MAX_CANALES, 12 - MAX_CANALES])
+    expect(tandas.flatMap((t) => t.clave.split(',')).sort()).toEqual([...dias, 'pedidos', 'vivo', 'costos'].sort())
+    tandas[0].conexion(true)
+    expect(estados).toEqual([])
+    tandas[1].conexion(true)
+    expect(estados).toEqual([true])
+    tandas[1].recibir(ev('vivo', 'posicion'))
+    tandas[0].recibir(ev('costos'))
+    expect(recibidos).toEqual(['vivo', 'costos'])
+    tandas[0].conexion(false)
+    expect(estados.at(-1)).toBe(false)
+    c.pausar()
+    expect(abiertas()).toHaveLength(0)
+  })
+
+  it('con pocos canales (lo de siempre) es una sola conexión', () => {
+    const conectarT = conectarEnTandas(conectar)
+    conectarT('pedidos,vivo', { recibir: () => {} })
+    expect(conexiones.map((x) => x.clave)).toEqual(['pedidos,vivo'])
+  })
+})
+
+/**
+ * El transporte de la pestaña: el SharedWorker si arranca y puede abrir la conexión; si no, una conexión
+ * propia. Un SharedWorker que no saluda, que no tiene EventSource adentro (Safari) o cuyo script no carga
+ * no puede dejar la pantalla "conectando…" para siempre.
+ */
+describe('el SharedWorker, o una conexión propia si no anda', () => {
+  type Puerto = { onmessage: ((m: { data: unknown }) => void) | null; postMessage: (m: unknown) => void; start: () => void; close: () => void }
+  let workers: { enviados: unknown[]; cerrado: boolean; port: Puerto; onerror: ((e: Event) => void) | null; responder: (m: unknown) => void }[] = []
+  let fuentes: { url: string; cerrada: boolean }[] = []
+
+  beforeEach(() => {
+    workers = []
+    fuentes = []
+    vi.stubGlobal(
+      'SharedWorker',
+      class {
+        onerror: ((e: Event) => void) | null = null
+        port: Puerto
+        constructor() {
+          const w = { enviados: [] as unknown[], cerrado: false, port: null as unknown as Puerto, onerror: null as ((e: Event) => void) | null, responder: (m: unknown) => this.port.onmessage?.({ data: m }) }
+          this.port = { onmessage: null, postMessage: (m) => !w.cerrado && w.enviados.push(m), start: () => {}, close: () => void (w.cerrado = true) }
+          w.port = this.port
+          Object.defineProperty(w, 'onerror', { get: () => this.onerror })
+          workers.push(w)
+        }
+      },
+    )
+    vi.stubGlobal(
+      'EventSource',
+      class {
+        onerror: (() => void) | null = null
+        r: { url: string; cerrada: boolean }
+        constructor(url: string) {
+          this.r = { url, cerrada: false }
+          fuentes.push(this.r)
+        }
+        addEventListener() {}
+        close() {
+          this.r.cerrada = true
+        }
+      },
+    )
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+  })
+  afterEach(() => {
+    vi.unstubAllGlobals()
+    vi.restoreAllMocks()
+  })
+
+  const abiertasLocales = () => fuentes.filter((f) => !f.cerrada).map((f) => decodeURIComponent(f.url.split('canales=')[1]))
+
+  it('si el worker saluda y puede, los canales van al worker y la pestaña no abre ninguna conexión', async () => {
+    const { transporteNavegador } = await import('./vivo')
+    const { ESPERA_WORKER_MS } = await import('./vivoNucleo')
+    const t = transporteNavegador(() => {})
+    t.pedir(['pedidos', 'vivo'])
+    workers[0].responder({ t: 'listo', puede: true })
+    vi.advanceTimersByTime(ESPERA_WORKER_MS * 2)
+    expect(workers[0].enviados).toEqual([{ t: 'canales', canales: ['pedidos', 'vivo'] }])
+    expect(fuentes).toHaveLength(0)
+  })
+
+  it('si el worker no puede abrir la conexión (Safari: sin EventSource en el worker), la pestaña abre la suya', async () => {
+    const { transporteNavegador } = await import('./vivo')
+    const t = transporteNavegador(() => {})
+    t.pedir(['pedidos', 'vivo'])
+    workers[0].responder({ t: 'listo', puede: false })
+    vi.advanceTimersByTime(DEMORA_JUNTAR_MS)
+    expect(abiertasLocales()).toEqual(['pedidos,vivo'])
+    // Al worker le avisa que no pide nada y deja de hablarle.
+    expect(workers[0].enviados.at(-1)).toEqual({ t: 'canales', canales: [] })
+    expect(workers[0].cerrado).toBe(true)
+    // Lo que pide después va a la conexión propia, y pagehide/pageshow la cierran y la reabren.
+    t.pedir(['costos'])
+    vi.advanceTimersByTime(DEMORA_JUNTAR_MS)
+    t.pausar()
+    expect(abiertasLocales()).toEqual([])
+    t.reanudar()
+    expect(abiertasLocales()).toEqual(['costos'])
+  })
+
+  it('si el worker no saluda a tiempo, la pestaña sigue con una conexión propia (y si saluda tarde, se lo ignora)', async () => {
+    const { transporteNavegador } = await import('./vivo')
+    const { ESPERA_WORKER_MS } = await import('./vivoNucleo')
+    const recibidos: unknown[] = []
+    const t = transporteNavegador((m) => recibidos.push(m))
+    t.pedir(['vivo'])
+    vi.advanceTimersByTime(ESPERA_WORKER_MS - 1)
+    expect(fuentes).toHaveLength(0)
+    vi.advanceTimersByTime(1 + DEMORA_JUNTAR_MS)
+    expect(abiertasLocales()).toEqual(['vivo'])
+    workers[0].responder({ t: 'listo', puede: true })
+    workers[0].responder({ t: 'c', a: true })
+    expect(recibidos).toEqual([])
+  })
+
+  it('si el script del worker no carga, la pestaña sigue con una conexión propia', async () => {
+    const { transporteNavegador } = await import('./vivo')
+    const t = transporteNavegador(() => {})
+    t.pedir(['pedidos'])
+    workers[0].onerror?.(new Event('error'))
+    vi.advanceTimersByTime(DEMORA_JUNTAR_MS)
+    expect(abiertasLocales()).toEqual(['pedidos'])
   })
 })

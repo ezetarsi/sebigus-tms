@@ -142,8 +142,9 @@ curl -s -o /dev/null -w '%{http_version}\n' https://tms.sebigus.com.ar/api/siste
 Por qué: cada pestaña del TMS tiene abierta una conexión larga a `/api/vivo` (En vivo, los avisos de otros
 analistas, Odoo). Con HTTP/1.1 el navegador abre a lo sumo **6 conexiones por servidor, compartidas por todas las
 pestañas**: con Planificar, En vivo, Destinos y Costos abiertos, lo demás quedaba en cola para siempre
-("Cargando…"). Con HTTP/2 todo va por una sola conexión. (La web además junta todos los canales de una pestaña en
-una sola conexión y la cierra al salir de la página: `src/lib/vivo.ts`.)
+("Cargando…"). Con HTTP/2 todo va por una sola conexión. (La web además junta los canales de todas las pestañas
+del navegador en una sola conexión, en un SharedWorker, y cada pestaña suelta los suyos al salir de la página; si el
+navegador no tiene SharedWorker, es una por pestaña: `src/lib/vivo.ts`.)
 
 - En nginx 1.22 (el de Debian 12) `http2` es del **puerto**, no del sitio: vale para todos los sitios del 443 del
   servidor. El ERP y la pizarra de Walden ya lo piden en su bloque, así que de hecho puede que ya esté andando; igual
