@@ -31,10 +31,20 @@ export function codigoRequisito(texto: string): string {
     .replace(/[̀-ͯ]/g, '')
     .toLowerCase()
     .trim()
-    .replace(/^entra\s+a\s+/, 'entra_')
+    // "Entra a Once" y también "entra_a_once" (como quedaba guardado antes en los destinos).
+    .replace(/^entra[\s_]+a[\s_]+/, 'entra_')
     .replace(/[^a-z0-9]+/g, '_')
     .replace(/^_+|_+$/g, '')
     .slice(0, 40)
+}
+
+/**
+ * Los requisitos de un destino como se guardan: cada uno en su código, sin repetir ni vacíos, hasta
+ * 10. Lo usan el PATCH de Destinos (del lado del servidor) y la pasada que corrige lo ya guardado
+ * con la regla vieja ("entra_a_once" → "entra_once").
+ */
+export function normalizarRequisitos(textos: readonly string[]): string[] {
+  return [...new Set(textos.map(codigoRequisito).filter(Boolean))].slice(0, 10)
 }
 
 /** Cómo se muestra un código ("no_semi" → "No entra semi"). */
