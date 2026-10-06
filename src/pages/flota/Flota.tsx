@@ -10,7 +10,7 @@ import { toast } from 'sonner'
 import { patch } from '@/lib/api'
 import { useSesion } from '@/lib/auth'
 import { cn } from '@/lib/cn'
-import { duracion, fechaCorta, hhmm, leerNumero, numero, pesos, pesosCorto, pct, textoNumero } from '@/lib/formato'
+import { duracion, fechaCorta, hhmm, kg, leerNumero, numero, pesos, pesosCorto, pct, plural, porciento, textoNumero } from '@/lib/formato'
 import { useDatos } from '@/lib/useDatos'
 import { Boton } from '@/ui/Boton'
 import { Campo, Etiqueta } from '@/ui/Campo'
@@ -112,7 +112,7 @@ export function Flota() {
           <div>
             <h1 className="font-display text-2xl font-semibold tracking-tight">Flota</h1>
             <p className="text-sm text-suave">
-              {datos ? `${grupos.filter((g) => g.t).length} transportistas · ${cuantos} vehículos` : 'Transportistas y vehículos'} · la historia es del último año
+              {datos ? `${plural(grupos.filter((g) => g.t).length, 'transportista')} · ${plural(cuantos, 'vehículo')}` : 'Transportistas y vehículos'} · la historia es del último año
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-3">
@@ -256,11 +256,11 @@ function TarjetaVehiculo({ v, generales, alAbrir }: { v: Vehiculo; generales: Re
         <span className="text-suave">
           Capacidad{' '}
           <b className="text-texto numeros">{v.capacidadBultos ? `${numero(v.capacidadBultos)} bultos` : <span className="font-normal text-tenue">general ({generales.capacidadBultos})</span>}</b>
-          {v.capacidadKg ? <span className="text-tenue numeros"> · {numero(v.capacidadKg)} kg</span> : null}
+          {v.capacidadKg ? <span className="text-tenue numeros"> · {kg(v.capacidadKg)}</span> : null}
         </span>
         <span className="text-right text-suave">
           {v.costoServicio != null ? <b className="text-texto numeros">{pesosCorto(v.costoServicio)}/día</b> : <span className="text-tenue">costo general</span>}
-          {v.pctHoraExtra != null && <span className="text-tenue numeros"> · extra {v.pctHoraExtra} %</span>}
+          {v.pctHoraExtra != null && <span className="text-tenue numeros"> · extra {porciento(v.pctHoraExtra)}</span>}
         </span>
       </div>
       <div className="grid grid-cols-4 gap-2 border-t border-borde/70 pt-2.5 pl-1">
@@ -283,9 +283,10 @@ function EditarVehiculo({ v, datos, alCerrar, alGuardar }: { v: Vehiculo; datos:
   const [f, setF] = useState({
     nombre: v.nombre,
     tipo: v.tipo ?? '',
-    capacidadBultos: v.capacidadBultos?.toString() ?? '',
-    capacidadKg: v.capacidadKg?.toString() ?? '',
-    costoServicio: v.costoServicio?.toString() ?? '',
+    // Con el punto de miles (676.141): `num` lo vuelve a leer igual al guardar.
+    capacidadBultos: textoNumero(v.capacidadBultos),
+    capacidadKg: textoNumero(v.capacidadKg),
+    costoServicio: textoNumero(v.costoServicio),
     // Con coma decimal (9,5): así se vuelve a leer igual al guardar.
     pctHoraExtra: textoNumero(v.pctHoraExtra),
     color: v.color ?? v.colorSugerido,
@@ -393,15 +394,15 @@ function EditarVehiculo({ v, datos, alCerrar, alGuardar }: { v: Vehiculo; datos:
             <label>
               <Etiqueta ayuda="8 h">Costo del servicio por día</Etiqueta>
               <Campo inputMode="decimal" placeholder={`general: ${pesos(datos.generales.costoServicio)}`} value={f.costoServicio} onChange={(e) => setF({ ...f, costoServicio: e.target.value })} />
-              {ultimo && String(Math.round(ultimo.importe)) !== f.costoServicio && (
-                <button type="button" className="mt-1 text-[11px] text-celeste hover:underline" onClick={() => setF({ ...f, costoServicio: String(Math.round(ultimo.importe)) })}>
+              {ultimo && textoNumero(Math.round(ultimo.importe)) !== f.costoServicio && (
+                <button type="button" className="mt-1 text-[11px] text-celeste hover:underline" onClick={() => setF({ ...f, costoServicio: textoNumero(Math.round(ultimo.importe)) })}>
                   Usar lo último que se pagó: {pesos(ultimo.importe)} ({ultimo.citacion ?? fechaCorta(ultimo.fecha)})
                 </button>
               )}
             </label>
             <label>
               <Etiqueta ayuda="del servicio">% de la hora extra</Etiqueta>
-              <Campo inputMode="decimal" placeholder={`general: ${datos.generales.pctHoraExtra} %`} value={f.pctHoraExtra} onChange={(e) => setF({ ...f, pctHoraExtra: e.target.value })} />
+              <Campo inputMode="decimal" placeholder={`general: ${porciento(datos.generales.pctHoraExtra)}`} value={f.pctHoraExtra} onChange={(e) => setF({ ...f, pctHoraExtra: e.target.value })} />
             </label>
           </div>
           <div>

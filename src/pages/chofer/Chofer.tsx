@@ -11,7 +11,7 @@ import { CheckCircle2, Clock, CloudOff, Flag, Loader2, Menu, Package, Play, Refr
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { AnimatePresence, motion } from 'motion/react'
 import { cn } from '@/lib/cn'
-import { entero, pesos } from '@/lib/formato'
+import { entero } from '@/lib/formato'
 import { duracion, hhmm } from '@shared/tiempo'
 import { estaCerrada, metrosEntre, type MiJornada, type OpChofer, type ParadaChofer } from '@shared/chofer'
 import { guardar, leer } from './almacen'
@@ -23,6 +23,7 @@ import { avisoDelRastreo, useGps, usePuntosSinMandar } from './gps'
 import { ChipEnvio, HojaMenu, HojaParadas, HojaPendientes } from './Listas'
 import { MapaRuta } from './MapaRuta'
 import { esNativo, Rastreo } from './nativo'
+import { pesosExactos } from './numeros'
 import { PantallaCodigo } from './PantallaCodigo'
 import { fmtBultos, horaDe, TarjetaDeposito, TarjetaParada } from './TarjetaParada'
 import { BotonGrande, Hoja, vibrar } from './ui'
@@ -610,7 +611,7 @@ function PantallaFin({ j, c, alSalir, alVerPendientes, hoja }: { j: MiJornada; c
           <Cifra icono={<CheckCircle2 className="size-5 text-verde" />} valor={String(pr.entregadas)} texto={`entregadas de ${pr.total}`} />
           <Cifra icono={<Package className="size-5" />} valor={String(Math.round(pr.bultosEntregados))} texto="bultos entregados" />
           <Cifra icono={<Clock className="size-5" />} valor={j.finReal ? horaDe(j.finReal) : '—'} texto={pago != null ? `fin · ${duracion(pago)} pagas` : 'hora de fin'} />
-          <Cifra icono={<Flag className="size-5" />} valor={gastos ? pesos(gastos) : '—'} texto="gastos" />
+          <Cifra icono={<Flag className="size-5" />} valor={gastos ? pesosExactos(gastos) : '—'} texto="gastos" />
         </div>
         {pr.noEntregadas > 0 && <p className="mt-4 text-base text-suave">{pr.noEntregadas === 1 ? '1 parada quedó' : `${pr.noEntregadas} paradas quedaron`} sin entregar: logística las vuelve a programar.</p>}
       </div>

@@ -9,7 +9,7 @@ import { toast } from 'sonner'
 import { put } from '@/lib/api'
 import { useSesion } from '@/lib/auth'
 import { cn } from '@/lib/cn'
-import { duracion, hhmm, pesos } from '@/lib/formato'
+import { duracion, hhmm, pesos, porciento } from '@/lib/formato'
 import { useDatos } from '@/lib/useDatos'
 import { Boton } from '@/ui/Boton'
 import { Cargando, MensajeError } from '@/ui/Estados'
@@ -136,7 +136,7 @@ export function Parametros() {
       <div className="vidrio grid gap-4 rounded-xl2 p-5 sm:grid-cols-3">
         <Resumen etiqueta="Una jornada" valor={pesos(vista.costoServicio)} detalle={`${duracion(vista.pagasMin)} desde las ${hhmm(vista.inicioMin)}`} />
         <Resumen etiqueta="La hora del servicio" valor={pesos(valorHora)} detalle="lo que vale una hora de las pagas" />
-        <Resumen etiqueta="Una hora extra" valor={pesos(horaExtra)} detalle={`${vista.pctHoraExtra} % del servicio`} tono="text-naranja" />
+        <Resumen etiqueta="Una hora extra" valor={pesos(horaExtra)} detalle={`${porciento(vista.pctHoraExtra)} del servicio`} tono="text-naranja" />
       </div>
 
       {GRUPOS.map((g, gi) => (

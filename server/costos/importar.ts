@@ -47,6 +47,8 @@ export type ResumenHistoria = {
 const AREAS_VALIDAS: Area[] = ['pg', 'gc', 'millan', 'other']
 const pesos = (n: number) => `$ ${Math.round(n).toLocaleString('es-AR')}`
 const horas = (min: number) => `${(Math.round((min / 60) * 100) / 100).toLocaleString('es-AR')} h`
+/** 9.5 → "9,5 %" (con coma, como en la pantalla). */
+const porciento = (n: number) => `${n.toLocaleString('es-AR')}\u00a0%`
 
 export type ContextoCitacion = {
   pagasMin: number
@@ -115,7 +117,7 @@ export function analizarCitacion(c: CitacionOdoo, x: ContextoCitacion): DatosCit
     avisos.push({
       nivel: 'estimado',
       codigo: 'extra_estimada',
-      texto: `Odoo no tiene el importe de la extra: se estima con la regla (${horas(extraPagaMin)} × ${x.pctHoraExtra} % del servicio = ${pesos(regla)}).`,
+      texto: `Odoo no tiene el importe de la extra: se estima con la regla (${horas(extraPagaMin)} × ${porciento(x.pctHoraExtra)} del servicio = ${pesos(regla)}).`,
     })
   } else if (c.amount_extra_hours != null && c.amount_extra_hours > 0) {
     if (extraPagaMin === 0 && ex.extraMin > 0) {
@@ -132,7 +134,7 @@ export function analizarCitacion(c: CitacionOdoo, x: ContextoCitacion): DatosCit
       avisos.push({
         nivel: dif > 0.05 ? 'dudoso' : 'info',
         codigo: 'extra_importe_distinto',
-        texto: `El importe de la extra (${pesos(c.amount_extra_hours)}) no da con la regla (${horas(extraPagaMin)} × ${x.pctHoraExtra} % = ${pesos(regla)}).`,
+        texto: `El importe de la extra (${pesos(c.amount_extra_hours)}) no da con la regla (${horas(extraPagaMin)} × ${porciento(x.pctHoraExtra)} = ${pesos(regla)}).`,
       })
     }
   }
