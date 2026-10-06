@@ -423,6 +423,22 @@ describe.skipIf(!foto)('con la foto de Producción', () => {
     expect(t.bultos).toBeCloseTo(pick, 6)
   })
 
+  it('leída como llega por JSON-RPC (lo vacío como 0.0) da lo mismo que la foto', async () => {
+    const otra = await baseDePrueba()
+    try {
+      const comoRpc = { ...foto!, citaciones: foto!.citaciones.map((c) => Object.fromEntries(Object.entries(c).map(([k, v]) => [k, v === null && k !== 'observations' && k !== 'area' ? 0 : v])) as typeof c) }
+      await aplicarLectura(otra.db, comoRpc)
+      await importarHistoriaOdoo(otra.db, comoRpc, P)
+      const rango = { desde: '2026-01-01', hasta: '2026-12-31', retiros: true }
+      const a = totalizar(await filasDeCostos(base.db, rango))
+      const b = totalizar(await filasDeCostos(otra.db, rango))
+      expect(b).toMatchObject({ jornadas: a.jornadas, servicio: a.servicio, extra: a.extra, extraEstimada: a.extraEstimada, peajes: a.peajes, total: a.total, avisos: a.avisos })
+      expect(a.extraEstimada).toBeGreaterThan(1_000_000)
+    } finally {
+      await otra.close()
+    }
+  })
+
   it('sin los retiros quedan los repartos y las dudas a la vista', async () => {
     const filas = await filasDeCostos(base.db, { desde: '2026-09-01', hasta: '2026-10-31' })
     expect(filas.every((f) => !f.esRetiro)).toBe(true)
