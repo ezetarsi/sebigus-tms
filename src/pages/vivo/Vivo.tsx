@@ -13,21 +13,21 @@
  */
 import { Filter, History, Maximize, Minimize, Radio, Truck } from 'lucide-react'
 import { AnimatePresence, motion } from 'motion/react'
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { cn } from '@/lib/cn'
 import { duracion, fechaCorta, pct, pesosCorto } from '@/lib/formato'
 import { encuadrar, Mapa, useMapa } from '@/mapa/Mapa'
 import { Panel } from '@/ui/Panel'
 import { Cargando, Vacio } from '@/ui/Estados'
-import type { DetalleJornada } from '@shared/chofer'
+import type { DetalleJornada, JornadaVivo } from '@shared/chofer'
 import { horaCorta } from './ChipCamion'
 import { useAhora, useEnVivo } from './datos'
 import { eleccionFecha, fechaVisible, useHoy } from './dia'
 import { claveListas, encuadraSolo, puntosDelDia, REENCUADRE_CONTROL_MS } from './encuadre'
-import { fotoEn, kpiEn, rangoRepeticion } from './repetir'
+import { fotoEn, kpiEn, rangoRepeticion, type FotoRepeticion } from './repetir'
 import { filtrar, hayFiltros, sanearFiltros, useCapas, useFiltros } from './filtros'
 import { CapasVivo } from './MapaVivo'
-import { BarraFiltros, BarraRepetir, BotonCapas, ListaAlertas, PanelCamion, TarjetaCamion } from './Paneles'
+import { BarraFiltros, BarraRepetir, BotonCapas, ListaAlertas, PanelCamion, TarjetaCamion, type Apretada } from './Paneles'
 
 export function Vivo() {
   const [control, setControl] = useState(() => new URLSearchParams(window.location.search).get('control') === '1')
@@ -236,23 +236,9 @@ export function Vivo() {
       {/* Derecha: alertas (y en la pantalla de control, los camiones en grande) */}
       <Panel data-tapa-mapa className={cn('absolute top-3 right-14 z-10 flex flex-col overflow-hidden', control ? 'bottom-3 w-[450px]' : 'max-h-[calc(100%-1.5rem)] w-[330px]', !control && sel && 'max-h-[calc(100%-25rem)]')}>
         {control ? (
-          <div className="flex h-full min-h-0 flex-col">
-            {/* Los camiones del día enteros (tarjetas compactas); las alertas, con lo que queda. */}
-            <div className="max-h-[64%] min-h-0 shrink-0 overflow-y-auto border-b border-borde p-3">
-              <div className="mb-2 flex items-center gap-2 px-1 text-sm font-semibold">
-                <Truck className="size-4 text-magenta" /> Camiones
-                <span className="numeros text-xs font-normal text-suave">{visibles.length}</span>
-              </div>
-              <div className="space-y-1.5">
-                {visibles.map((j) => (
-                  <TarjetaCamion key={j.id} j={j} compacta foto={fotos?.get(j.id) ?? null} elegida={seleccion === j.id} alElegir={() => elegir(seleccion === j.id ? null : j.id)} />
-                ))}
-              </div>
-            </div>
-            <div className="min-h-[30%] flex-1">
-              <ListaAlertas feed={v.feed} porId={v.porId} alElegir={elegir} grande soloAlertasAlAbrir />
-            </div>
-          </div>
+          <ColumnaControl visibles={visibles} fotos={fotos} seleccion={seleccion} elegir={elegir}>
+            <ListaAlertas feed={v.feed} porId={v.porId} alElegir={elegir} grande soloAlertasAlAbrir />
+          </ColumnaControl>
         ) : (
           <div className="flex h-[min(520px,calc(100vh-2rem))] min-h-0 flex-col">
             <ListaAlertas feed={v.feed} porId={v.porId} alElegir={elegir} />
@@ -285,6 +271,61 @@ export function Vivo() {
           </motion.div>
         )}
       </AnimatePresence>
+    </div>
+  )
+}
+
+/**
+ * La columna de la pantalla de control: los camiones del día ENTEROS (es un monitor que nadie toca:
+ * nadie va a scrollear) y las alertas con lo que queda. Las tarjetas no crecen con las alertas (la más
+ * grave va en el renglón del chofer) y, si igual no entran, se aprietan: primero sin la línea de la
+ * próxima parada, después en dos renglones. Sólo con muchísimos camiones queda el scroll.
+ */
+function ColumnaControl({
+  visibles,
+  fotos,
+  seleccion,
+  elegir,
+  children,
+}: {
+  visibles: JornadaVivo[]
+  fotos: Map<number, FotoRepeticion> | null
+  seleccion: number | null
+  elegir: (id: number | null) => void
+  children: React.ReactNode
+}) {
+  const columna = useRef<HTMLDivElement>(null)
+  const lista = useRef<HTMLDivElement>(null)
+  const [apretada, setApretada] = useState<Apretada>(0)
+  const [alto, setAlto] = useState(0)
+  useEffect(() => {
+    const el = columna.current
+    if (!el) return
+    const ro = new ResizeObserver(() => setAlto(el.clientHeight))
+    ro.observe(el)
+    return () => ro.disconnect()
+  }, [])
+  // Otra cantidad de camiones u otro alto (pantalla completa, la ventana): se prueba de nuevo desde la
+  // más cómoda, y se aprieta hasta que entren. Todo antes de pintar: no se ve saltar.
+  useLayoutEffect(() => setApretada(0), [visibles.length, alto])
+  useLayoutEffect(() => {
+    const el = lista.current
+    if (el && apretada < 2 && el.scrollHeight > el.clientHeight + 1) setApretada((apretada + 1) as Apretada)
+  })
+  return (
+    <div ref={columna} className="flex h-full min-h-0 flex-col">
+      <div ref={lista} data-apretada={apretada} className="max-h-[70%] min-h-0 shrink-0 overflow-y-auto border-b border-borde p-3">
+        <div className="mb-2 flex items-center gap-2 px-1 text-sm font-semibold">
+          <Truck className="size-4 text-magenta" /> Camiones
+          <span className="numeros text-xs font-normal text-suave">{visibles.length}</span>
+        </div>
+        <div className={apretada === 2 ? 'space-y-1' : 'space-y-1.5'}>
+          {visibles.map((j) => (
+            <TarjetaCamion key={j.id} j={j} compacta apretada={apretada} foto={fotos?.get(j.id) ?? null} elegida={seleccion === j.id} alElegir={() => elegir(seleccion === j.id ? null : j.id)} />
+          ))}
+        </div>
+      </div>
+      <div className="min-h-0 flex-1">{children}</div>
     </div>
   )
 }

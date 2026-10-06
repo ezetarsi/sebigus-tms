@@ -212,11 +212,18 @@ export function hace(ms: number | null | undefined, ahora: number): string {
 }
 
 /**
- * La tarjeta de cada camión. `compacta`: la de la pantalla de control (entran los ~4 camiones del día
- * enteros, con lo que importa de lejos). `foto`: cómo estaba a la hora que se está repitiendo (no lo
- * de ahora).
+ * Cuánto se aprietan las tarjetas de la pantalla de control para que entren todas: 0, compactas; 1, sin
+ * la línea de la próxima parada (el fin pasa al renglón del avance); 2, en dos renglones.
  */
-export function TarjetaCamion({ j, elegida, alElegir, compacta = false, foto = null }: { j: JornadaVivo; elegida: boolean; alElegir: () => void; compacta?: boolean; foto?: FotoRepeticion | null }) {
+export type Apretada = 0 | 1 | 2
+
+/**
+ * La tarjeta de cada camión. `compacta`: la de la pantalla de control (entran los camiones del día
+ * enteros, con lo que importa de lejos; la alerta más grave va en el renglón del chofer, así la
+ * tarjeta no crece cuando aparece una). `apretada`: cuánto se aprieta si igual no entran. `foto`: cómo
+ * estaba a la hora que se está repitiendo (no lo de ahora).
+ */
+export function TarjetaCamion({ j, elegida, alElegir, compacta = false, apretada = 0, foto = null }: { j: JornadaVivo; elegida: boolean; alElegir: () => void; compacta?: boolean; apretada?: Apretada; foto?: FotoRepeticion | null }) {
   const ahora = useAhora(1000)
   const g = foto ? foto.grupo : grupoDe(j)
   const s = j.seguimiento
@@ -235,42 +242,108 @@ export function TarjetaCamion({ j, elegida, alElegir, compacta = false, foto = n
         {duracion(Math.abs(atraso))}
       </span>
     ) : null
+  const chofer = `${j.chofer ?? 'Chofer sin nombre'}${j.transportista ? ` · ${j.transportista}` : ''}`
+  const estado = (
+    <span className="flex shrink-0 items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-semibold" style={{ background: `${colorGrupo(g)}26`, color: colorGrupo(g) }}>
+      <span className={cn('size-1.5 rounded-full', !foto && g !== 'termino' && g !== 'sin_iniciar' && 'latido')} style={{ background: colorGrupo(g) }} />
+      {foto ? foto.estado : textoGrupo(g, s?.estado)}
+      {!foto && s?.velocidadKmh != null && g === 'en_ruta' && <span className="numeros font-normal">· {s.velocidadKmh} km/h</span>}
+    </span>
+  )
+  const avance = (
+    <>
+      <div className="flex h-1.5 flex-1 overflow-hidden rounded-full bg-superficie-2">
+        <div className="h-full bg-verde" style={{ width: `${(conteo.entregadas / Math.max(1, conteo.total)) * 100}%` }} />
+        <div className="h-full bg-rojo" style={{ width: `${(conteo.noEntregadas / Math.max(1, conteo.total)) * 100}%` }} />
+      </div>
+      <span className="numeros shrink-0 text-[11px] font-semibold">
+        {conteo.cerradas}/{conteo.total}
+      </span>
+    </>
+  )
+  const termino = <>Terminó {j.finReal ? horaCorta(Date.parse(j.finReal)) : ''}</>
+
+  if (compacta) {
+    // Las alertas son de ahora: repitiendo el día (o ya terminado) va el chofer.
+    const alertas = foto || terminada ? [] : j.alertas
+    const finCorto = foto ? (
+      foto.termino != null ? <>terminó {horaCorta(foto.termino)}</> : <>A las {horaCorta(foto.t)}</>
+    ) : terminada ? (
+      termino
+    ) : (
+      <>
+        Fin {j.finProyectado != null ? hhmm(j.finProyectado) : '—'}
+        {j.extraPagaProyectadaMin > 0 && <b className="text-rojo"> · +{duracion(j.extraPagaProyectadaMin)}</b>}
+      </>
+    )
+    return (
+      <button
+        onClick={alElegir}
+        title={chofer}
+        className={cn(
+          'relative w-full overflow-hidden rounded-xl border bg-superficie/70 text-left transition hover:bg-superficie',
+          apretada === 2 ? 'px-2 py-1.5 pl-3.5' : 'p-2 pl-3.5',
+          elegida ? 'border-transparent ring-2 ring-magenta/70' : 'border-borde',
+        )}
+      >
+        <span className="absolute inset-y-0 left-0 w-1.5" style={{ background: j.color }} />
+        <div className="flex items-center gap-2">
+          <div className="min-w-0 flex-1 truncate font-display text-[15px] leading-tight font-semibold">{j.vehiculo}</div>
+          {apretada === 2 && (
+            <span className="numeros shrink-0 text-[11px] font-semibold">
+              {conteo.cerradas}/{conteo.total}
+            </span>
+          )}
+          {apretada === 2 && atrasoChip && <span className="text-[11px]">{atrasoChip}</span>}
+          {estado}
+        </div>
+        {alertas.length > 0 ? <AlertaEnLinea alertas={alertas} /> : <div className="truncate text-[11px] leading-4 text-suave">{chofer}</div>}
+        {apretada < 2 && (
+          <div className="mt-1.5 flex items-center gap-2">
+            {avance}
+            {atrasoChip && <span className="text-[11px]">{atrasoChip}</span>}
+            {apretada === 1 && <span className="numeros ml-1 shrink-0 text-[11px] text-suave">{finCorto}</span>}
+          </div>
+        )}
+        {apretada === 0 &&
+          (foto ? (
+            <div className="mt-1.5 flex items-center gap-1.5 text-[11px] text-suave">
+              <History className="size-3.5 shrink-0" />
+              <span className="numeros">
+                A las {horaCorta(foto.t)}
+                {foto.termino != null && <> · terminó {horaCorta(foto.termino)}</>}
+              </span>
+            </div>
+          ) : terminada ? (
+            <div className="numeros mt-1.5 text-[11px] text-suave">{termino}</div>
+          ) : (
+            <div className="mt-1.5 flex items-center gap-1.5 text-[11px]">
+              <LineaProxima j={j} g={g} ahora={ahora} />
+              <span className="numeros ml-auto shrink-0 text-suave">{finCorto}</span>
+            </div>
+          ))}
+      </button>
+    )
+  }
+
   return (
     <button
       onClick={alElegir}
-      className={cn(
-        'relative w-full overflow-hidden rounded-xl border bg-superficie/70 text-left transition hover:bg-superficie',
-        compacta ? 'p-2 pl-3.5' : 'p-2.5 pl-3.5',
-        elegida ? 'border-transparent ring-2 ring-magenta/70' : 'border-borde',
-      )}
+      className={cn('relative w-full overflow-hidden rounded-xl border bg-superficie/70 p-2.5 pl-3.5 text-left transition hover:bg-superficie', elegida ? 'border-transparent ring-2 ring-magenta/70' : 'border-borde')}
     >
       <span className="absolute inset-y-0 left-0 w-1.5" style={{ background: j.color }} />
       <div className="flex items-start gap-2">
         <div className="min-w-0 flex-1">
-          <div className={cn('truncate font-display font-semibold', compacta ? 'text-[15px] leading-tight' : 'text-sm')}>{j.vehiculo}</div>
+          <div className="truncate font-display text-sm font-semibold">{j.vehiculo}</div>
           <div className="truncate text-[11px] text-suave">
-            {j.chofer ?? 'Chofer sin nombre'}
-            {j.transportista ? ` · ${j.transportista}` : ''}
-            {j.zona && !compacta ? ` · ${j.zona}` : ''}
+            {chofer}
+            {j.zona ? ` · ${j.zona}` : ''}
           </div>
         </div>
-        <span className="flex shrink-0 items-center gap-1 rounded-full px-2 py-0.5 text-[11px] font-semibold" style={{ background: `${colorGrupo(g)}26`, color: colorGrupo(g) }}>
-          <span className={cn('size-1.5 rounded-full', !foto && g !== 'termino' && g !== 'sin_iniciar' && 'latido')} style={{ background: colorGrupo(g) }} />
-          {foto ? foto.estado : textoGrupo(g, s?.estado)}
-          {!foto && s?.velocidadKmh != null && g === 'en_ruta' && <span className="numeros font-normal">· {s.velocidadKmh} km/h</span>}
-        </span>
+        {estado}
       </div>
 
-      <div className={cn('flex items-center gap-2', compacta ? 'mt-1.5' : 'mt-2')}>
-        <div className="flex h-1.5 flex-1 overflow-hidden rounded-full bg-superficie-2">
-          <div className="h-full bg-verde" style={{ width: `${(conteo.entregadas / Math.max(1, conteo.total)) * 100}%` }} />
-          <div className="h-full bg-rojo" style={{ width: `${(conteo.noEntregadas / Math.max(1, conteo.total)) * 100}%` }} />
-        </div>
-        <span className="numeros text-[11px] font-semibold">
-          {conteo.cerradas}/{conteo.total}
-        </span>
-        {compacta && atrasoChip && <span className="text-[11px]">{atrasoChip}</span>}
-      </div>
+      <div className="mt-2 flex items-center gap-2">{avance}</div>
 
       {foto ? (
         <div className="mt-1.5 flex items-center gap-1.5 text-[11px] text-suave">
@@ -285,48 +358,39 @@ export function TarjetaCamion({ j, elegida, alElegir, compacta = false, foto = n
           {!terminada && (
             <div className="mt-1.5 flex items-center gap-1.5 text-[11px]">
               <LineaProxima j={j} g={g} ahora={ahora} />
-              {compacta && (
-                <span className="numeros ml-auto shrink-0 text-suave">
-                  Fin {j.finProyectado != null ? hhmm(j.finProyectado) : '—'}
-                  {j.extraPagaProyectadaMin > 0 && <b className="text-rojo"> · +{duracion(j.extraPagaProyectadaMin)}</b>}
+            </div>
+          )}
+
+          <div className="mt-1.5 grid grid-cols-[1fr_auto] items-center gap-x-3 gap-y-1 text-[11px] text-suave">
+            <div className="min-w-0">
+              <div className="flex items-center justify-between">
+                <span className="numeros">
+                  {terminada ? (
+                    termino
+                  ) : (
+                    <>
+                      Fin {j.finProyectado != null ? hhmm(j.finProyectado) : '—'}
+                      {j.finPlan != null && <span className="text-tenue"> (plan {hhmm(j.finPlan)})</span>}
+                    </>
+                  )}
+                </span>
+                {atrasoChip}
+              </div>
+              <BandaPagas pagado={pagado} fin={terminada ? null : fin} />
+            </div>
+            <div className="flex flex-col items-end gap-0.5">
+              <span className={cn('flex items-center gap-1', viejo && !terminada ? 'font-semibold text-rojo' : '')}>
+                {viejo && !terminada ? <SignalZero className="size-3" /> : <Signal className="size-3" />}
+                <span className="numeros">{senal ? hace(senal, ahora) : 'sin GPS'}</span>
+              </span>
+              {bateria != null && (
+                <span className={cn('flex items-center gap-1', bateria <= 20 && 'font-semibold text-rojo')}>
+                  {bateria <= 20 ? <BatteryLow className="size-3" /> : <BatteryMedium className="size-3" />}
+                  <span className="numeros">{Math.round(bateria)} %</span>
                 </span>
               )}
             </div>
-          )}
-          {compacta && terminada && <div className="numeros mt-1.5 text-[11px] text-suave">Terminó {j.finReal ? horaCorta(Date.parse(j.finReal)) : ''}</div>}
-
-          {!compacta && (
-            <div className="mt-1.5 grid grid-cols-[1fr_auto] items-center gap-x-3 gap-y-1 text-[11px] text-suave">
-              <div className="min-w-0">
-                <div className="flex items-center justify-between">
-                  <span className="numeros">
-                    {terminada ? (
-                      <>Terminó {j.finReal ? horaCorta(Date.parse(j.finReal)) : ''}</>
-                    ) : (
-                      <>
-                        Fin {j.finProyectado != null ? hhmm(j.finProyectado) : '—'}
-                        {j.finPlan != null && <span className="text-tenue"> (plan {hhmm(j.finPlan)})</span>}
-                      </>
-                    )}
-                  </span>
-                  {atrasoChip}
-                </div>
-                <BandaPagas pagado={pagado} fin={terminada ? null : fin} />
-              </div>
-              <div className="flex flex-col items-end gap-0.5">
-                <span className={cn('flex items-center gap-1', viejo && !terminada ? 'font-semibold text-rojo' : '')}>
-                  {viejo && !terminada ? <SignalZero className="size-3" /> : <Signal className="size-3" />}
-                  <span className="numeros">{senal ? hace(senal, ahora) : 'sin GPS'}</span>
-                </span>
-                {bateria != null && (
-                  <span className={cn('flex items-center gap-1', bateria <= 20 && 'font-semibold text-rojo')}>
-                    {bateria <= 20 ? <BatteryLow className="size-3" /> : <BatteryMedium className="size-3" />}
-                    <span className="numeros">{Math.round(bateria)} %</span>
-                  </span>
-                )}
-              </div>
-            </div>
-          )}
+          </div>
 
           {j.alertas.length > 0 && !terminada && (
             <div className="mt-1.5 flex flex-wrap gap-1">
@@ -386,6 +450,28 @@ export function IconoAlerta({ a }: { a: Pick<AlertaVivo, 'nivel'> }) {
   if (a.nivel === 'grave') return <Siren className="size-3 shrink-0" />
   if (a.nivel === 'atencion') return <AlertTriangle className="size-3 shrink-0" />
   return <Info className="size-3 shrink-0" />
+}
+
+const GRAVEDAD: Record<AlertaVivo['nivel'], number> = { info: 0, atencion: 1, grave: 2 }
+
+/** La más grave de las alertas de un camión (la primera, si empatan). */
+export const alertaMasGrave = (alertas: AlertaVivo[]): AlertaVivo => alertas.reduce((m, x) => (GRAVEDAD[x.nivel] > GRAVEDAD[m.nivel] ? x : m))
+
+/**
+ * La alerta más grave de un camión en un renglón, y cuántas más tiene: en la pantalla de control va en
+ * lugar del chofer, así la tarjeta mide lo mismo con alertas o sin ellas (y entran todas).
+ */
+function AlertaEnLinea({ alertas }: { alertas: AlertaVivo[] }) {
+  const a = alertaMasGrave(alertas)
+  return (
+    <div className="flex min-w-0 items-center gap-1 text-[11px] leading-4 font-semibold" title={alertas.map((x) => x.texto).join('\n')}>
+      <span className={cn('flex min-w-0 items-center gap-1 rounded-full px-1.5', a.nivel === 'grave' ? 'bg-rojo/15 text-rojo' : a.nivel === 'atencion' ? 'bg-naranja/15 text-naranja' : 'bg-celeste/15 text-celeste')}>
+        <IconoAlerta a={a} />
+        <span className="truncate">{a.texto}</span>
+      </span>
+      {alertas.length > 1 && <span className="numeros shrink-0 rounded-full bg-superficie-2 px-1.5 font-medium text-suave">+{alertas.length - 1}</span>}
+    </div>
+  )
 }
 
 // ───────────────────────────── Panel del camión elegido ─────────────────────────────
