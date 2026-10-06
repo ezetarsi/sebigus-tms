@@ -5,6 +5,7 @@
  */
 import { estaCerrada, type GastoChofer, type MiJornada, type OpChofer, type ParadaChofer } from '@shared/chofer'
 import { instanteBA } from '@shared/tiempo'
+import { esEntregaParcial, redondearBultos, sumaBultos } from './numeros'
 
 const iso = (ms: number) => new Date(ms).toISOString()
 
@@ -50,9 +51,10 @@ export function aplicarOp(j: MiJornada, op: OpChofer): MiJornada {
       const no = new Set(op.remitosNoEntregados ?? [])
       const r = conParadas(k, (x) => {
         if (x.id !== op.paradaId) return x
-        const entregadosBultos = x.remitos.filter((r) => !no.has(r.id)).reduce((s, r) => s + r.bultos, 0)
-        const bultos = op.bultosEntregados ?? entregadosBultos
-        const parcial = no.size > 0 || bultos < x.bultos - 0.01
+        const entregadosBultos = sumaBultos(x.remitos.filter((r) => !no.has(r.id)))
+        const bultos = redondearBultos(op.bultosEntregados ?? entregadosBultos)
+        // Como lo decide el servidor: con los bultos como los ve el chofer (un decimal).
+        const parcial = no.size > 0 || esEntregaParcial(bultos, x.bultos)
         return {
           ...x,
           estado: parcial ? 'parcial' : 'entregada',
@@ -115,8 +117,8 @@ export function progreso(j: MiJornada): Progreso {
     cerradas: ps.filter((p) => estaCerrada(p.estado)).length,
     entregadas: ps.filter((p) => p.estado === 'entregada' || p.estado === 'parcial').length,
     noEntregadas: ps.filter((p) => p.estado === 'no_entregada').length,
-    bultos: ps.reduce((s, p) => s + p.bultos, 0),
-    bultosEntregados: ps.reduce((s, p) => s + (p.bultosEntregados ?? 0), 0),
+    bultos: redondearBultos(ps.reduce((s, p) => s + p.bultos, 0)),
+    bultosEntregados: redondearBultos(ps.reduce((s, p) => s + (p.bultosEntregados ?? 0), 0)),
   }
 }
 

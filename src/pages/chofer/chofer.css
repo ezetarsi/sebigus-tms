@@ -1,0 +1,32 @@
+/*
+ * La app del chofer se usa al sol. En el tema claro, los acentos de la paleta van más oscuros (el mismo tono)
+ * para que el texto se lea con 4,5:1 o más sobre el fondo, sobre el blanco y sobre los chips de su color
+ * ("En camino", "Estás acá desde…", "Entregada", el aviso del GPS), y para que el blanco de los botones de color
+ * (Entregué, Confirmar, Terminé) se lea con más de 6:1. Sólo mientras está abierta /chofer (data-app en <html>).
+ */
+:root[data-app='chofer'][data-theme='light'] {
+  --color-verde: #296c21;
+  --color-naranja: #9a4a00;
+  --color-celeste: #006689;
+  --color-rojo: #b81010;
+  --color-amarillo: #765a04;
+  --t-tenue: #645c6b;
+}
+
+/* De noche los acentos claros se leen bien sobre el fondo oscuro; lo tenue sube un poco. */
+:root[data-app='chofer'][data-theme='dark'] {
+  --t-tenue: #8a8da0;
+}
+
+/* El botón verde con texto blanco: de noche también un verde más hondo (5:1 con el blanco). */
+:root[data-app='chofer'][data-theme='dark'] .boton-exito {
+  background-color: #2d7f24;
+}
+
+/*
+ * Lo que va sobre el color del texto (el aviso de arriba del mapa, casi negro en el tema claro): ahí el verde oscuro
+ * del sol se pierde (2,4:1), así que vuelve el verde de siempre (5:1).
+ */
+:root[data-app='chofer'][data-theme='light'] .invertido {
+  --color-verde: #41ab34;
+}

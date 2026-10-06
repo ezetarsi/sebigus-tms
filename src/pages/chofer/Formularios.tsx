@@ -2,14 +2,16 @@
  * Los formularios cortos del chofer: Entregué (remitos, bultos, quién recibe, foto del remito
  * firmado), No pude (motivo) y Gastos (peaje, estacionamiento…). Todo va a la cola: anda sin señal.
  */
-import { Camera, Check, CircleDollarSign, ImagePlus, Minus, Plus, RotateCcw } from 'lucide-react'
+import { AnimatePresence, motion } from 'motion/react'
+import { Camera, Check, CheckCircle2, CircleDollarSign, ImagePlus, Minus, Plus, RotateCcw } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { cn } from '@/lib/cn'
-import { textoNumero } from '@/lib/formato'
 import { MOTIVOS, TIPOS_GASTO, type GastoChofer, type MotivoNoEntrega, type OpChofer, type ParadaChofer, type TipoGastoChofer } from '@shared/chofer'
+import { cola } from './cola'
 import { nuevoId } from './conexion'
+import { nombreLegible } from './destino'
 import { achicarFoto } from './foto'
-import { leerBultos, leerImporte, pesosExactos } from './numeros'
+import { esEntregaParcial, leerBultos, leerImporte, pesosExactos, redondearBultos, sumaBultos, textoBultos } from './numeros'
 import { fmtBultos, horaDe } from './TarjetaParada'
 import { BotonGrande, CampoGrande, Hoja, Rotulo } from './ui'
 
@@ -72,15 +74,15 @@ function CampoFoto({ foto, alCambiar, texto }: { foto: Blob | null; alCambiar: (
 function Paso({ valor, alCambiar, max }: { valor: number | null; alCambiar: (n: number | null) => void; max: number }) {
   const b = 'flex size-16 items-center justify-center rounded-2xl border-2 border-borde bg-superficie active:scale-95 disabled:opacity-40'
   // Lo que escribe queda como texto ("2," mientras escribe 2,5); el número sale con la coma o con el punto del teclado.
-  const [texto, setTexto] = useState(textoNumero(valor))
+  const [texto, setTexto] = useState(textoBultos(valor))
   useEffect(() => {
-    if (leerBultos(texto) !== valor) setTexto(textoNumero(valor))
+    if (leerBultos(texto) !== valor) setTexto(textoBultos(valor))
     // Sólo cuando el valor cambia desde afuera (+/−, otro remito).
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [valor])
   return (
     <div className="flex items-center gap-3">
-      <button className={b} onClick={() => alCambiar(Math.max(0, (valor ?? 0) - 1))} disabled={valor == null || valor <= 0} aria-label="Uno menos">
+      <button className={b} onClick={() => alCambiar(redondearBultos(Math.max(0, (valor ?? 0) - 1)))} disabled={valor == null || valor <= 0} aria-label="Uno menos">
         <Minus className="size-7" />
       </button>
       <input
@@ -91,10 +93,12 @@ function Paso({ valor, alCambiar, max }: { valor: number | null; alCambiar: (n: 
           setTexto(t)
           alCambiar(leerBultos(t))
         }}
+        // Al salir del campo queda escrito como se guarda ("2.55" → "2,6").
+        onBlur={() => valor != null && setTexto(textoBultos(valor))}
         className="numeros h-16 w-full min-w-0 flex-1 rounded-2xl border-2 border-borde bg-superficie text-center font-display text-3xl font-bold outline-none focus:border-celeste"
         aria-label="Bultos entregados"
       />
-      <button className={b} onClick={() => alCambiar((valor ?? 0) + 1)} disabled={valor != null && valor >= max} aria-label="Uno más">
+      <button className={b} onClick={() => alCambiar(redondearBultos((valor ?? 0) + 1))} disabled={valor != null && valor >= max} aria-label="Uno más">
         <Plus className="size-7" />
       </button>
     </div>
@@ -125,7 +129,8 @@ export function HojaEntrega({ p, abierta, alCerrar, hacer }: { p: ParadaChofer |
   }, [abierta, p?.id])
 
   if (!p) return null
-  const deLosEntregados = p.remitos.filter((r) => !noEntregados.has(r.id)).reduce((s, r) => s + r.bultos, 0)
+  // Con un decimal como mucho: la suma de 28,41 + 34 + 32 + 19,6 es 114 (no 114,00999999999999).
+  const deLosEntregados = sumaBultos(p.remitos.filter((r) => !noEntregados.has(r.id)))
   // Lo que se ve en el campo es lo que se guarda: con el campo vacío no hay número que guardar.
   const valorBultos = tocados ? bultos : deLosEntregados
   const todosNo = p.remitos.length > 0 && noEntregados.size === p.remitos.length
@@ -153,7 +158,7 @@ export function HojaEntrega({ p, abierta, alCerrar, hacer }: { p: ParadaChofer |
       abierta={abierta}
       alCerrar={alCerrar}
       titulo="Entrega"
-      subtitulo={p.destino.nombre}
+      subtitulo={nombreLegible(p.destino.nombre, p.destino.direccion)}
       pie={
         <div className="space-y-2">
           {sinFotoOk && !foto && <div className="text-center text-base font-semibold text-naranja">Falta la foto del remito firmado. Tocá de nuevo para confirmar igual.</div>}
@@ -210,7 +215,11 @@ export function HojaEntrega({ p, abierta, alCerrar, hacer }: { p: ParadaChofer |
           {valorBultos == null ? (
             <div className="mt-1.5 text-base font-semibold text-naranja">Escribí cuántos bultos entregaste (iban {fmtBultos(p.bultos)}).</div>
           ) : (
-            valorBultos !== p.bultos && <div className="mt-1.5 text-base font-semibold text-naranja">Iban {fmtBultos(p.bultos)}: queda como entrega parcial.</div>
+            (esEntregaParcial(valorBultos, p.bultos) ? (
+              <div className="mt-1.5 text-base font-semibold text-naranja">Iban {fmtBultos(p.bultos)}: queda como entrega parcial.</div>
+            ) : (
+              redondearBultos(valorBultos) > redondearBultos(p.bultos) && <div className="mt-1.5 text-base font-semibold text-naranja">Iban {fmtBultos(p.bultos)}: estás marcando más de los que iban.</div>
+            ))
           )}
         </section>
 
@@ -270,7 +279,7 @@ export function HojaNoPude({ p, abierta, alCerrar, hacer }: { p: ParadaChofer | 
       abierta={abierta}
       alCerrar={alCerrar}
       titulo="No pude entregar"
-      subtitulo={p.destino.nombre}
+      subtitulo={nombreLegible(p.destino.nombre, p.destino.direccion)}
       pie={
         <BotonGrande variante="peligro" onClick={confirmar} cargando={guardando} disabled={!motivo || faltaNota}>
           {!motivo ? 'Elegí el motivo' : faltaNota ? 'Contá qué pasó en la nota' : 'Confirmar: no se entregó'}
@@ -325,6 +334,11 @@ export function HojaGastos({ gastos, abierta, alCerrar, hacer }: { gastos: Gasto
   const [nota, setNota] = useState('')
   const [foto, setFoto] = useState<Blob | null>(null)
   const [guardando, setGuardando] = useState(false)
+  // La confirmación queda adentro de la hoja (el aviso del mapa queda tapado): así no se carga dos veces.
+  const [guardado, setGuardado] = useState<{ texto: string; sinSenal: boolean; n: number } | null>(null)
+  useEffect(() => {
+    if (!abierta) setGuardado(null)
+  }, [abierta])
   // "1.850,50" y "1850.50" (el punto del teclado numérico) son lo mismo: mil ochocientos cincuenta con cincuenta.
   const leido = leerImporte(importe)
   const valor = leido ?? 0
@@ -335,6 +349,8 @@ export function HojaGastos({ gastos, abierta, alCerrar, hacer }: { gastos: Gasto
     setGuardando(true)
     try {
       await hacer({ tipo: 'gasto', id: nuevoId(), ts: Date.now(), gasto: tipo, importe: valor, nota: nota.trim() || null }, foto)
+      const nombre = TIPOS_GASTO.find((t) => t.id === tipo)?.texto ?? 'Gasto'
+      setGuardado({ texto: `${nombre} de ${pesosExactos(valor)}`, sinSenal: !navigator.onLine || cola.actual.sinConexion, n: Date.now() })
       setImporte('')
       setNota('')
       setFoto(null)
@@ -351,9 +367,29 @@ export function HojaGastos({ gastos, abierta, alCerrar, hacer }: { gastos: Gasto
       titulo="Gastos"
       subtitulo="Peajes, estacionamiento y lo que pagues en el día."
       pie={
-        <BotonGrande onClick={guardar} cargando={guardando} disabled={!valido} icono={<CircleDollarSign className="size-6" />}>
-          {valido ? `Guardar ${pesosExactos(valor)}` : 'Poné el importe'}
-        </BotonGrande>
+        <div className="space-y-2">
+          <AnimatePresence initial={false}>
+            {guardado && !importe && (
+              <motion.div
+                key={guardado.n}
+                role="status"
+                initial={{ opacity: 0, y: 8 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={{ opacity: 0 }}
+                className="flex items-start gap-2.5 rounded-2xl border-2 border-verde/50 bg-verde/12 px-4 py-3"
+              >
+                <CheckCircle2 className="mt-0.5 size-6 shrink-0 text-verde" />
+                <div>
+                  <div className="text-lg leading-tight font-bold">{guardado.texto}: guardado</div>
+                  <div className="text-sm text-suave">{guardado.sinSenal ? 'Sin señal: se manda solo cuando vuelva. ' : ''}Ya está en la lista de abajo. Podés cargar otro o cerrar.</div>
+                </div>
+              </motion.div>
+            )}
+          </AnimatePresence>
+          <BotonGrande onClick={guardar} cargando={guardando} disabled={!valido} icono={<CircleDollarSign className="size-6" />}>
+            {valido ? `Guardar ${pesosExactos(valor)}` : 'Poné el importe'}
+          </BotonGrande>
+        </div>
       }
     >
       <div className="space-y-5">
@@ -364,7 +400,7 @@ export function HojaGastos({ gastos, abierta, alCerrar, hacer }: { gastos: Gasto
               <button
                 key={t.id}
                 onClick={() => setTipo(t.id)}
-                className={cn('h-14 rounded-2xl border-2 text-lg font-bold active:scale-[0.98]', tipo === t.id ? 'border-magenta bg-magenta/10 text-magenta' : 'border-borde bg-superficie')}
+                className={cn('h-14 rounded-2xl border-2 text-lg font-bold active:scale-[0.98]', tipo === t.id ? 'border-magenta bg-magenta text-white' : 'border-borde bg-superficie')}
               >
                 {t.texto}
               </button>

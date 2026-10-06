@@ -11,7 +11,7 @@ type Variante = 'primario' | 'exito' | 'peligro' | 'secundario' | 'contorno'
 
 const VARIANTES: Record<Variante, string> = {
   primario: 'bg-magenta text-white shadow-[0_10px_28px_-12px_rgb(223_20_132/0.9)] active:bg-magenta-2',
-  exito: 'bg-verde text-white shadow-[0_10px_28px_-12px_rgb(65_171_52/0.9)]',
+  exito: 'boton-exito bg-verde text-white shadow-[0_10px_28px_-12px_rgb(65_171_52/0.9)]',
   peligro: 'bg-rojo text-white',
   secundario: 'bg-superficie-2 text-texto border-2 border-borde',
   contorno: 'border-2 border-texto/25 bg-superficie text-texto',
@@ -65,7 +65,7 @@ export function Hoja({ abierta, alCerrar, titulo, subtitulo, children, pie }: { 
             role="dialog"
             aria-modal="true"
             aria-label={typeof titulo === 'string' ? titulo : undefined}
-            className="relative flex max-h-[94dvh] flex-col rounded-t-[1.75rem] border-t border-borde bg-fondo shadow-flota"
+            className="relative mx-auto flex max-h-[94dvh] w-full max-w-md flex-col rounded-t-[1.75rem] border-t border-borde bg-fondo shadow-flota"
             initial={{ y: '100%' }}
             animate={{ y: 0 }}
             exit={{ y: '100%' }}
