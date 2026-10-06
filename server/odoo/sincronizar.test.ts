@@ -1,11 +1,11 @@
 /**
- * aplicarLectura (Odoo → TMS) contra PGlite en memoria: lo que pasa con los remitos que ya están en una parada.
+ * aplicarLectura (Odoo → TMS) contra PGlite en memoria: cómo se arman los destinos a partir de los remitos.
  */
 import { eq } from 'drizzle-orm'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { openDatabase, type Database } from '../db/client'
-import { jornadas, paradas, pedidos, planes, vehiculos } from '../db/schema'
-import { aplicarLectura } from './sincronizar'
+import { destinos, jornadas, paradas, pedidos, planes, vehiculos } from '../db/schema'
+import { aplicarLectura, numeroDeCalle } from './sincronizar'
 import type { ContactoOdoo, LecturaOdoo, RemitoOdoo } from './tipos'
 
 let database: Database
@@ -93,6 +93,65 @@ function lectura(remitos: RemitoOdoo[], contactos: ContactoOdoo[]): LecturaOdoo 
 }
 
 const destinoDe = async (odooId: number) => (await database.db.select({ d: pedidos.destinoId }).from(pedidos).where(eq(pedidos.odooId, odooId)))[0].d
+
+describe('el número de la calle', () => {
+  it('es el de la calle, sin el código postal, el piso ni la localidad', () => {
+    expect(numeroDeCalle('URIBURU 531, 1044, Capital Federal')).toBe('531')
+    expect(numeroDeCalle('URIBURU 531 Capital Federal Capital Federal, 1044, Capital Federal')).toBe('531')
+    expect(numeroDeCalle('VALENTIN GOMEZ 3756 - Piso 12, 1191, Capital Federal')).toBe('3756')
+    expect(numeroDeCalle('AV 25 DE MAYO 1234, Quilmes')).toBe('1234')
+    expect(numeroDeCalle('Calle sin número, CABA')).toBeNull()
+  })
+})
+
+describe('destinos', () => {
+  it('el mismo contacto en el mismo número es un solo destino aunque la dirección venga escrita distinto', async () => {
+    const cs = [contacto(3690, 'KIOSCO URIBURU', 'URIBURU 531'), contacto(3853, 'MAIPU SRL', 'MAIPU 7474')]
+    await aplicarLectura(
+      database.db,
+      lectura(
+        [
+          remito(1, 3690, 'URIBURU 531, 1044, Capital Federal'),
+          remito(2, 3690, 'URIBURU 531 Capital Federal Capital Federal, 1044, Capital Federal'),
+          // Otra dirección de verdad del mismo cliente: otro destino.
+          remito(3, 3690, 'BARTOLOME MITRE 2591, 1039, Capital Federal'),
+          remito(4, 3853, 'MAIPU 7474, 1664, TRUJUI'),
+        ],
+        cs,
+      ),
+    )
+    expect(await destinoDe(2)).toBe(await destinoDe(1))
+    expect(await destinoDe(3)).not.toBe(await destinoDe(1))
+    // Una lectura más tarde con la otra forma de escribirla tampoco crea otro.
+    await aplicarLectura(database.db, lectura([remito(5, 3853, 'Maipu 7474 MORENO MORENO MORENO, 1664, MORENO')], cs))
+    expect(await destinoDe(5)).toBe(await destinoDe(4))
+  })
+
+  it('un destino que quedó como "Reparto Propio" (expreso) vuelve a ser del cliente', async () => {
+    const db = database.db
+    // Como lo dejaba la sincronización de antes: el reparto propio tomado por expreso.
+    const [viejo] = await db
+      .insert(destinos)
+      .values({ clave: 'dir:peron 2282, 1044, capital federal', nombre: 'Reparto Propio', direccion: 'PERON 2282, 1044, Capital Federal', esExpreso: true, lat: -34.6, lng: -58.41, geoFuente: 'georef' })
+      .returning()
+    await aplicarLectura(db, lectura([remito(10, 3700, 'PERON 2282, 1044, Capital Federal')], [contacto(3700, 'JI XIAO', 'TTE. GRAL. JUAN DOMINGO PERON 2282', { phone: '11 5555-0000' })]))
+    const [d] = await db.select().from(destinos).where(eq(destinos.id, viejo.id))
+    expect(d).toMatchObject({ nombre: 'JI XIAO', esExpreso: false, odooPartnerId: 3700, telefono: '11 5555-0000', lat: -34.6, geoFuente: 'georef' })
+    expect(await destinoDe(10)).toBe(viejo.id)
+  })
+
+  it('los expresos se siguen juntando por dirección (muchos clientes, un depósito)', async () => {
+    const cs = [contacto(3800, 'JUGUETERÍA SALTA', 'Belgrano 100', { city: 'Salta', zip: '4400' }), contacto(3801, 'LIBRERÍA JUJUY', 'Alvear 50', { city: 'Jujuy', zip: '4600' })]
+    await aplicarLectura(
+      database.db,
+      lectura([remito(20, 3800, 'Av. Sáenz 1200, 1437, CABA', { carrier_id: 400 }), remito(21, 3801, 'Av. Sáenz 1200, 1437, CABA', { carrier_id: 400 })], cs),
+    )
+    const d = await destinoDe(20)
+    expect(await destinoDe(21)).toBe(d)
+    const [fila] = await database.db.select().from(destinos).where(eq(destinos.id, d!))
+    expect(fila).toMatchObject({ esExpreso: true, nombre: 'EXPRESO OLIVA' })
+  })
+})
 
 describe('remitos que ya están en una parada', () => {
   it('uno que no se entregó ayer sigue a Odoo si le corrigen la dirección (la parada de ayer es historia)', async () => {

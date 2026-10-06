@@ -6,17 +6,17 @@
  *
  * El punto de entrega es `direccion_entrega` del remito: para los clientes del interior ya es la
  * dirección del EXPRESO que se lo lleva (no la del cliente). Varios remitos con la misma dirección
- * son un mismo destino y, al rutear, una sola parada.
+ * (o del mismo contacto en el mismo número de calle) son un mismo destino y, al rutear, una sola parada.
  *
  * Cada remito se clasifica por su transportista (shared/alcance.ts): reparto propio, expreso, retiro o
  * sin transportista. Los retiros no entran al mapa de Planificar.
  */
-import { and, eq, inArray, isNotNull, isNull, sql } from 'drizzle-orm'
+import { and, asc, eq, inArray, isNotNull, isNull, sql } from 'drizzle-orm'
 import type { Db } from '../db/client'
 import { destinos, jornadas, pedidos, sincronizaciones, transportistas, vehiculos, type EstadoPedido } from '../db/schema'
 import type { Logger } from '../log'
 import { normalizarClave, partirDireccion } from '../geo/geocodificador'
-import { clasificarEntrega, fueraDeZona, RX_RETIRO } from '../../shared/alcance'
+import { clasificarEntrega, esRepartoPropio, fueraDeZona, RX_RETIRO } from '../../shared/alcance'
 import { leerZona } from '../zona'
 import type { ContactoOdoo, LecturaOdoo, OdooTms, RemitoOdoo } from './tipos'
 
@@ -146,8 +146,6 @@ export async function aplicarLectura(db: Db, l: LecturaOdoo): Promise<ResumenSyn
     if (!direccion) direccion = direccionDeContacto(cliente)
     if (!direccion) return null
     const clave = `dir:${normalizarClave(direccion)}`
-    const hit = cacheDestino.get(clave)
-    if (hit) return hit
 
     // ¿Es el depósito de un expreso? El remito va por un expreso (no por el reparto propio ni es un
     // retiro) y la dirección de entrega no es la del cliente (o coincide con la del transportista).
@@ -156,15 +154,50 @@ export async function aplicarLectura(db: Db, l: LecturaOdoo): Promise<ResumenSyn
     const dirNorm = normalizarClave(direccion)
     const esExpreso =
       !!expreso && (dirNorm === direccionTransportista.get(r.carrier_id!) || (dirCliente !== '' && !dirNorm.startsWith(normalizarClave(texto(cliente?.street)))))
-    const p = partirDireccion(direccion)
     const nombre = esExpreso ? expreso! : texto(cliente?.display_name ?? cliente?.name) || direccion
-    const conCoordenadas = cliente?.lat && cliente.lng && !esExpreso ? { lat: cliente.lat, lng: cliente.lng, geoFuente: 'odoo', geoPrecision: 'exacta' } : {}
 
-    const [ya] = await db.select({ id: destinos.id }).from(destinos).where(eq(destinos.clave, clave))
-    if (ya) {
-      cacheDestino.set(clave, ya.id)
-      return ya.id
+    // El destino es el contacto de entrega (SPEC §3): la misma dirección escrita distinto en dos remitos ("URIBURU
+    // 531, 1044, Capital Federal" / "URIBURU 531 Capital Federal…") es el mismo lugar. Se reconoce por el contacto y
+    // el número de la calle; dos direcciones de verdad distintas del mismo contacto (otro número) siguen separadas.
+    // Los expresos se juntan por dirección (muchos clientes, un depósito).
+    const numero = !esExpreso && cliente ? numeroDeCalle(direccion) : null
+    const claveContacto = numero ? `c:${cliente!.id}:${numero}` : null
+    if (claveContacto) {
+      const hit = cacheDestino.get(claveContacto)
+      if (hit) return hit
+      const suyos = await db
+        .select({ id: destinos.id, direccion: destinos.direccion })
+        .from(destinos)
+        .where(and(eq(destinos.odooPartnerId, cliente!.id), eq(destinos.esExpreso, false)))
+        .orderBy(asc(destinos.id))
+      const mismo = suyos.find((d) => numeroDeCalle(d.direccion) === numero)
+      if (mismo) {
+        cacheDestino.set(claveContacto, mismo.id)
+        return mismo.id
+      }
     }
+    const recordar = (id: number) => {
+      cacheDestino.set(clave, id)
+      if (claveContacto) cacheDestino.set(claveContacto, id)
+      return id
+    }
+    const hit = cacheDestino.get(clave)
+    if (hit) return recordar(hit)
+
+    const [ya] = await db.select({ id: destinos.id, esExpreso: destinos.esExpreso, nombre: destinos.nombre }).from(destinos).where(eq(destinos.clave, clave))
+    if (ya) {
+      // Antes el reparto propio se tomaba por expreso y el destino quedaba con el nombre "Reparto Propio" y sin su
+      // contacto: se arregla con los datos del cliente (el punto, si ya se ubicó, no se toca).
+      if (ya.esExpreso && !esExpreso && esRepartoPropio(ya.nombre)) {
+        await db
+          .update(destinos)
+          .set({ esExpreso: false, nombre, odooPartnerId: cliente?.id ?? null, telefono: cliente?.phone ?? null, actualizado: new Date() })
+          .where(eq(destinos.id, ya.id))
+      }
+      return recordar(ya.id)
+    }
+    const p = partirDireccion(direccion)
+    const conCoordenadas = cliente?.lat && cliente.lng && !esExpreso ? { lat: cliente.lat, lng: cliente.lng, geoFuente: 'odoo', geoPrecision: 'exacta' } : {}
     const [nuevo] = await db
       .insert(destinos)
       .values({
@@ -182,8 +215,7 @@ export async function aplicarLectura(db: Db, l: LecturaOdoo): Promise<ResumenSyn
       })
       .returning({ id: destinos.id })
     destinosNuevos++
-    cacheDestino.set(clave, nuevo.id)
-    return nuevo.id
+    return recordar(nuevo.id)
   }
 
   // Las citaciones que escribió el propio TMS (jornadas del planificador, también las que se sacaron del plan y
@@ -255,6 +287,16 @@ export async function aplicarLectura(db: Db, l: LecturaOdoo): Promise<ResumenSyn
     pendientes,
     ms: 0,
   }
+}
+
+/**
+ * El número de la calle de una dirección ("URIBURU 531, 1044, Capital Federal" → "531"): el último número de dos o
+ * más cifras antes de la primera coma, sin piso ni departamento. null si no tiene (no se puede comparar).
+ */
+export function numeroDeCalle(direccion: string): string | null {
+  const calle = normalizarClave(direccion.split(',')[0] ?? '').split(/\s(?:piso|dto|depto|dpto|departamento|of|oficina|local|lote|timbre|pb)\b/)[0]
+  const numeros = calle.match(/\b\d{2,6}\b/g)
+  return numeros ? numeros[numeros.length - 1] : null
 }
 
 /** Destinos sin punto: los geocodifica de a uno (los proveedores limitan la velocidad). */
