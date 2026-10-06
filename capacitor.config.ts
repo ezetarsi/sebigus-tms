@@ -11,8 +11,9 @@ import type { CapacitorConfig } from '@capacitor/cli'
  *  - Rastreo (plugin propio, Kotlin): GPS en segundo plano con un servicio en primer plano y
  *    FusedLocationProvider; guarda las posiciones en el teléfono y las manda en lotes con el token
  *    del dispositivo aunque el WebView esté dormido. Ver android/app/src/main/java/ar/com/sebigus/tms.
- *  - Cámara: el <input type="file" capture="environment"> de la web abre la cámara (lo resuelve el
- *    WebView de Capacitor con su FileProvider; el permiso de cámara está en el manifiesto).
+ *  - Cámara: el <input type="file" capture="environment"> de la web abre la app de cámara del
+ *    teléfono (lo resuelve el WebView de Capacitor con su FileProvider). El manifiesto declara la
+ *    consulta de IMAGE_CAPTURE (Android 11+) y NO el permiso CAMERA, que no hace falta.
  *
  * Compilar: bash scripts/android-build.sh (APK debug; release si está la keystore en C:\tms-keys).
  */
