@@ -20,7 +20,9 @@ export async function crearEntorno() {
   const database = await openDatabase({ pgliteDir: null })
   const config = loadConfig({ ARCHIVOS_DIR: archivosDir, ODOO_MODO: 'apagado' })
   const bus = new Bus()
-  const ctx: Contexto = { database, config, log: silentLogger, bus, odoo: new OdooApagado(), geocodificador: { geocodificar: async () => null }, motor: new MotorDistancia() }
+  // "Hoy" es el día del plan sembrado: el código de la jornada vence al cerrar ese día.
+  const ahora = () => new Date(a(12 * 60))
+  const ctx: Contexto = { database, config, log: silentLogger, bus, odoo: new OdooApagado(), geocodificador: { geocodificar: async () => null }, motor: new MotorDistancia(), ahora }
   const app = crearApp(ctx)
   const eventos: EventoBus[] = []
   bus.escuchar(['*'], (e) => eventos.push(e))

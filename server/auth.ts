@@ -5,12 +5,14 @@
 import { createHash, randomBytes, randomInt } from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
-import { and, eq, gt, inArray, isNotNull, lt } from 'drizzle-orm'
+import { getConnInfo } from '@hono/node-server/conninfo'
+import { and, eq, gt, gte, inArray, isNotNull, lt, ne } from 'drizzle-orm'
 import type { Context, Hono, MiddlewareHandler } from 'hono'
 import { deleteCookie, getCookie, setCookie } from 'hono/cookie'
 import { z } from 'zod'
+import { fechaBA } from '../shared/tiempo'
 import type { Db } from './db/client'
-import { dispositivos, jornadas, sesiones, usuarios, type Rol } from './db/schema'
+import { dispositivos, jornadas, planes, sesiones, usuarios, type Rol } from './db/schema'
 import type { AppEnv, Contexto, UsuarioSesion } from './contexto'
 import { getDummyHash, hashPassword, verifyPassword } from './passwords'
 
@@ -64,7 +66,8 @@ export async function sembrarUsuarios(db: Db, dataDir: string): Promise<string |
   return archivo
 }
 
-async function usuarioDeCookie(db: Db, token: string | undefined): Promise<UsuarioSesion | null> {
+/** El usuario de la sesión de esa cookie, si sigue vigente (no venció, no se cerró y el usuario está activo). */
+export async function usuarioDeCookie(db: Db, token: string | undefined): Promise<UsuarioSesion | null> {
   if (!token) return null
   const [fila] = await db
     .select({ id: usuarios.id, usuario: usuarios.usuario, nombre: usuarios.nombre, rol: usuarios.rol, tema: usuarios.tema, activo: usuarios.activo })
@@ -128,40 +131,75 @@ export async function nuevoCodigoJornada(db: Db): Promise<string> {
   throw new Error('No pude generar un código de jornada único')
 }
 
+/**
+ * Freno de la fuerza bruta: 10 intentos fallidos por clave (IP, usuario) cada 15 minutos.
+ *
+ * El intento se reserva ANTES del primer await (de forma sincrónica): si se contara recién al
+ * fallar, todos los pedidos que llegan juntos pasarían el control antes de que alguno sume, y una
+ * ráfaga en paralelo probaría cientos de contraseñas o códigos. Si sale bien, se devuelve.
+ */
+export const FRENO = { maximo: 10, ventanaMs: 15 * 60_000 }
 const intentos = new Map<string, { n: number; desde: number }>()
-/** Frena la fuerza bruta: 10 intentos fallidos por IP cada 15 minutos. */
-function limitar(clave: string): boolean {
-  const ahora = Date.now()
-  const r = intentos.get(clave)
-  if (!r || ahora - r.desde > 15 * 60_000) {
-    intentos.set(clave, { n: 0, desde: ahora })
-    return true
-  }
-  return r.n < 10
-}
-function fallo(clave: string) {
-  const r = intentos.get(clave)
-  if (r) r.n++
+let podadoEn = 0
+
+function podar(ahora: number) {
+  if (ahora - podadoEn < 60_000) return
+  podadoEn = ahora
+  for (const [clave, r] of intentos) if (ahora - r.desde > FRENO.ventanaMs) intentos.delete(clave)
 }
 
-function ipDe(c: Context<AppEnv>): string {
-  return c.req.header('x-real-ip') ?? c.req.header('x-forwarded-for')?.split(',')[0]?.trim() ?? 'local'
+/** Reserva un intento. false = ya se pasó del límite: contestar 429 sin mirar nada. */
+export function reservarIntento(clave: string, ahora = Date.now()): boolean {
+  podar(ahora)
+  let r = intentos.get(clave)
+  if (!r || ahora - r.desde > FRENO.ventanaMs) {
+    r = { n: 0, desde: ahora }
+    intentos.set(clave, r)
+  }
+  if (r.n >= FRENO.maximo) return false
+  r.n++
+  return true
 }
+
+/** El intento reservado no fue un fallo (entró bien, o el pedido venía mal armado): no cuenta. */
+function devolverIntento(clave: string) {
+  const r = intentos.get(clave)
+  if (r && r.n > 0) r.n--
+}
+
+/**
+ * La IP de quien pide. En producción la pone nginx en X-Real-IP ($remote_addr: el cliente no la
+ * puede falsificar). X-Forwarded-For NO se mira: el cliente le agrega lo que quiera y así cambiaría
+ * de "IP" en cada intento. Sin nginx adelante (desarrollo), la del socket.
+ */
+export function ipDe(c: Context<AppEnv>): string {
+  const real = c.req.header('x-real-ip')?.trim()
+  if (real) return real
+  try {
+    return getConnInfo(c).remote.address ?? 'local'
+  } catch {
+    return 'local'
+  }
+}
+
+const DEMASIADOS = 'Demasiados intentos. Esperá unos minutos.'
 
 export function registrarAuth(app: Hono<AppEnv>, ctx: Contexto): void {
   const db = ctx.database.db
 
   app.post('/api/auth/ingresar', async (c) => {
     const ip = ipDe(c)
-    if (!limitar(`u:${ip}`)) return c.json({ error: 'Demasiados intentos. Esperá unos minutos.' }, 429)
+    const clave = `u:${ip}`
+    if (!reservarIntento(clave)) return c.json({ error: DEMASIADOS }, 429)
     const body = z.object({ usuario: z.string().min(1).max(80), contrasena: z.string().min(1).max(200) }).safeParse(await c.req.json().catch(() => null))
-    if (!body.success) return c.json({ error: 'Completá usuario y contraseña.' }, 400)
+    if (!body.success) {
+      devolverIntento(clave)
+      return c.json({ error: 'Completá usuario y contraseña.' }, 400)
+    }
     const [u] = await db.select().from(usuarios).where(eq(usuarios.usuario, body.data.usuario.trim().toLowerCase()))
     const ok = await verifyPassword(body.data.contrasena, u?.hash ?? (await getDummyHash()))
-    if (!u || !ok || !u.activo) {
-      fallo(`u:${ip}`)
-      return c.json({ error: 'Usuario o contraseña incorrectos.' }, 401)
-    }
+    if (!u || !ok || !u.activo) return c.json({ error: 'Usuario o contraseña incorrectos.' }, 401)
+    devolverIntento(clave)
     const token = nuevoToken()
     await db.insert(sesiones).values({
       tokenHash: hashToken(token),
@@ -203,30 +241,57 @@ export function registrarAuth(app: Hono<AppEnv>, ctx: Contexto): void {
     return c.json({ ok: true })
   })
 
+  /**
+   * Cambiar la propia contraseña. La actual pasa por el mismo freno que el ingreso (con una sesión
+   * robada no se la puede adivinar sin límite) y, si cambia, se cierran todas las otras sesiones de
+   * esa persona: quien tuviera una cookie robada se queda afuera.
+   */
   app.put('/api/auth/contrasena', requiereUsuario, async (c) => {
-    const body = z.object({ actual: z.string().min(1), nueva: z.string().min(8).max(200) }).safeParse(await c.req.json().catch(() => null))
-    if (!body.success) return c.json({ error: 'La nueva contraseña tiene que tener al menos 8 caracteres.' }, 400)
     const yo = c.get('usuario')!
+    const clave = `contrasena:${yo.id}`
+    if (!reservarIntento(clave)) return c.json({ error: DEMASIADOS }, 429)
+    const body = z.object({ actual: z.string().min(1), nueva: z.string().min(8).max(200) }).safeParse(await c.req.json().catch(() => null))
+    if (!body.success) {
+      devolverIntento(clave)
+      return c.json({ error: 'La nueva contraseña tiene que tener al menos 8 caracteres.' }, 400)
+    }
     const [u] = await db.select().from(usuarios).where(eq(usuarios.id, yo.id))
     if (!u || !(await verifyPassword(body.data.actual, u.hash))) return c.json({ error: 'La contraseña actual no es correcta.' }, 400)
+    devolverIntento(clave)
     await db.update(usuarios).set({ hash: await hashPassword(body.data.nueva) }).where(eq(usuarios.id, yo.id))
+    const esta = hashToken(getCookie(c, COOKIE) ?? '')
+    await db.delete(sesiones).where(and(eq(sesiones.usuarioId, yo.id), ne(sesiones.tokenHash, esta)))
     return c.json({ ok: true })
   })
 
-  /** El chofer entra con el código de 6 dígitos de su jornada y recibe un token para su dispositivo. */
+  /**
+   * El chofer entra con el código de 6 dígitos de su jornada y recibe un token para su dispositivo.
+   * El código vence al cerrar el día del plan: sirve para las jornadas confirmadas o en curso de hoy
+   * (o de un plan ya confirmado para más adelante), nunca para las de días que ya pasaron.
+   */
   app.post('/api/chofer/ingresar', async (c) => {
-    const ip = ipDe(c)
-    if (!limitar(`c:${ip}`)) return c.json({ error: 'Demasiados intentos. Esperá unos minutos.' }, 429)
+    const clave = `c:${ipDe(c)}`
+    if (!reservarIntento(clave)) return c.json({ error: DEMASIADOS }, 429)
     const body = z.object({ codigo: z.string().regex(/^\d{6}$/), nombre: z.string().max(80).optional() }).safeParse(await c.req.json().catch(() => null))
-    if (!body.success) return c.json({ error: 'El código tiene 6 números.' }, 400)
+    if (!body.success) {
+      devolverIntento(clave)
+      return c.json({ error: 'El código tiene 6 números.' }, 400)
+    }
+    const hoy = fechaBA(ctx.ahora?.() ?? new Date())
     const [j] = await db
       .select({ id: jornadas.id, estado: jornadas.estado })
       .from(jornadas)
-      .where(and(eq(jornadas.codigo, body.data.codigo), isNotNull(jornadas.codigo), inArray(jornadas.estado, ['confirmada', 'en_curso'])))
-    if (!j) {
-      fallo(`c:${ip}`)
-      return c.json({ error: 'No encontré una jornada confirmada con ese código.' }, 404)
-    }
+      .innerJoin(planes, eq(planes.id, jornadas.planId))
+      .where(
+        and(
+          eq(jornadas.codigo, body.data.codigo),
+          isNotNull(jornadas.codigo),
+          inArray(jornadas.estado, ['confirmada', 'en_curso']),
+          gte(planes.fecha, hoy),
+        ),
+      )
+    if (!j) return c.json({ error: 'No encontré una jornada confirmada de hoy con ese código.' }, 404)
+    devolverIntento(clave)
     const token = nuevoToken()
     await db.insert(dispositivos).values({
       tokenHash: hashToken(token),

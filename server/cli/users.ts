@@ -2,7 +2,7 @@
  * Usuarios desde la consola:
  *   npm run users -- listar
  *   npm run users -- crear <usuario> "<Nombre>" <admin|analista|monitor>   (imprime la contraseña)
- *   npm run users -- contrasena <usuario>                                  (genera una nueva)
+ *   npm run users -- contrasena <usuario>                                  (genera una nueva y cierra sus sesiones)
  *   npm run users -- desactivar <usuario>
  * Con la base embebida (PGlite) el servidor tiene que estar frenado.
  */
@@ -11,7 +11,7 @@ import { contrasenaAlAzar, crearUsuario } from '../auth'
 import { loadConfig } from '../config'
 import { acquireDataLock } from '../datalock'
 import { openDatabase } from '../db/client'
-import { usuarios, type Rol } from '../db/schema'
+import { sesiones, usuarios, type Rol } from '../db/schema'
 import { loadDotEnv } from '../env'
 import { hashPassword } from '../passwords'
 import path from 'node:path'
@@ -34,7 +34,9 @@ try {
     const contrasena = contrasenaAlAzar()
     const r = await db.update(usuarios).set({ hash: await hashPassword(contrasena) }).where(eq(usuarios.usuario, args[0] ?? '')).returning()
     if (!r.length) throw new Error(`No existe ${args[0]}`)
-    console.log(`Nueva contraseña de ${args[0]}: ${contrasena}`)
+    // Es lo que se usa cuando se sospecha que le robaron la cuenta: las sesiones abiertas se cierran todas.
+    await db.delete(sesiones).where(eq(sesiones.usuarioId, r[0].id))
+    console.log(`Nueva contraseña de ${args[0]}: ${contrasena} (se cerraron sus sesiones abiertas)`)
   } else if (cmd === 'desactivar') {
     const r = await db.update(usuarios).set({ activo: false }).where(eq(usuarios.usuario, args[0] ?? '')).returning()
     if (!r.length) throw new Error(`No existe ${args[0]}`)

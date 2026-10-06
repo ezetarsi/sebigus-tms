@@ -30,4 +30,6 @@ export type Contexto = {
   odoo: OdooTms
   geocodificador: Geocodificador
   motor: MotorRuteo
+  /** Reloj (los tests fijan el día del plan); si no está, la hora de verdad. */
+  ahora?: () => Date
 }
