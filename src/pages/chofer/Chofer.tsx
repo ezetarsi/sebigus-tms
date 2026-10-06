@@ -12,14 +12,14 @@ import { useCallback, useEffect, useMemo, useState } from 'react'
 import { AnimatePresence, motion } from 'motion/react'
 import { cn } from '@/lib/cn'
 import { entero, pesos } from '@/lib/formato'
-import { duracion, fechaBA, hhmm } from '@shared/tiempo'
+import { duracion, hhmm } from '@shared/tiempo'
 import { estaCerrada, metrosEntre, type MiJornada, type OpChofer, type ParadaChofer } from '@shared/chofer'
 import { guardar, leer } from './almacen'
 import { cola, pausaDe, rechazadasDeVerdad, useCola, type EstadoCola } from './cola'
 import { esSinConexion, esSinSesion, guardarSesion, leerSesion, nuevoId, pedir, type Sesion } from './conexion'
-import { aplicarOp, enEspera, fusionar, numeroDe, paradaActual, progreso, rastreoActivo, todasLasParadas, vuelveACargar } from './estado'
+import { aplicarOp, enEspera, fusionar, hastaDeJornada, numeroDe, paradaActual, progreso, rastreoActivo, todasLasParadas, vuelveACargar } from './estado'
 import { HojaEntrega, HojaGastos, HojaNoPude } from './Formularios'
-import { useGps, usePuntosSinMandar } from './gps'
+import { avisoDelRastreo, useGps, usePuntosSinMandar } from './gps'
 import { ChipEnvio, HojaMenu, HojaParadas, HojaPendientes } from './Listas'
 import { MapaRuta } from './MapaRuta'
 import { esNativo, Rastreo } from './nativo'
@@ -198,7 +198,8 @@ function PantallaJornada({ sesion, oscuro, alternarTema, alVencer, alSalir }: { 
 
   const pendientes = useMemo(() => c.items.filter((i) => i.jornadaId === sesion.jornadaId).map((i) => i.op), [c.items, sesion.jornadaId])
   const j = useMemo(() => (base ? fusionar(base, pendientes) : null), [base, pendientes])
-  const gps = useGps(rastreoActivo(j, pendientes, fechaBA(new Date(ahora))), sesion)
+  // Mide con la jornada en curso hasta el cierre de su día (la misma hora que el tope del servicio nativo).
+  const gps = useGps(rastreoActivo(j, pendientes, ahora), sesion, j?.fecha)
   const noGuardadas = rechazadasDeVerdad(c).length
 
   // Confirmación corta sobre el mapa (no tapa ningún botón ni se puede tocar sin querer).
@@ -310,7 +311,14 @@ function PantallaJornada({ sesion, oscuro, alternarTema, alVencer, alSalir }: { 
             Logística no recibió {noGuardadas === 1 ? '1 cosa que marcaste' : `${noGuardadas} cosas que marcaste`}. Tocá para ver qué pasó.
           </button>
         )}
-        {gps.error && j.estado === 'en_curso' && <div className="mt-2 rounded-lg bg-naranja/15 px-3 py-1.5 text-sm font-semibold text-naranja">{gps.error}</div>}
+        {/* Cerró el día sin el Terminé: el GPS ya no mide (ni el de la web ni el de la app). */}
+        {j.estado === 'en_curso' && ahora >= hastaDeJornada(j.fecha) ? (
+          <div className="mt-2 rounded-lg bg-naranja/15 px-3 py-1.5 text-sm font-semibold text-naranja">{avisoDelRastreo({ permiso: 'concedido', fin: 'fin_del_dia' })?.texto}</div>
+        ) : gps.error && j.estado === 'en_curso' && (gps.arreglar ? (
+          <button type="button" onClick={gps.arreglar.hacer} className="mt-2 block w-full rounded-lg bg-naranja/15 px-3 py-1.5 text-left text-sm font-semibold text-naranja">
+            {gps.error} <span className="underline">{gps.arreglar.boton}</span>
+          </button>
+        ) : <div className="mt-2 rounded-lg bg-naranja/15 px-3 py-1.5 text-sm font-semibold text-naranja">{gps.error}</div>)}
       </header>
 
       {/* Mapa */}

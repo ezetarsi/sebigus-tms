@@ -11,13 +11,16 @@
  *   POST /api/chofer/posiciones                  { posiciones: [{ ts, lat, lng, precision?, velocidad?, rumbo?, bateria? }] }
  *   POST /api/chofer/terminar                    { id, ts, lat?, lng? }
  *   POST /api/chofer/latido                      { ts, bateria?, cargando?, red?, gps?, primerPlano?, app?, version? } cada ~60 s
+ *                                                → { ok, servidor, estado } (la app Android se apaga sola si la jornada terminó)
  *
  * `id` lo genera el teléfono (idempotencia) y `ts` es la hora del teléfono en milisegundos.
  */
+import { eq } from 'drizzle-orm'
 import type { Context, Hono } from 'hono'
 import { bodyLimit } from 'hono/body-limit'
 import { z } from 'zod'
 import { requiereChofer } from '../auth'
+import { jornadas } from '../db/schema'
 import type { AppEnv, Contexto } from '../contexto'
 import { ErrorChofer, MAX_FOTO_BYTES } from './fotos'
 import { cargarMiJornada, guardarLatido, guardarPosiciones, procesarOperacion, type OpServidor } from './servicio'
@@ -137,7 +140,10 @@ export function registrarChofer(app: Hono<AppEnv>, ctx: Contexto): void {
   app.post('/api/chofer/latido', requiereChofer(), async (c) => {
     const r = latido.safeParse(await c.req.json().catch(() => null))
     if (!r.success) return c.json({ error: 'Latido inválido', detalle: r.error.issues.slice(0, 5) }, 400)
-    await guardarLatido(ctx, c.get('chofer')!.jornadaId, r.data)
-    return c.json({ ok: true, servidor: Date.now() })
+    const jornadaId = c.get('chofer')!.jornadaId
+    await guardarLatido(ctx, jornadaId, r.data)
+    // El estado de la jornada: el GPS de la app Android se apaga solo si ya terminó (p. ej. desde otro teléfono).
+    const [j] = await db.select({ estado: jornadas.estado }).from(jornadas).where(eq(jornadas.id, jornadaId))
+    return c.json({ ok: true, servidor: Date.now(), estado: j?.estado ?? null })
   })
 }

@@ -19,28 +19,46 @@ export function esNativo(): boolean {
   }
 }
 
+/**
+ * Por qué el GPS nativo dejó de registrar: Terminé, el token del dispositivo venció (401), cerró el día
+ * de la jornada sin que nadie tocara Terminé, o el servidor dice que la jornada ya terminó.
+ */
+export type FinRastreo = 'terminada' | 'codigo_vencido' | 'fin_del_dia' | 'cerrada'
+
 export type EstadoRastreo = {
   activo: boolean
-  /** Posiciones guardadas en el teléfono que todavía no se mandaron. */
+  /** Posiciones guardadas en el teléfono que todavía no se mandaron (de esta jornada o de una anterior). */
   pendientes: number
   ultimoEnvio: number | null
   ultimaPosicion: PosicionChofer | null
-  permiso: 'concedido' | 'denegado' | 'preguntar'
+  permiso: PermisoUbicacion
+  fin: FinRastreo | null
 }
+
+/**
+ * concedido: ubicación precisa. aproximada: el chofer eligió "aproximada" (Android 12+) y los puntos no
+ * sirven. denegado: Android ya no muestra el diálogo (hay que ir a Ajustes). preguntar: todavía no.
+ */
+export type PermisoUbicacion = 'concedido' | 'aproximada' | 'denegado' | 'preguntar'
 
 export interface RastreoPlugin {
   /** Pide permiso de ubicación (y de notificaciones, para el aviso fijo del servicio). */
-  pedirPermisos(): Promise<{ ubicacion: 'concedido' | 'denegado' | 'preguntar' }>
-  iniciar(opciones: { api: string; token: string; jornadaId: number; intervaloSeg?: number }): Promise<EstadoRastreo>
+  pedirPermisos(): Promise<{ ubicacion: PermisoUbicacion }>
+  /** `hasta`: ms en que deja de registrar solo (el cierre del día de la jornada). */
+  iniciar(opciones: { api: string; token: string; jornadaId: number; intervaloSeg?: number; hasta?: number }): Promise<EstadoRastreo>
   /**
-   * Deja de medir. Lo que quedó guardado en el teléfono (sin señal) lo tiene que terminar de mandar el
-   * servicio por su cuenta: la web lo llama apenas el chofer toca Terminé o sale, sin esperar señal.
+   * Deja de medir. Lo que quedó en el teléfono se manda igual (ya, o cuando vuelva la señal, aunque la
+   * app esté cerrada): la web lo llama apenas el chofer toca Terminé o sale, sin esperar señal.
    */
   detener(): Promise<EstadoRastreo>
   estado(): Promise<EstadoRastreo>
   /** Manda ya lo pendiente (al recuperar señal). */
   enviarAhora(): Promise<EstadoRastreo>
+  /** Los ajustes de la app, para dar el permiso que Android ya no pregunta (o la ubicación precisa). */
+  abrirAjustes(): Promise<void>
   addListener(evento: 'posicion', fn: (p: PosicionChofer) => void): Promise<PluginListenerHandle>
+  /** Al volver a la app (p. ej. de Ajustes): si dio el permiso, el GPS ya arrancó. */
+  addListener(evento: 'estado', fn: (e: EstadoRastreo) => void): Promise<PluginListenerHandle>
 }
 
 export const Rastreo = registerPlugin<RastreoPlugin>('Rastreo')

@@ -419,6 +419,13 @@ export async function guardarPosiciones(ctx: Contexto, jornadaId: number, lote: 
   }
   // Al seguimiento automático (geocercas, estados, ETA en vivo).
   if (filas.length) seguimiento(ctx).posiciones(jornadaId, filas.map((f) => ({ ...f, ts: f.ts.getTime(), recibido: f.recibido.getTime() })))
+  // Puntos que quedaron en el teléfono sin señal y llegan después de "terminar" (la app Android los
+  // manda en segundo plano cuando vuelve la red): los km del GPS de lo real se rehacen, igual que con
+  // las operaciones que llegan tarde.
+  if (filas.length) {
+    const [j] = await db.select({ estado: jornadas.estado, finReal: jornadas.finReal }).from(jornadas).where(eq(jornadas.id, jornadaId))
+    if (j?.estado === 'terminada' && filas.some((f) => !j.finReal || f.ts <= j.finReal)) await recalcularReal(db, jornadaId)
+  }
   return { recibidas: lote.length, nuevas: filas.length }
 }
 

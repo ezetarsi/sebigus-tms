@@ -38,7 +38,8 @@ echo "› Web (vite build) con la API ${VITE_API_CHOFER:-https://tms.sebigus.com
 VITE_API_CHOFER="${VITE_API_CHOFER:-https://tms.sebigus.com.ar}" npx vite build --logLevel warn
 
 echo "› Capacitor: copio la web y la configuración…"
-npx cap sync android
+# El APK debug puede hablar con un servidor de desarrollo por http (contenido mixto; ver capacitor.config.ts).
+RUTAS_SEBIGUS_DEBUG="$([ "$TIPO" = debug ] && echo 1 || echo 0)" npx cap sync android
 
 cd android
 # En este Windows el JDK no logra crear sus sockets locales (AF_UNIX) en la carpeta temporal del usuario y
