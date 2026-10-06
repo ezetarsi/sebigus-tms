@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { codigoRequisito, cumpleRequisitos, habilidadesDeducidas, habilidadesVehiculo, normalizarRequisitos, requisitoSinEfecto } from './requisitos'
+import { codigoRequisito, cumpleRequisitos, requisitosQueFaltan, habilidadesDeducidas, habilidadesVehiculo, normalizarRequisitos, requisitoSinEfecto } from './requisitos'
 
 describe('codigoRequisito (el mismo código en Destinos y en Flota)', () => {
   it('"Entra a …" queda como en Flota', () => {
@@ -17,6 +17,12 @@ describe('codigoRequisito (el mismo código en Destinos y en Flota)', () => {
   it('lo que pide el destino lo cumple el vehículo que tiene lo mismo escrito igual', () => {
     expect(cumpleRequisitos([codigoRequisito('Entra a Once')], [codigoRequisito('Entra a Once')])).toBe(true)
     expect(cumpleRequisitos([codigoRequisito('Entra a Once')], ['entra_once'])).toBe(true)
+  })
+
+  it('requisitosQueFaltan dice cuáles no cumple: los "no_" que tiene y los demás que no tiene', () => {
+    expect(requisitosQueFaltan(['no_semi', 'entra_caba', 'rampa'], ['semi', 'entra_caba'])).toEqual(['no_semi', 'rampa'])
+    expect(requisitosQueFaltan(['no_semi'], ['entra_caba'])).toEqual([])
+    expect(requisitosQueFaltan([], ['semi'])).toEqual([])
   })
 })
 

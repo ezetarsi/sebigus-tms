@@ -56,9 +56,14 @@ export function nombreRequisito(codigo: string): string {
   return t.charAt(0).toUpperCase() + t.slice(1)
 }
 
+/** Lo que pide una parada y un vehículo con estas habilidades no cumple (vacío: puede ir). */
+export function requisitosQueFaltan(requiere: readonly string[], habilidades: readonly string[]): string[] {
+  return requiere.filter((r) => (r.startsWith('no_') ? habilidades.includes(r.slice(3)) : !habilidades.includes(r)))
+}
+
 /** ¿Un vehículo con estas habilidades puede ir a una parada que requiere esto? */
 export function cumpleRequisitos(requiere: readonly string[], habilidades: readonly string[]): boolean {
-  return requiere.every((r) => (r.startsWith('no_') ? !habilidades.includes(r.slice(3)) : habilidades.includes(r)))
+  return requisitosQueFaltan(requiere, habilidades).length === 0
 }
 
 /** "Semi", "SEMIRREMOLQUE", "Camion Logincor SEMI" (y no "seminuevo"). */
