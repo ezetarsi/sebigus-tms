@@ -452,7 +452,7 @@ export async function guardarLatido(
 
 /** Recalcula lo real de la jornada (tiempo pago, extra con el redondeo, entregas, km del GPS) y lo guarda. */
 export async function recalcularReal(db: Executor, jornadaId: number, ahora = new Date()): Promise<JornadaReal | null> {
-  const [f] = await db.select({ j: jornadas, fecha: planes.fecha }).from(jornadas).innerJoin(planes, eq(planes.id, jornadas.planId)).where(eq(jornadas.id, jornadaId))
+  const [f] = await db.select({ j: jornadas, fecha: planes.fecha, depositoId: planes.depositoId }).from(jornadas).innerJoin(planes, eq(planes.id, jornadas.planId)).where(eq(jornadas.id, jornadaId))
   if (!f) return null
   const { j } = f
   const ps = await db
@@ -489,7 +489,7 @@ export async function recalcularReal(db: Executor, jornadaId: number, ahora = ne
       paradas: ps.map((p) => ({ ...p, bultos: Number(p.bultos) })),
       gastos: gs,
       // Una sola traza aunque hayan mandado dos celulares (ver trazaUnica).
-      metrosGps: metrosRecorridos(trazaUnica(pos.map((p) => ({ ...p, ts: p.ts.getTime() })), []).puntos),
+      metrosGps: metrosRecorridos(trazaUnica(pos.map((p) => ({ ...p, ts: p.ts.getTime() })), [], { deposito: await depositoDelPlan(db, f.depositoId) }).puntos),
       plan: j.plan ? { pagoMin: j.plan.pagoMin, extraPagaMin: j.plan.extraPagaMin, regresoNoPagoMin: j.plan.regresoNoPagoMin } : null,
     },
     ahora,

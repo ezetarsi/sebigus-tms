@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { AJUSTES_SEGUIMIENTO, analizarRecorrido, calcularEtaVivo, factoresSugeridos, kmLimpios, pendientesEta, type EntradaAnalisis, type LatidoGps, type NodoEta, type ParadaSeguimiento, type PuntoGps } from './seguimiento'
+import { AJUSTES_SEGUIMIENTO, analizarRecorrido, calcularEtaVivo, factoresSugeridos, kmLimpios, pendientesEta, trazaUnica, type EntradaAnalisis, type LatidoGps, type NodoEta, type ParadaSeguimiento, type PuntoGps } from './seguimiento'
 
 const FECHA = '2026-10-01'
 /** ms de un minuto del día del plan (Buenos Aires). */
@@ -339,6 +339,62 @@ describe('dos celulares en la misma jornada', () => {
     expect(r.ultimoLatido?.bateria).toBe(85)
     // El hueco de 3 minutos del celular del camión no es "GPS apagado" por el latido del otro.
     expect(r.hitos.some((h) => h.tipo === 'gps_apagado')).toBe(false)
+  })
+
+  /** El celular olvidado en el depósito (un punto cada 30 s) desde `desde` hasta `hasta`. */
+  const enElDeposito = (desde: number, hasta: number, id = 'b') => {
+    const ps: PuntoGps[] = []
+    for (let ts = desde; ts <= hasta; ts += 30_000) ps.push({ ts, lat: DEP.lat + 0.00005, lng: DEP.lng, velocidad: 0, precision: 12, dispositivo: id })
+    return ps
+  }
+
+  it('un punto con ruido del olvidado mientras el camión está parado en un cliente no cambia la traza', () => {
+    // El camión pasa 40 min en A; a los 20, el del depósito manda UN punto a 250 m (precisión 30).
+    const v = new Viaje(T(420), DEP).quieto(45).ir(A).quieto(40)
+    const a = v.puntos.map((p) => ({ ...p, dispositivo: 'a' }))
+    const b = enElDeposito(T(421), v.t)
+    const llegoA = a.find((p) => p.ts > T(470) && dist(p, A) < 20)!.ts
+    const i = b.findIndex((p) => p.ts > llegoA + 20 * 60_000)
+    b[i] = { ...b[i], lat: DEP.lat + 250 / 110_540, precision: 30 }
+    const r = analizarRecorrido(entrada([...a, ...b], { ahora: v.t + 1000 }))
+    expect(r.dispositivo).toBe('a')
+    expect(r.estado).toBe('en_cliente')
+    expect(r.paradaActualId).toBe(1)
+    expect(r.visitas.map((x) => x.paradaId)).toEqual([1])
+    expect(r.ultimaPosicion?.dispositivo).toBe('a')
+    // Tampoco si alguien se lleva el olvidado caminando 1,5 km mientras el camión sigue en A.
+    const caminata = new Viaje(llegoA + 10 * 60_000, DEP).ir({ lat: DEP.lat - 1500 / 110_540, lng: DEP.lng }, 5, 15).puntos.map((p) => ({ ...p, dispositivo: 'b' }))
+    const llevado = [...b.filter((p) => p.ts < caminata[0].ts), ...caminata]
+    const r2 = analizarRecorrido(entrada([...a, ...llevado], { ahora: v.t + 1000 }))
+    expect(r2.dispositivo).toBe('a')
+    expect(r2.paradaActualId).toBe(1)
+  })
+
+  it('dos celulares en el camión (chofer y acompañante): se sigue siempre al mismo', () => {
+    const v = new Viaje(T(420), DEP).quieto(45, 8).ir(A).quieto(10, 10).ir(B).quieto(6, 10).ir(DEP, 40).quieto(20, 8).ir(C, 40).quieto(5, 10)
+    const a = v.puntos.map((p) => ({ ...p, dispositivo: 'a' }))
+    // El otro, 2 s después y unos metros al costado, con su propio ruido.
+    const c = v.puntos.map((p, k) => ({ ...p, ts: p.ts + 2000, lng: p.lng + (k % 3) * 0.00008, dispositivo: 'c' }))
+    const todos = [...a, ...c]
+    const elegidos = new Set<string | null>()
+    for (let t = T(430); t <= v.t; t += 5 * 60_000) elegidos.add(trazaUnica(todos.filter((p) => p.ts <= t), []).dispositivo)
+    expect([...elegidos]).toEqual(['a'])
+  })
+
+  it('a la mañana los dos en el depósito: sigue al que sale; y el que quedó en la casa no le gana', () => {
+    // El olvidado empezó a mandar antes que el del camión.
+    const v = new Viaje(T(420), DEP).quieto(45).ir(A).quieto(10).ir(B).quieto(6)
+    const a = v.puntos.map((p) => ({ ...p, dispositivo: 'a' }))
+    const solo = analizarRecorrido(entrada(a))
+    const r = analizarRecorrido(entrada([...a, ...enElDeposito(T(410), v.t)], { ahora: v.t + 1000 }))
+    expect(r.dispositivo).toBe('a')
+    expect(r.visitas.map((x) => [x.paradaId, x.llegada])).toEqual(solo.visitas.map((x) => [x.paradaId, x.llegada]))
+    // Uno que quedó prendido en la casa (a 8 km, desde las 6:30) y nunca se movió.
+    const casa: PuntoGps[] = []
+    for (let ts = T(390); ts <= v.t; ts += 30_000) casa.push({ ts, lat: -34.6, lng: -58.5, velocidad: 0, precision: 15, dispositivo: 'h' })
+    const r2 = analizarRecorrido(entrada([...a, ...casa], { ahora: v.t + 1000 }))
+    expect(r2.dispositivo).toBe('a')
+    expect(r2.visitas.map((x) => x.paradaId)).toEqual([1, 2])
   })
 
   it('si cambió de celular parado en un cliente, sigue con el nuevo', () => {

@@ -207,9 +207,11 @@ const urlFoto = (rel: string | null) => (rel ? `/api/vivo/${rel}` : null)
 const minDif = (a: Date, b: Date) => Math.round((a.getTime() - b.getTime()) / 60_000)
 
 export async function detalleJornada(db: Executor, id: number, seg?: Seguimiento): Promise<DetalleJornada | null> {
-  const [f] = await db.select({ j: jornadas, fecha: planes.fecha }).from(jornadas).innerJoin(planes, eq(planes.id, jornadas.planId)).where(eq(jornadas.id, id))
+  const [f] = await db.select({ j: jornadas, fecha: planes.fecha, depositoId: planes.depositoId }).from(jornadas).innerJoin(planes, eq(planes.id, jornadas.planId)).where(eq(jornadas.id, id))
   if (!f) return null
   const { j } = f
+  const deps = await db.select().from(depositos)
+  const dep = deps.find((d) => d.id === f.depositoId) ?? deps.find((d) => d.principal) ?? deps[0] ?? null
   const filas = await db
     .select({ p: paradas, d: destinos })
     .from(paradas)
@@ -226,6 +228,7 @@ export async function detalleJornada(db: Executor, id: number, seg?: Seguimiento
   const pos = trazaUnica(
     (await recorridoReal(db, id, j.finReal ? new Date(j.finReal.getTime() + 5 * 60_000) : null)).map((p) => ({ ...p, ts: p.ts.getTime() })),
     [],
+    { deposito: dep, radioDepositoM: seg?.ajustesActuales().radioDepositoM },
   ).puntos
   // Hasta ~3000 puntos para el mapa y para repetir el día.
   const paso = Math.max(1, Math.ceil(pos.length / 3000))

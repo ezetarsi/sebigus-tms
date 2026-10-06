@@ -395,80 +395,153 @@ function mediana(xs: number[]): number {
 
 const dispositivoDe = (x: { dispositivo?: string | null }) => x.dispositivo ?? ''
 
-/** La última vez que este celular se movió de verdad (más de 200 m de donde estaba), o null si nunca. */
-function ultimoMovimiento(puntos: PuntoGps[]): number | null {
-  let ancla: PuntoGps | null = null
-  let ultimo: number | null = null
-  for (const p of kmLimpios(puntos).validos) {
-    if (!ancla) ancla = p
-    else if (metrosEntre(ancla, p) > 200) {
-      ultimo = p.ts
-      ancla = p
-    }
+/** Juntos: dos celulares a menos de esto están en el mismo lugar (el mismo camión, el mismo depósito). */
+const JUNTOS_M = 300
+/** Separados: uno se fue a más de esto del otro. */
+const SEPARADOS_M = 1000
+/** El que se seguía "se quedó en el lugar" si no se alejó más que esto. */
+const QUEDO_M = 500
+/** Para cambiar de celular por movimiento, lo que tiene que sostenerse (un punto con ruido no alcanza). */
+const SOSTENIDO_PUNTOS = 3
+const SOSTENIDO_MS = 60_000
+
+/** El primer punto desde `ts` (están ordenados por hora). */
+function primeroDesde(ps: PuntoGps[], ts: number): PuntoGps | null {
+  let [lo, hi] = [0, ps.length]
+  while (lo < hi) {
+    const m = (lo + hi) >> 1
+    if (ps[m].ts < ts) lo = m + 1
+    else hi = m
   }
-  return ultimo
+  return ps[lo] ?? null
 }
 
 /**
  * Una sola traza aunque la jornada reciba puntos de varios celulares (uno olvidado en el depósito con
- * la app andando, o el viejo y el nuevo si cambió de celular): mezclados, un hueco de un par de
- * minutos del que va en el camión alcanzaba para que la traza se quedara pegada al otro.
+ * la app andando, el viejo y el nuevo si cambió de celular, el del chofer y el del acompañante).
  *
- * Manda el celular que se movió último; si dejó de mandar y otro sigue desde el mismo lugar (cambió
- * de celular parado en un cliente), ése. De los demás sólo cuenta lo de antes de que empezara el que
- * manda (recursivo: el celular de la mañana y el de la tarde). Los latidos que valen son los del
- * celular que manda en cada momento (y los de antes de guardar el celular).
+ * Se recorre el día en orden y se sigue a un celular (el primero que mandó). Es pegajoso: mientras
+ * mande, se lo sigue, salvo que
+ *  - otro se separe de él: estaban juntos y el otro se fue a más de 1 km mientras el que se seguía se
+ *    quedó en el lugar (salió el camión y el celular olvidado quedó en el depósito), o
+ *  - el que se seguía nunca se movió, no está en el depósito y otro anda a más de 1 km de donde
+ *    arrancó (quedó en la casa; si está en el depósito puede ser el del camión todavía cargando),
+ * y las dos cosas tienen que sostenerse (3 puntos y un minuto): un punto con ruido no alcanza. Si deja
+ * de mandar más que `huecoSeg` y otro sigue desde donde quedó, pasa a ése (cambió de celular).
+ *
+ * Así el olvidado no se queda con la traza aunque tenga ruido o alguien lo mueva mientras el camión
+ * está parado en un cliente, y con dos celulares en el camión no alterna entre uno y otro. Los
+ * latidos que valen son los del celular que se seguía en cada momento (y los de antes de guardar el
+ * celular).
  */
-export function trazaUnica(puntos: PuntoGps[], latidos: LatidoGps[], huecoSeg = AJUSTES_SEGUIMIENTO.huecoSeg): { puntos: PuntoGps[]; latidos: LatidoGps[]; dispositivo: string | null } {
+export function trazaUnica(
+  puntos: PuntoGps[],
+  latidos: LatidoGps[],
+  o: { huecoSeg?: number; deposito?: { lat: number; lng: number } | null; radioDepositoM?: number } = {},
+): { puntos: PuntoGps[]; latidos: LatidoGps[]; dispositivo: string | null } {
+  const huecoSeg = o.huecoSeg ?? AJUSTES_SEGUIMIENTO.huecoSeg
+  const radioDeposito = (o.radioDepositoM ?? AJUSTES_SEGUIMIENTO.radioDepositoM) * FACTOR_SALIDA
+  const enElDeposito = (x: PuntoGps) => o.deposito != null && metrosEntre(x, o.deposito) <= radioDeposito
   const ordenados = [...puntos].sort((a, b) => a.ts - b.ts)
   const dispositivos = new Set(ordenados.map(dispositivoDe))
   if (dispositivos.size <= 1) {
     const unico = dispositivos.values().next().value ?? null
     return { puntos: ordenados, latidos: unico ? latidos.filter((l) => dispositivoDe(l) === unico || dispositivoDe(l) === '') : latidos, dispositivo: unico || null }
   }
-  const elegir = (ps: PuntoGps[]): { puntos: PuntoGps[]; principal: string | null } => {
-    const grupos = new Map<string, PuntoGps[]>()
-    for (const p of ps) {
-      const g = grupos.get(dispositivoDe(p))
-      if (g) g.push(p)
-      else grupos.set(dispositivoDe(p), [p])
-    }
-    if (grupos.size <= 1) return { puntos: ps, principal: grupos.keys().next().value ?? null }
-    const datos = [...grupos].map(([id, g]) => ({ id, g, mov: ultimoMovimiento(g), ultimo: g[g.length - 1] }))
-    let principal = datos.reduce((a, b) => ((b.mov ?? -Infinity) > (a.mov ?? -Infinity) || ((b.mov ?? -Infinity) === (a.mov ?? -Infinity) && b.ultimo.ts > a.ultimo.ts) ? b : a))
-    const masNuevo = Math.max(...datos.map((x) => x.ultimo.ts))
-    if (principal.ultimo.ts < masNuevo - huecoSeg * 1000) {
-      // Dejó de mandar: si otro sigue desde donde quedó, es el mismo camión con otro celular.
-      const sigue = datos
-        .filter((x) => x !== principal && x.ultimo.ts > principal.ultimo.ts)
-        .filter((x) => {
-          const desde = x.g.find((p) => p.ts >= principal.ultimo.ts - 60_000)
-          return desde != null && metrosEntre(desde, principal.ultimo) < 500
-        })
-        .sort((a, b) => b.ultimo.ts - a.ultimo.ts)[0]
-      if (sigue) principal = sigue
-    }
-    const desde = principal.g[0].ts - 60_000
-    const antes = elegir(ps.filter((p) => dispositivoDe(p) !== principal.id && p.ts < desde))
-    return { puntos: [...antes.puntos, ...principal.g], principal: principal.id }
+  const crudosDe = new Map<string, PuntoGps[]>()
+  for (const p of ordenados) {
+    const g = crudosDe.get(dispositivoDe(p))
+    if (g) g.push(p)
+    else crudosDe.set(dispositivoDe(p), [p])
   }
-  const { puntos: traza, principal } = elegir(ordenados)
-  // Cada latido vale si es del celular que mandaba en ese momento.
+  const validos = new Set<PuntoGps>()
+  for (const g of crudosDe.values()) for (const p of kmLimpios(g).validos) validos.add(p)
+
+  type Estado = {
+    ultimoCrudo: PuntoGps | null
+    ultimoValido: PuntoGps | null
+    primero: PuntoGps | null
+    /** Lo más lejos que estuvo de su primer punto. */
+    maxDesp: number
+    /** La última vez que estuvo junto al que se sigue, y dónde estaba ése. */
+    juntos: { ts: number; pos: PuntoGps } | null
+    /** Desde cuándo se cumple lo que hace falta para pasar a éste. */
+    racha: { desde: number; n: number; frontera: number } | null
+  }
+  const est = new Map<string, Estado>([...dispositivos].map((id) => [id, { ultimoCrudo: null, ultimoValido: null, primero: null, maxDesp: 0, juntos: null, racha: null }]))
+  /** Quién se sigue desde cuándo. */
+  const tramos: { id: string; desde: number }[] = [{ id: dispositivoDe(ordenados[0]), desde: -Infinity }]
+  const cambiar = (id: string, desde: number) => {
+    const u = tramos[tramos.length - 1]
+    if (desde <= u.desde) u.id = id
+    else tramos.push({ id, desde })
+    for (const e of est.values()) {
+      e.juntos = null
+      e.racha = null
+    }
+  }
+  for (const p of ordenados) {
+    const id = dispositivoDe(p)
+    const e = est.get(id)!
+    e.ultimoCrudo = p
+    const valido = validos.has(p)
+    if (valido) {
+      e.primero ??= p
+      e.maxDesp = Math.max(e.maxDesp, metrosEntre(e.primero, p))
+      e.ultimoValido = p
+    }
+    const principal = tramos[tramos.length - 1].id
+    if (id === principal) continue
+    const P = est.get(principal)!
+    // Dejó de mandar: si éste sigue desde donde quedó, es el mismo camión con otro celular.
+    if (P.ultimoCrudo && p.ts - P.ultimoCrudo.ts > huecoSeg * 1000) {
+      const desde = primeroDesde(crudosDe.get(id)!, P.ultimoCrudo.ts - 60_000)
+      if (desde && metrosEntre(desde, P.ultimoCrudo) < 500) {
+        cambiar(id, P.ultimoCrudo.ts + 1)
+        continue
+      }
+    }
+    if (!valido || !P.ultimoValido || !e.primero) continue
+    const donde = P.ultimoValido
+    if (metrosEntre(p, donde) <= JUNTOS_M) {
+      e.juntos = { ts: p.ts, pos: donde }
+      e.racha = null
+      continue
+    }
+    const seSeparo = e.juntos != null && metrosEntre(p, donde) > SEPARADOS_M && metrosEntre(donde, e.juntos.pos) <= QUEDO_M
+    const elOtroNuncaSeMovio = P.maxDesp <= QUEDO_M && !enElDeposito(donde) && metrosEntre(p, e.primero) > SEPARADOS_M
+    if (!seSeparo && !elOtroNuncaSeMovio) {
+      e.racha = null
+      continue
+    }
+    // Si el otro nunca se movió, lo suyo no sirve: se reemplaza su tramo entero. Si se separaron, desde
+    // la última vez que estaban juntos.
+    e.racha ??= { desde: p.ts, n: 0, frontera: elOtroNuncaSeMovio ? -Infinity : e.juntos!.ts }
+    e.racha.n++
+    if (e.racha.n >= SOSTENIDO_PUNTOS && p.ts - e.racha.desde >= SOSTENIDO_MS) cambiar(id, e.racha.frontera)
+  }
+  // La traza: de cada tramo, los puntos del celular que se seguía.
+  const traza: PuntoGps[] = []
+  tramos.forEach((t, k) => {
+    const hasta = tramos[k + 1]?.desde ?? Infinity
+    for (const p of crudosDe.get(t.id) ?? []) if (p.ts >= t.desde && p.ts < hasta) traza.push(p)
+  })
+  // Cada latido vale si es del celular que se seguía en ese momento.
   let k = 0
   const suyos = [...latidos]
     .sort((a, b) => a.ts - b.ts)
     .filter((l) => {
-      while (k + 1 < traza.length && traza[k + 1].ts <= l.ts) k++
+      while (k + 1 < tramos.length && tramos[k + 1].desde <= l.ts) k++
       const d = dispositivoDe(l)
-      return d === '' || (traza.length > 0 && d === dispositivoDe(traza[k]))
+      return d === '' || d === tramos[k].id
     })
-  return { puntos: traza, latidos: suyos, dispositivo: principal || null }
+  return { puntos: traza, latidos: suyos, dispositivo: tramos[tramos.length - 1].id || null }
 }
 
 export function analizarRecorrido(e: EntradaAnalisis): ResultadoAnalisis {
   const aj = e.ajustes
   const citacion = instanteBA(e.fecha, e.inicioMin).getTime()
-  const traza = trazaUnica(e.puntos, e.latidos, aj.huecoSeg)
+  const traza = trazaUnica(e.puntos, e.latidos, { huecoSeg: aj.huecoSeg, deposito: e.deposito, radioDepositoM: aj.radioDepositoM })
   const crudos = traza.puntos
   const { metros, validos: ps } = kmLimpios(crudos)
   const vel = velocidades(ps)
