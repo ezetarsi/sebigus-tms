@@ -15,7 +15,7 @@ import { Boton } from '@/ui/Boton'
 import { Cargando, MensajeError } from '@/ui/Estados'
 import type { FranjaTrafico, RedondeoExtra } from '@shared/optimizador/tipos'
 import { redondearExtra } from '@shared/optimizador/evaluar'
-import { aTexto, deTexto, type Tipo } from './campos'
+import { aTexto, cambiarTipoRedondeo, deTexto, type Tipo } from './campos'
 import { Bloque } from './Configuracion'
 
 export type ParametrosNegocio = {
@@ -217,7 +217,6 @@ function Resumen({ etiqueta, valor, detalle, tono }: { etiqueta: string; valor: 
 const EJEMPLOS = [8, 12, 25, 50, 70, 100, 130]
 
 function EditorRedondeo({ valor, alCambiar, horaExtra, editable }: { valor: RedondeoExtra; alCambiar: (r: RedondeoExtra) => void; horaExtra: number; editable: boolean }) {
-  const tol = valor.tipo === 'exacto' ? 0 : valor.toleranciaMin
   return (
     <div className="mt-6 rounded-xl border border-borde bg-superficie-2/40 p-4">
       <div className="mb-3 text-sm font-medium">Cómo se paga la extra</div>
@@ -227,10 +226,7 @@ function EditorRedondeo({ valor, alCambiar, horaExtra, editable }: { valor: Redo
           <select
             disabled={!editable}
             value={valor.tipo}
-            onChange={(e) => {
-              const tipo = e.target.value as RedondeoExtra['tipo']
-              alCambiar(tipo === 'exacto' ? { tipo } : { tipo, toleranciaMin: tol || 10 })
-            }}
+            onChange={(e) => alCambiar(cambiarTipoRedondeo(valor, e.target.value as RedondeoExtra['tipo']))}
             className="h-10 rounded-xl border border-borde bg-superficie-2/70 px-3 text-sm outline-none focus:border-celeste/60"
           >
             <option value="hora_cercana">A la hora más cercana (mínimo 1 h)</option>

@@ -4,7 +4,7 @@
  */
 import { describe, expect, it } from 'vitest'
 import { leerNumero, textoNumero } from './formato'
-import { aTexto, deTexto } from '@/pages/configuracion/campos'
+import { aTexto, cambiarTipoRedondeo, deTexto } from '@/pages/configuracion/campos'
 
 describe('leerNumero', () => {
   it('el punto de miles', () => {
@@ -55,5 +55,17 @@ describe('campos de Parámetros', () => {
     expect(deTexto(aTexto(0.32, 'num'), 'num')).toBe(0.32)
     expect(deTexto(aTexto(450, 'horas'), 'horas')).toBe(450)
     expect(deTexto(aTexto(676141, 'pesos'), 'pesos')).toBe(676141)
+  })
+})
+
+describe('cambiar el tipo de redondeo de la extra', () => {
+  it('una tolerancia de 0 acordada no se vuelve 10', () => {
+    expect(cambiarTipoRedondeo({ tipo: 'hora_arriba', toleranciaMin: 0 }, 'hora_cercana')).toEqual({ tipo: 'hora_cercana', toleranciaMin: 0 })
+  })
+
+  it('se conserva la que había y, viniendo de "por minuto", arranca en 10', () => {
+    expect(cambiarTipoRedondeo({ tipo: 'hora_cercana', toleranciaMin: 15 }, 'hora_arriba')).toEqual({ tipo: 'hora_arriba', toleranciaMin: 15 })
+    expect(cambiarTipoRedondeo({ tipo: 'exacto' }, 'hora_cercana')).toEqual({ tipo: 'hora_cercana', toleranciaMin: 10 })
+    expect(cambiarTipoRedondeo({ tipo: 'hora_cercana', toleranciaMin: 15 }, 'exacto')).toEqual({ tipo: 'exacto' })
   })
 })
