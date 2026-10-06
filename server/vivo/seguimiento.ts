@@ -338,6 +338,7 @@ export class Seguimiento {
       fecha: j.fecha,
       inicioMin: j.inicioMin,
       cargaMin: j.cargaMin,
+      cargasPlan: cargasPorVuelta(j.cargaMin, j.cargaMinPorBulto, j.paradas),
       deposito: j.deposito,
       paradas: j.paradas,
       planGeometria: j.planGeometria,

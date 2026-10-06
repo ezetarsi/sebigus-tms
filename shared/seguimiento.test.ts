@@ -190,6 +190,23 @@ describe('llegada a la citación cuando el GPS arrancó tarde', () => {
     expect(r.hitos.some((h) => h.clave === 'deposito:salida:2')).toBe(true)
   })
 
+  it('tocó "Iniciar" al llegar tarde: si desde el primer punto se quedó la carga del plan, ésa es la llegada', () => {
+    // Citación 7:00, llega 7:30 y toca Iniciar ahí; carga 50 min (el plan: 45).
+    const v = new Viaje(T(450), DEP).quieto(50).ir(A).quieto(10)
+    const r = analizarRecorrido(entrada(v.puntos))
+    expect(r.citacion.sinDato).toBeUndefined()
+    expect(r.citacion.puntualidadMin).toBeGreaterThan(29.9)
+    expect(r.citacion.puntualidadMin).toBeLessThan(30.5)
+    expect(r.hitos.find((h) => h.clave === 'deposito:llegada')?.datos.desdeElPrimerPunto).toBe(true)
+    // Mientras carga todavía no se sabe (a los 20 minutos podría estar por salir); a los 46, sí.
+    const a20 = new Viaje(T(450), DEP).quieto(20)
+    expect(analizarRecorrido(entrada(a20.puntos)).citacion.sinDato).toBe(true)
+    const a46 = new Viaje(T(450), DEP).quieto(46)
+    expect(analizarRecorrido(entrada(a46.puntos)).citacion.puntualidadMin).toBeGreaterThan(29.9)
+    // Con la carga del plan de esa vuelta (con sus bultos, 77 min), 50 no alcanza: pudo haberlo tocado a mitad de la carga.
+    expect(analizarRecorrido(entrada(v.puntos, { cargasPlan: { 1: 77 } })).citacion.sinDato).toBe(true)
+  })
+
   it('la carga de la primera vuelta se cuenta desde la citación, no desde que llegó temprano', () => {
     // Llega 6:40, citación 7:00, sale 7:45: cargó 45 min (no 65).
     const v = new Viaje(T(400), DEP).quieto(65).ir(A)

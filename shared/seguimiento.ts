@@ -126,6 +126,8 @@ export type EntradaAnalisis = {
   fecha: string
   inicioMin: number
   cargaMin: number
+  /** Carga planificada de cada vuelta (con la parte por bulto; ver cargasPorVuelta). Si falta, cargaMin. */
+  cargasPlan?: Record<number, number>
   deposito: { lat: number; lng: number } | null
   /** En el orden del plan (vuelta, orden). */
   paradas: ParadaSeguimiento[]
@@ -622,10 +624,15 @@ export function analizarRecorrido(e: EntradaAnalisis): ResultadoAnalisis {
         vueltaVisitada = 0
         continue
       }
-      // Primera vez en el depósito: la llegada a la citación. Si el GPS arrancó ya adentro (tocó
-      // "Iniciar" al salir) y después de la citación, no se sabe a qué hora llegó.
+      // Primera vez en el depósito: la llegada a la citación. Si el GPS arrancó ya adentro y después de
+      // la citación, el primer punto es la llegada sólo si desde ahí se quedó por lo menos la carga del
+      // plan (tocó "Iniciar" al llegar). Si se fue antes (lo tocó al salir, o a mitad de la carga), no
+      // se sabe a qué hora llegó; mientras sigue cargando, todavía no se sabe.
       llegadaCitacion = llegada
-      if (c.i0 === 0 && llegada > citacion + aj.toleranciaCitacionMin * 60_000) citacionSinDato = true
+      if (c.i0 === 0 && llegada > citacion + aj.toleranciaCitacionMin * 60_000) {
+        const cargaPlan = e.cargasPlan?.[1] ?? e.cargaMin
+        if ((salida ?? e.ahora) - llegada < cargaPlan * 60_000) citacionSinDato = true
+      }
       vueltas.push({ numero: 1, llegadaDeposito: llegada, salida, regreso: null, cargaMin: carga(llegada, salida) })
       continue
     }
