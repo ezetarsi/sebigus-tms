@@ -31,3 +31,18 @@ describe('csv', () => {
     expect(d.startsWith(`"'@SUMA`)).toBe(true)
   })
 })
+
+describe('las hojas por grupo de la planilla', () => {
+  it('"Por día" lleva el día como fecha (y "Por semana" el lunes), no como texto', async () => {
+    const { COLUMNAS_GRUPO } = await import('./index')
+    const { agrupar } = await import('./modelo')
+    const fila = { fecha: '2026-09-11', total: 1, transportistaId: 1, transportista: 'X', vehiculoId: 1, vehiculo: 'V', area: 'pg', avisos: [] } as unknown as Parameters<typeof agrupar>[0][number]
+    const [dia] = agrupar([fila], 'dia')
+    const [semana] = agrupar([fila], 'semana')
+    const porDia = COLUMNAS_GRUPO('Día', true)[0]
+    expect(porDia.tipo).toBe('fecha')
+    expect(porDia.valor(dia)).toBe('2026-09-11')
+    expect(COLUMNAS_GRUPO('Semana (lunes)', true)[0].valor(semana)).toBe('2026-09-07')
+    expect(COLUMNAS_GRUPO('Transportista')[0].tipo).toBe('texto')
+  })
+})

@@ -3,7 +3,7 @@
  * costos propios, las habilidades, el color y si está activo o es un retiro se editan acá (la
  * sincronización no los pisa). Cada vehículo muestra su historia: jornadas, extra, costo por bulto.
  */
-import { Building2, Check, Clock, Gauge, Pencil, Phone, Plus, Search, Truck, Wallet, X } from 'lucide-react'
+import { AlertTriangle, Building2, Check, Clock, Gauge, Pencil, Phone, Plus, Search, Sparkles, Truck, Wallet, X } from 'lucide-react'
 import { motion } from 'motion/react'
 import { useMemo, useState, type ReactNode } from 'react'
 import { toast } from 'sonner'
@@ -19,6 +19,7 @@ import { Cargando, MensajeError, Vacio } from '@/ui/Estados'
 import { Insignia } from '@/ui/Insignia'
 import { Pista } from '@/ui/Pista'
 import type { FilaCosto, Totales } from '@shared/costos'
+import { habilidadesDeducidas } from '@shared/requisitos'
 import { ChipsAvisos, FondoMarca, horas } from '../costos/comun'
 import { Chispa } from '../costos/Graficos'
 
@@ -44,6 +45,8 @@ type Vehiculo = {
   capacidadBultos: number | null
   capacidadKg: number | null
   habilidades: string[]
+  /** Las que se deducen del tipo o del nombre (un semi es semi): cuentan aunque no estén cargadas. */
+  habilidadesDeducidas: string[]
   costoServicio: number | null
   pctHoraExtra: number | null
   color: string | null
@@ -63,12 +66,15 @@ type Transportista = {
   activo: boolean
   reparte: boolean
   vehiculos: Vehiculo[]
+  /** Lo que facturó en el último año, como en Costos (a quién se le paga, sin retiros). */
+  facturado: { jornadas: number; total: number; conVehiculosDeOtros: number; facturoOtro: { nombre: string; jornadas: number }[] } | null
 }
 type RespuestaFlota = {
   transportistas: Transportista[]
   sinTransportista: Vehiculo[]
   generales: { costoServicio: number; pctHoraExtra: number; capacidadBultos: number }
   habilidades: string[]
+  requisitosSinEfecto: { codigo: string; nombre: string; destinos: number; motivo: 'no_excluye' | 'nadie_cumple' }[]
   colores: string[]
 }
 
@@ -94,7 +100,7 @@ export function Flota() {
     if (!datos) return []
     const q = buscar.trim().toLowerCase()
     const pasa = (v: Vehiculo, t?: Transportista) =>
-      (verTodos || (v.activo && !v.esRetiro)) && (!q || [v.nombre, v.patente, v.tipo, t?.nombre, ...v.habilidades].some((x) => x?.toLowerCase().includes(q)))
+      (verTodos || (v.activo && !v.esRetiro)) && (!q || [v.nombre, v.patente, v.tipo, t?.nombre, ...v.habilidades, ...v.habilidadesDeducidas].some((x) => x?.toLowerCase().includes(q)))
     const gs = datos.transportistas
       .map((t) => ({ t, vs: t.vehiculos.filter((v) => pasa(v, t)) }))
       .filter((g) => g.vs.length || (verTodos && g.t.reparte && (!q || g.t.nombre.toLowerCase().includes(q))))
@@ -126,6 +132,7 @@ export function Flota() {
           </div>
         </header>
 
+        {datos && datos.requisitosSinEfecto.length > 0 && <RequisitosSinEfecto lista={datos.requisitosSinEfecto} />}
         {error && <MensajeError alReintentar={() => void recargar()}>{error}</MensajeError>}
         {!datos ? (
           !error && <Cargando className="h-64" />
@@ -158,7 +165,7 @@ export function Flota() {
                     </div>
                   </div>
                   <div className="flex items-center gap-2">
-                    <ResumenTransportista vs={vs} />
+                    <ResumenTransportista t={t} vs={vs} />
                     {t && (
                       <Boton tamano="sm" variante="fantasma" icono={<Pencil className="size-3.5" />} onClick={() => setEditandoT(t)}>
                         Contacto
@@ -201,14 +208,63 @@ export function Flota() {
   )
 }
 
-function ResumenTransportista({ vs }: { vs: Vehiculo[] }) {
-  const jornadas = vs.reduce((s, v) => s + v.historia.jornadas, 0)
-  if (!jornadas) return null
-  const costo = vs.reduce((s, v) => s + (v.historia.costoPromedio ?? 0) * v.historia.jornadas, 0)
+/** Lo que piden los destinos y no cambia nada con esta flota: que se cargue lo que falta. */
+function RequisitosSinEfecto({ lista }: { lista: RespuestaFlota['requisitosSinEfecto'] }) {
   return (
-    <span className="text-xs text-suave numeros">
-      {jornadas} jornadas · {pesosCorto(costo)}
-    </span>
+    <motion.div initial={{ opacity: 0, y: -4 }} animate={{ opacity: 1, y: 0 }} className="vidrio flex items-start gap-3 rounded-xl2 border border-naranja/30 p-3.5">
+      <div className="flex size-8 shrink-0 items-center justify-center rounded-xl bg-naranja/15 text-naranja">
+        <AlertTriangle className="size-4" />
+      </div>
+      <div className="min-w-0 text-sm">
+        <p className="font-medium">Hay requisitos de destinos que no cambian nada con esta flota</p>
+        <ul className="mt-1 space-y-0.5 text-xs text-suave">
+          {lista.map((r) => {
+            const habilidad = nombreHabilidad(r.codigo.replace(/^no_/, ''))
+            const destinos = `${r.destinos} ${r.destinos === 1 ? 'destino' : 'destinos'}`
+            return (
+              <li key={r.codigo}>
+                <b className="text-texto">{r.nombre}</b> ({destinos}):{' '}
+                {r.motivo === 'no_excluye'
+                  ? `ningún vehículo que reparte tiene "${habilidad}", así que no deja afuera a nadie. Cargásela a los que la tengan.`
+                  : `ningún vehículo que reparte tiene "${habilidad}": esas paradas no las puede hacer nadie.`}
+              </li>
+            )
+          })}
+        </ul>
+      </div>
+    </motion.div>
+  )
+}
+
+/**
+ * Lo que facturó el transportista, con el criterio de Costos (a quién se le paga: la empresa de la citación, que puede no
+ * ser la dueña del camión). Si un vehículo de uno lo facturó otro, se dice: así los números de acá y de "Quién cuesta
+ * cuánto" coinciden y se entiende por qué.
+ */
+function ResumenTransportista({ t, vs }: { t: Transportista | null; vs: Vehiculo[] }) {
+  const f = t?.facturado
+  const notas = [
+    ...(f?.conVehiculosDeOtros ? [`${f.conVehiculosDeOtros} con vehículos de otro transportista`] : []),
+    ...(f?.facturoOtro ?? []).map((o) => `${o.nombre} facturó ${o.jornadas} ${o.jornadas === 1 ? 'jornada' : 'jornadas'} de sus vehículos`),
+  ]
+  if (!f || (!f.jornadas && !notas.length)) {
+    // Sin transportista o sólo retiros: lo que hicieron sus vehículos.
+    const jornadas = vs.reduce((s, v) => s + v.historia.jornadas, 0)
+    if (!jornadas) return null
+    const costo = vs.reduce((s, v) => s + (v.historia.costoPromedio ?? 0) * v.historia.jornadas, 0)
+    return (
+      <span className="text-xs text-suave numeros">
+        {jornadas} jornadas · {pesosCorto(costo)}
+      </span>
+    )
+  }
+  return (
+    <Pista texto={`Lo que facturó ${t!.nombre} en el último año, igual que en Costos: cuenta para quien cobra la citación, aunque el camión sea de otro (sin retiros).`}>
+      <span className="flex flex-col items-end text-xs text-suave numeros">
+        <span>{f.jornadas ? `${f.jornadas} jornadas facturadas · ${pesosCorto(f.total)}` : `Sin jornadas facturadas`}</span>
+        {notas.length > 0 && <span className="text-[11px] text-celeste">{notas.join(' · ')}</span>}
+      </span>
+    </Pista>
   )
 }
 
@@ -250,7 +306,18 @@ function TarjetaVehiculo({ v, generales, alAbrir }: { v: Vehiculo; generales: Re
         </div>
       </div>
       <div className="flex flex-wrap gap-1 pl-1">
-        {v.habilidades.length ? v.habilidades.map((x) => <Insignia key={x} tono="celeste">{nombreHabilidad(x)}</Insignia>) : <span className="text-[11px] text-tenue">Sin habilidades cargadas</span>}
+        {v.habilidades.map((x) => (
+          <Insignia key={x} tono="celeste">
+            {nombreHabilidad(x)}
+          </Insignia>
+        ))}
+        {v.habilidadesDeducidas.map((x) => (
+          <Insignia key={x} tono="celeste" className="border-dashed" title={`${nombreHabilidad(x)}: sale del tipo o del nombre del vehículo`}>
+            <Sparkles className="size-3" />
+            {nombreHabilidad(x)}
+          </Insignia>
+        ))}
+        {!v.habilidades.length && !v.habilidadesDeducidas.length && <span className="text-[11px] text-tenue">Sin habilidades cargadas</span>}
       </div>
       <div className="grid grid-cols-2 gap-x-3 gap-y-1 pl-1 text-xs">
         <span className="text-suave">
@@ -296,7 +363,8 @@ function EditarVehiculo({ v, datos, alCerrar, alGuardar }: { v: Vehiculo; datos:
   const [nueva, setNueva] = useState('')
   const [guardando, setGuardando] = useState(false)
   const num = (s: string) => (s.trim() === '' ? null : Number(s.replace(/\./g, '').replace(',', '.')))
-  const sugeridas = datos.habilidades.filter((h) => !f.habilidades.includes(h))
+  const deducidas = habilidadesDeducidas({ tipo: f.tipo, nombre: f.nombre }).filter((h) => !f.habilidades.includes(h))
+  const sugeridas = datos.habilidades.filter((h) => !f.habilidades.includes(h) && !deducidas.includes(h))
   const ultimo = v.historia.ultimoServicio
 
   const guardar = async () => {
@@ -402,6 +470,7 @@ function EditarVehiculo({ v, datos, alCerrar, alGuardar }: { v: Vehiculo; datos:
             <label>
               <Etiqueta ayuda="del servicio">% de la hora extra</Etiqueta>
               <Campo inputMode="decimal" placeholder={`general: ${datos.generales.pctHoraExtra} %`} value={f.pctHoraExtra} onChange={(e) => setF({ ...f, pctHoraExtra: e.target.value })} />
+              <span className="mt-1 block text-[11px] text-tenue">Rige para lo que viene: lo que ya pasó queda con la tarifa con que se pagó.</span>
             </label>
           </div>
           <div>
@@ -414,6 +483,14 @@ function EditarVehiculo({ v, datos, alCerrar, alGuardar }: { v: Vehiculo; datos:
                     <X className="size-3" />
                   </button>
                 </span>
+              ))}
+              {deducidas.map((h) => (
+                <Pista key={h} texto={`Sale del tipo o del nombre ("${f.tipo.trim() || f.nombre.trim()}"): cuenta aunque no la cargues. Si no lo es, corregí el tipo.`}>
+                  <span className="inline-flex items-center gap-1 rounded-full border border-dashed border-celeste/40 bg-celeste/10 px-2.5 py-0.5 text-xs text-celeste">
+                    <Sparkles className="size-3" />
+                    {nombreHabilidad(h)} <span className="text-[10px] text-celeste/70">por el tipo</span>
+                  </span>
+                </Pista>
               ))}
               {sugeridas.map((h) => (
                 <button key={h} type="button" onClick={() => agregar(h)} className="inline-flex items-center gap-1 rounded-full border border-dashed border-borde px-2.5 py-0.5 text-xs text-suave hover:border-celeste/50 hover:text-texto">

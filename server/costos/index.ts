@@ -160,8 +160,12 @@ const COLUMNAS_JORNADA: Columna<FilaCosto>[] = [
   { titulo: 'Avisos', tipo: 'texto', ancho: 60, valor: (f) => f.avisos.map((a) => a.texto).join(' · ') },
 ]
 
-const COLUMNAS_GRUPO = (titulo: string): Columna<Grupo>[] => [
-  { titulo, tipo: 'texto', ancho: 26, valor: (g) => g.nombre },
+/**
+ * Las columnas de las hojas por grupo. La primera es el grupo: por día, la fecha (una fecha de verdad en el Excel, que
+ * se ordena y se filtra como tal); por semana, el lunes; en las demás, el nombre.
+ */
+export const COLUMNAS_GRUPO = (titulo: string, porFecha = false): Columna<Grupo>[] => [
+  porFecha ? { titulo, tipo: 'fecha', ancho: 12, valor: (g) => g.desde ?? g.clave } : { titulo, tipo: 'texto', ancho: 26, valor: (g) => g.nombre },
   { titulo: 'Jornadas', tipo: 'entero', ancho: 9, valor: (g) => g.jornadas },
   { titulo: 'Servicio', tipo: 'pesos', ancho: 13, valor: (g) => g.servicio },
   { titulo: 'Extra', tipo: 'pesos', ancho: 12, valor: (g) => g.extra },
@@ -210,8 +214,8 @@ export function registrarCostos(app: Hono<AppEnv>, ctx: Contexto): void {
     }
     const hojas: Hoja<any>[] = [
       { nombre: 'Jornadas', columnas: COLUMNAS_JORNADA, filas: r.jornadas },
-      { nombre: 'Por día', columnas: COLUMNAS_GRUPO('Día'), filas: agrupar(r.jornadas, 'dia') },
-      { nombre: 'Por semana', columnas: COLUMNAS_GRUPO('Semana'), filas: agrupar(r.jornadas, 'semana') },
+      { nombre: 'Por día', columnas: COLUMNAS_GRUPO('Día', true), filas: agrupar(r.jornadas, 'dia') },
+      { nombre: 'Por semana', columnas: COLUMNAS_GRUPO('Semana (lunes)', true), filas: agrupar(r.jornadas, 'semana') },
       { nombre: 'Por transportista', columnas: COLUMNAS_GRUPO('Transportista'), filas: r.porTransportista },
       { nombre: 'Por vehículo', columnas: COLUMNAS_GRUPO('Vehículo'), filas: r.porVehiculo },
       { nombre: 'Por área', columnas: COLUMNAS_GRUPO('Área'), filas: r.porArea },

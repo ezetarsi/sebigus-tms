@@ -218,7 +218,7 @@ export function penalidadTarde(penalidad: number, tardeMin: number): number {
 }
 
 /**
- * Función objetivo: costo + penalidades + desempates. Penalidades: sin asignar (× prioridad), extra
+ * Función objetivo: costo + penalidades + desempates (km y minutos pagos). Penalidades: sin asignar (× prioridad), extra
  * por encima del máximo (1 % por minuto), sobrecarga (por vuelta, más 1 % por bulto o kg de más),
  * vueltas de más (por cada una), llegar fuera de la ventana (1 % por minuto tarde) y mandar un
  * vehículo que no cumple lo que pide la parada. Todas crecen con la violación (ver modelo.ts).
@@ -230,7 +230,7 @@ export function costoObjetivo(problema: ProblemaRuteo, planes: JornadaPlan[], si
   let total = 0
   const horas: number[] = []
   for (const p of planes) {
-    total += p.costo.total + (p.metros / 1000) * o.pesoKm
+    total += p.costo.total + (p.metros / 1000) * o.pesoKm + (p.paradas ? p.pagoMin * (o.pesoMinuto ?? 0) : 0)
     const j = problema.jornadas.find((x) => x.id === p.jornadaId)
     if (j) {
       const exceso = Math.max(0, p.extraMin - j.extraMaxMin)

@@ -45,6 +45,11 @@ export const OBJETIVO = {
   /** Desempate por kilómetro. */
   pesoKm: 150,
   pesoBalance: 0,
+  /**
+   * Desempate por minuto pago (~1,5 % de lo que cuesta un minuto de camión): con la misma plata, termina antes. Así no
+   * deja un camión horas esperando una ventana en la puerta cuando puede hacer antes las entregas de al lado.
+   */
+  pesoMinuto: 20,
 }
 
 export function armarProblema(e: EntradaProblema): ProblemaArmado {

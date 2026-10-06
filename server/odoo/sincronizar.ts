@@ -7,17 +7,20 @@
  *
  * El punto de entrega es `direccion_entrega` del remito: para los clientes del interior ya es la
  * dirección del EXPRESO que se lo lleva (no la del cliente). Varios remitos con la misma dirección
- * (o del mismo contacto en el mismo número de calle) son un mismo destino y, al rutear, una sola parada.
+ * (o del mismo cliente o expreso en la misma calle y número, aunque esté escrita distinto) son un mismo
+ * destino y, al rutear, una sola parada. Los que ya habían quedado repetidos se juntan (juntarDestinos).
  *
  * Cada remito se clasifica por su transportista (shared/alcance.ts): reparto propio, expreso, retiro o
  * sin transportista. Los retiros no entran al mapa de Planificar.
  */
-import { and, asc, eq, inArray, isNotNull, isNull, sql } from 'drizzle-orm'
+import { and, asc, eq, inArray, isNotNull, isNull, or, sql } from 'drizzle-orm'
 import type { Db } from '../db/client'
 import { destinos, eventos, paradas, pedidos, sincronizaciones, transportistas, vehiculos, type EstadoPedido } from '../db/schema'
 import type { Logger } from '../log'
 import { normalizarClave, partirDireccion } from '../geo/geocodificador'
+import { metrosEntre } from '../geo/motores'
 import { clasificarEntrega, esRepartoPropio, fueraDeZona, RX_RETIRO } from '../../shared/alcance'
+import { bultosEnteros } from '../../shared/bultos'
 import { fechaBA, minutoBA } from '../../shared/tiempo'
 import { leerZona } from '../zona'
 import { MARCA_RENGLON } from './escrituraRpc'
@@ -31,6 +34,8 @@ export type ResumenSync = {
   pendientes: number
   /** Paradas que salieron del recorrido porque Odoo anuló o entregó todo lo que llevaban antes de que saliera el camión. */
   paradasVacias?: number
+  /** Destinos repetidos (el mismo cliente en el mismo punto) que se juntaron en uno. */
+  destinosUnidos?: number
   ms: number
 }
 
@@ -170,6 +175,12 @@ export async function aplicarLectura(db: Db, l: LecturaOdoo, opciones: { ahora?:
   const zona = await leerZona(db)
   const tipoDe = (r: RemitoOdoo) => clasificarEntrega(r.carrier_id ? nombreTransportista.get(r.carrier_id) : null, r.carrier_id != null)
 
+  /** Los destinos de un dueño (cliente o expreso), por si la dirección viene escrita de otra forma. */
+  const destinosDelDueno = new Map<string, FilaDestinoDueno[]>()
+  /** Destinos repetidos que se juntaron en esta lectura: repetido → el que queda. */
+  const unidos = new Map<number, number>()
+  const claveRevisada = new Set<string>()
+
   async function destinoDe(r: RemitoOdoo): Promise<number | null> {
     const cliente = contactos.get(r.partner_address_id ?? r.partner_id ?? -1) ?? contactos.get(r.partner_id ?? -1)
     let direccion = texto(r.direccion_entrega)
@@ -186,29 +197,53 @@ export async function aplicarLectura(db: Db, l: LecturaOdoo, opciones: { ahora?:
       !!expreso && (dirNorm === direccionTransportista.get(r.carrier_id!) || (dirCliente !== '' && !dirNorm.startsWith(normalizarClave(texto(cliente?.street)))))
     const nombre = esExpreso ? expreso! : texto(cliente?.display_name ?? cliente?.name) || direccion
 
-    // El destino es el contacto de entrega (SPEC §3): la misma dirección escrita distinto en dos remitos ("URIBURU
-    // 531, 1044, Capital Federal" / "URIBURU 531 Capital Federal…") es el mismo lugar. Se reconoce por el contacto y
-    // el número de la calle; dos direcciones de verdad distintas del mismo contacto (otro número) siguen separadas.
-    // Los expresos se juntan por dirección (muchos clientes, un depósito).
-    const numero = !esExpreso && cliente ? numeroDeCalle(direccion) : null
-    const claveContacto = numero ? `c:${cliente!.id}:${numero}` : null
-    if (claveContacto) {
-      const hit = cacheDestino.get(claveContacto)
-      if (hit) return hit
-      const suyos = await db
-        .select({ id: destinos.id, direccion: destinos.direccion })
-        .from(destinos)
-        .where(and(eq(destinos.odooPartnerId, cliente!.id), eq(destinos.esExpreso, false)))
-        .orderBy(asc(destinos.id))
-      const mismo = suyos.find((d) => numeroDeCalle(d.direccion) === numero)
-      if (mismo) {
-        cacheDestino.set(claveContacto, mismo.id)
-        return mismo.id
+    // El mismo cliente (o el mismo expreso) en el mismo punto es UN destino (SPEC §3: una sola parada), aunque la
+    // dirección venga escrita distinto en cada remito o desde otro contacto de entrega del mismo cliente ("…PERON
+    // 4408, B1665, JOSE CLEMENTE PAZ" / "…PERON 4408, 1665, JOSE C. PAZ"; "FERRE 1487, NUEVA POMPEYA" / "Ferré 1487,
+    // C1437 Cdad. Autónoma…"). Se reconoce por el dueño y la calle con su número; dos direcciones de verdad
+    // distintas del mismo cliente (otra calle u otro número) siguen separadas. Clientes distintos en la misma
+    // dirección exacta comparten el destino como siempre (la clave `dir:`).
+    const dueno = esExpreso ? (r.carrier_id ? `e:${r.carrier_id}` : null) : (r.partner_id ?? cliente?.id) != null ? `c:${r.partner_id ?? cliente!.id}` : null
+    const calle = calleYNumero(direccion)
+    const claveDueno = dueno && calle ? `${dueno}|${calle}` : null
+    if (claveDueno) {
+      let canon = cacheDestino.get(claveDueno)
+      if (canon == null) {
+        let suyos = destinosDelDueno.get(dueno!)
+        if (!suyos) {
+          suyos = await delDueno(db, esExpreso ? { expreso: r.carrier_id! } : { cliente: r.partner_id ?? cliente!.id, contactos: [cliente?.id, r.partner_address_id] })
+          destinosDelDueno.set(dueno!, suyos)
+        }
+        const numero = numeroDeCalle(direccion)
+        const porTexto =
+          suyos.find((d) => calleYNumero(d.direccion) === calle) ??
+          // Como antes: el mismo contacto de entrega en el mismo número es el mismo lugar aunque la calle venga escrita de otra forma.
+          (cliente && !esExpreso ? suyos.find((d) => d.odooPartnerId === cliente.id && numeroDeCalle(d.direccion) === numero) : undefined)
+        // Escrita distinto del todo, pero ya ubicadas: el mismo dueño, el mismo número y a menos de 25 m es el mismo
+        // punto (queda el más viejo).
+        const [ya] = await db.select().from(destinos).where(eq(destinos.clave, clave))
+        const base = porTexto ?? ya
+        const cerca = base && esPuntoFirme(base) ? suyos.find((d) => d.id < base.id && numeroDeCalle(d.direccion) === numero && esPuntoFirme(d) && metrosEntre(d, base) <= METROS_MISMO_PUNTO) : undefined
+        canon = cerca?.id ?? porTexto?.id
+        if (cerca && porTexto && porTexto.id !== cerca.id) unidos.set(porTexto.id, cerca.id)
+      }
+      if (canon != null) {
+        cacheDestino.set(claveDueno, canon)
+        // El destino que se había creado con esta otra forma de escribirla queda repetido: se junta al final.
+        if (!claveRevisada.has(clave)) {
+          claveRevisada.add(clave)
+          const [ya] = await db.select({ id: destinos.id }).from(destinos).where(eq(destinos.clave, clave))
+          if (ya && ya.id !== canon) unidos.set(ya.id, canon)
+        }
+        return canon
       }
     }
     const recordar = (id: number) => {
       cacheDestino.set(clave, id)
-      if (claveContacto) cacheDestino.set(claveContacto, id)
+      if (claveDueno) {
+        cacheDestino.set(claveDueno, id)
+        destinosDelDueno.delete(dueno!)
+      }
       return id
     }
     const hit = cacheDestino.get(clave)
@@ -268,7 +303,8 @@ export async function aplicarLectura(db: Db, l: LecturaOdoo, opciones: { ahora?:
       clienteOdooId: r.partner_id,
       clienteNombre: texto(cliente?.display_name ?? cliente?.name),
       destinoId,
-      bultos: Math.round((r.cantidad_bultos ?? 0) * 100) / 100,
+      // Odoo los trae con decimales (bultos equivalentes): una caja empezada es una caja.
+      bultos: bultosEnteros(r.cantidad_bultos),
       lineas: r.cantidad_lineas ?? 0,
       expreso: r.carrier_id ? (nombreTransportista.get(r.carrier_id) ?? null) : null,
       expresoOdooId: r.carrier_id,
@@ -335,6 +371,9 @@ export async function aplicarLectura(db: Db, l: LecturaOdoo, opciones: { ahora?:
     )
   }
 
+  // Los destinos que quedaron repetidos (el mismo cliente en el mismo punto, escrito de otra forma) se juntan.
+  const destinosUnidos = await juntarDestinos(db, unidos)
+
   return {
     transportistas: l.transportistas.length,
     vehiculos: l.vehiculos.length,
@@ -342,8 +381,110 @@ export async function aplicarLectura(db: Db, l: LecturaOdoo, opciones: { ahora?:
     pedidos: l.remitos.length,
     pendientes,
     paradasVacias: vacias.length,
+    destinosUnidos,
     ms: 0,
   }
+}
+
+/** Palabras que dicen qué tipo de calle es, no cuál ("Av.", "calle", "pje."…). */
+const TIPOS_DE_CALLE = new Set(['av', 'avda', 'avenida', 'calle', 'pje', 'pasaje', 'bv', 'bvard', 'bulevar', 'boulevard', 'diag', 'diagonal', 'cno', 'camino'])
+
+/**
+ * La calle y el número de una dirección, para reconocer el mismo lugar escrito de otra forma: la última palabra del
+ * nombre de la calle y el número ("AVENIDA PRESIDENTE PERON 4408 - JOSE C. PAZ, B1665, …" → "peron 4408";
+ * "TTE. GRAL. JUAN DOMINGO PERON 4408" → "peron 4408"; "Ferré 1487, C1437 Cdad. Autónoma…" → "ferre 1487"). No mira
+ * el código postal ni la localidad (B1665 / 1665, JOSE C. PAZ / JOSE CLEMENTE PAZ). null si no tiene número.
+ */
+export function calleYNumero(direccion: string): string | null {
+  const numero = numeroDeCalle(direccion)
+  if (!numero) return null
+  const primera = normalizarClave(direccion.split(',')[0] ?? '')
+  const ultimo = [...primera.matchAll(new RegExp(`\\b${numero}\\b`, 'g'))].at(-1)?.index ?? primera.length
+  const palabras = primera
+    .slice(0, ultimo)
+    .split(/[^a-z0-9ñ]+/)
+    .filter((p) => p && !TIPOS_DE_CALLE.has(p))
+  return `${palabras.at(-1) ?? ''} ${numero}`.trim()
+}
+
+type FilaDestinoDueno = Pick<typeof destinos.$inferSelect, 'id' | 'direccion' | 'odooPartnerId' | 'lat' | 'lng' | 'geoPrecision' | 'geoRevisar'>
+
+/** A menos de esto, dos destinos del mismo dueño con el mismo número son el mismo punto. */
+const METROS_MISMO_PUNTO = 25
+
+/** Un punto en el que se puede confiar para decir "es el mismo lugar": exacto o marcado a mano, sin dudas. */
+function esPuntoFirme(d: Pick<FilaDestinoDueno, 'lat' | 'lng' | 'geoPrecision' | 'geoRevisar'>): d is typeof d & { lat: number; lng: number } {
+  return d.lat != null && d.lng != null && !d.geoRevisar && (d.geoPrecision === 'exacta' || d.geoPrecision === 'manual')
+}
+
+/**
+ * Los destinos de un cliente (los de sus contactos de entrega y los que tienen remitos suyos) o de un expreso (los que
+ * tienen remitos que van por él), del más viejo al más nuevo.
+ */
+async function delDueno(db: Db, d: { cliente: number; contactos: (number | null | undefined)[] } | { expreso: number }): Promise<FilaDestinoDueno[]> {
+  const columnas = { id: destinos.id, direccion: destinos.direccion, odooPartnerId: destinos.odooPartnerId, lat: destinos.lat, lng: destinos.lng, geoPrecision: destinos.geoPrecision, geoRevisar: destinos.geoRevisar }
+  if ('expreso' in d) {
+    return db
+      .select(columnas)
+      .from(destinos)
+      .where(and(eq(destinos.esExpreso, true), inArray(destinos.id, db.select({ id: sql<number>`${pedidos.destinoId}` }).from(pedidos).where(eq(pedidos.expresoOdooId, d.expreso)))))
+      .orderBy(asc(destinos.id))
+  }
+  const contactos = [...new Set([d.cliente, ...d.contactos].filter((x): x is number => x != null))]
+  return db
+    .select(columnas)
+    .from(destinos)
+    .where(
+      and(
+        eq(destinos.esExpreso, false),
+        or(inArray(destinos.odooPartnerId, contactos), inArray(destinos.id, db.select({ id: sql<number>`${pedidos.destinoId}` }).from(pedidos).where(eq(pedidos.clienteOdooId, d.cliente)))),
+      ),
+    )
+    .orderBy(asc(destinos.id))
+}
+
+/**
+ * Junta los destinos repetidos (el mismo cliente en el mismo punto, ver destinoDe) en el que queda: le pasa lo que el
+ * analista cargó en el repetido y el que queda no tiene (horario, requisitos, atención, teléfono, notas, el pin a
+ * mano) y los remitos sueltos que le quedaban (los de una parada son historia o los suelta la lectura). Si al
+ * repetido no le queda nada colgado, se borra; si no (paradas de días que pasaron), queda como historia.
+ */
+export async function juntarDestinos(db: Db, unidos: Map<number, number>): Promise<number> {
+  let n = 0
+  for (const [repetido, queda] of unidos) {
+    if (repetido === queda) continue
+    const [r] = await db.select().from(destinos).where(eq(destinos.id, repetido))
+    const [q] = await db.select().from(destinos).where(eq(destinos.id, queda))
+    if (!r || !q) continue
+    const pinAMano = r.geoFuente === 'manual' && q.geoFuente !== 'manual'
+    await db
+      .update(destinos)
+      .set({
+        ventanas: q.ventanas.length ? q.ventanas : r.ventanas,
+        requiere: [...new Set([...q.requiere, ...r.requiere])],
+        atencionMin: q.atencionMin ?? r.atencionMin,
+        atencionAprendidaMin: q.atencionAprendidaMin ?? r.atencionAprendidaMin,
+        telefono: q.telefono ?? r.telefono,
+        notas: q.notas ?? r.notas,
+        ...(pinAMano ? { lat: r.lat, lng: r.lng, geoFuente: r.geoFuente, geoPrecision: r.geoPrecision, geoRevisar: false, geoMotivo: null, fueraDeZona: r.fueraDeZona } : {}),
+        actualizado: new Date(),
+      })
+      .where(eq(destinos.id, queda))
+    await db.update(pedidos).set({ destinoId: queda }).where(and(eq(pedidos.destinoId, repetido), isNull(pedidos.paradaId)))
+    const borrado = await db
+      .delete(destinos)
+      .where(
+        and(
+          eq(destinos.id, repetido),
+          sql`not exists (select 1 from pedidos pe where pe.destino_id = ${repetido})`,
+          sql`not exists (select 1 from paradas pa where pa.destino_id = ${repetido})`,
+        ),
+      )
+      .returning({ id: destinos.id })
+    await db.insert(eventos).values({ tipo: 'destino.unido', entidad: 'destino', entidadId: String(queda), datos: { repetido, nombre: r.nombre, direccion: r.direccion, borrado: borrado.length > 0 } })
+    n++
+  }
+  return n
 }
 
 /**

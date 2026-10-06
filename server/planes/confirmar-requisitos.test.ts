@@ -22,9 +22,11 @@ function dia(habilidades: string[], requiere: string[]) {
 describe('confirmar: lo que pide el destino', () => {
   it('"no entra semi" se confirma con un camión que no es semi y se frena con uno que sí', () => {
     expect(dia(['entra_caba'], ['no_semi']).errores).toEqual([])
-    expect(dia(['semi'], ['no_semi']).errores).toEqual(['Camión 1 no puede ir a Expreso Pompeya (pide no_semi).'])
+    expect(dia(['semi'], ['no_semi']).errores).toEqual(['Camión 1 no puede ir a Expreso Pompeya: "No entra semi".'])
     // Los de siempre: lo tiene que tener.
     expect(dia(['hidrogrua'], ['hidrogrua']).errores).toEqual([])
-    expect(dia([], ['hidrogrua']).errores).toEqual(['Camión 1 no puede ir a Expreso Pompeya (pide hidrogrua).'])
+    expect(dia([], ['hidrogrua']).errores).toEqual(['Camión 1 no puede ir a Expreso Pompeya: "Con hidrogrúa".'])
+    // Dice sólo lo que no cumple, con el nombre que se ve en Destinos.
+    expect(dia(['semi', 'entra_caba'], ['entra_caba', 'no_semi', 'rampa']).errores).toEqual(['Camión 1 no puede ir a Expreso Pompeya: "No entra semi", "Con rampa".'])
   })
 })

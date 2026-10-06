@@ -2,12 +2,13 @@ import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from
 import { eq } from 'drizzle-orm'
 import { loadConfig } from '../config'
 import type { Database, Db, Tx } from '../db/client'
-import { destinos, gastos, jornadas, odooHojasRuta, odooHojasRutaLineas, paradas, pedidos, planes } from '../db/schema'
+import { destinos, gastos, jornadas, odooHojasRuta, odooHojasRutaLineas, paradas, pedidos, planes, vehiculos } from '../db/schema'
 import { silentLogger } from '../log'
 import { OdooJsonRpc } from '../odoo/jsonrpc'
 import { iniciarOdooFalso } from '../odoo/odooFalso'
 import { aplicarLectura } from '../odoo/sincronizar'
 import { PARAMETROS_POR_DEFECTO } from '../parametros'
+import { bultosEnteros } from '../../shared/bultos'
 import { analizarCitacion, citacionCargada, ESTADOS_TMS_QUE_CUENTAN, importarHistoriaOdoo } from './importar'
 import { filasDeCostos } from './consultas'
 import { totalizar } from './modelo'
@@ -158,6 +159,46 @@ describe('importarHistoriaOdoo', () => {
     expect(f101).toMatchObject({ vueltas: 2, paradas: 3, remitos: 3, extraFuente: 'estimado', finMin: 16 * 60 + 30 })
     expect(f101.regreso).toBeNull()
     expect(f101.regresoSinDato).toBeTruthy()
+  })
+
+  it('los bultos de los renglones de Odoo (con decimales) quedan enteros y la jornada suma lo mismo que sus renglones', async () => {
+    const l = lecturaChica()
+    l.lineasHojaRuta = l.lineasHojaRuta!.map((x) => (x.id === 5 ? { ...x, bulk_picking: 19.5, bulk_defendant: 20.76 } : x.id === 7 ? { ...x, bulk_picking: 0.12, bulk_defendant: 1 } : x))
+    try {
+      await importarHistoriaOdoo(base.db, l, P)
+      const ls = await base.db.select().from(odooHojasRutaLineas)
+      expect(ls.every((x) => Number.isInteger(x.bultosPickeados) && Number.isInteger(x.bultosDemandados))).toBe(true)
+      expect(ls.find((x) => x.odooId === 5)).toMatchObject({ bultosPickeados: 20, bultosDemandados: 21 })
+      const filas = await filasDeCostos(base.db, { desde: '2026-09-01', hasta: '2026-09-30' })
+      expect(filas.find((f) => f.citacion === 'CT/102')!.bultos).toBe(20)
+      expect(filas.find((f) => f.citacion === 'CT/103')!.bultos).toBe(1)
+    } finally {
+      await importarHistoriaOdoo(base.db, lecturaChica(), P)
+    }
+  })
+
+  it('cambiar el % de la extra de un vehículo rige para lo que viene: no reescribe los costos pasados ni los vuelve dudosos', async () => {
+    const totales = async () => totalizar(await filasDeCostos(base.db, { desde: '2026-09-01', hasta: '2026-09-30' }))
+    const antes = await totales()
+    await base.db.update(vehiculos).set({ pctHoraExtra: 9.5 })
+    try {
+      await importarHistoriaOdoo(base.db, lecturaChica(), P)
+      const despues = await totales()
+      expect(despues).toMatchObject({ extra: antes.extra, extraEstimada: antes.extraEstimada, total: antes.total, avisos: antes.avisos })
+      const [j102] = await base.db.select().from(jornadas).where(eq(jornadas.odooCitacionId, 102))
+      expect(j102.odoo?.pctHoraExtra).toBe(10)
+      expect(j102.odoo?.avisos.some((a) => a.codigo === 'extra_importe_distinto')).toBe(false)
+      // Una citación nueva (importada por primera vez después del cambio) va con la tarifa de hoy.
+      const l = lecturaChica()
+      l.citaciones.push({ ...l.citaciones.find((c) => c.id === 101)!, id: 105, name: 'CT/105', date: '2026-09-03' })
+      await importarHistoriaOdoo(base.db, l, P)
+      const [j105] = await base.db.select().from(jornadas).where(eq(jornadas.odooCitacionId, 105))
+      expect(j105.odoo?.pctHoraExtra).toBe(9.5)
+      expect(j105.costoHoraExtra).toBeCloseTo(57_000, 6)
+    } finally {
+      await base.db.update(vehiculos).set({ pctHoraExtra: null })
+      await base.db.delete(jornadas).where(eq(jornadas.odooCitacionId, 105))
+    }
   })
 })
 
@@ -466,9 +507,11 @@ describe.skipIf(!foto)('con la foto de Producción', () => {
     expect(t.peajes).toBe(odoo('tolls_amount'))
     // La extra real es la de Odoo; el resto es estimada con la regla.
     expect(t.extra - t.extraEstimada).toBe(odoo('amount_extra_hours'))
-    // Bultos pickeados de los renglones (sin retiros ni cancelados), como el tablero de Odoo.
-    const pick = foto!.lineasHojaRuta!.filter((x) => !x.is_canceled && x.type_roadmap !== 'pickup').reduce((s, x) => s + (x.bulk_picking ?? 0), 0)
-    expect(t.bultos).toBeCloseTo(pick, 6)
+    // Bultos pickeados de los renglones (sin retiros ni cancelados), como el tablero de Odoo, pero enteros: cada
+    // renglón redondeado para arriba (Odoo trae bultos equivalentes con decimales; una caja empezada es una caja).
+    const renglones = foto!.lineasHojaRuta!.filter((x) => !x.is_canceled && x.type_roadmap !== 'pickup')
+    expect(t.bultos).toBe(renglones.reduce((s, x) => s + bultosEnteros(x.bulk_picking), 0))
+    expect(t.bultos).toBeGreaterThanOrEqual(renglones.reduce((s, x) => s + (x.bulk_picking ?? 0), 0))
   })
 
   it('leída como llega por JSON-RPC (lo vacío como 0.0) da lo mismo que la foto', async () => {

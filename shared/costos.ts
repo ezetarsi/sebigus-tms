@@ -23,7 +23,14 @@ export type NivelAviso = 'dudoso' | 'estimado' | 'info'
 export type AvisoDato = { nivel: NivelAviso; codigo: string; texto: string }
 
 /** Una parada de una jornada de Odoo ubicada en el mapa (para el detalle). */
-export type PuntoParada = { vuelta: number; direccion: string; lat: number; lng: number }
+export type PuntoParada = {
+  vuelta: number
+  direccion: string
+  lat: number
+  lng: number
+  /** Parece mal ubicada: queda lejos del recorrido de la jornada (una calle homónima, por ejemplo). No cuenta para el regreso. */
+  dudoso?: boolean
+}
 
 /** El regreso al depósito estimado con la matriz (las citaciones de Odoo no tienen el orden de las paradas). */
 export type RegresoEstimado = {
@@ -40,8 +47,10 @@ export type RegresoEstimado = {
       medioMin: number
       minMin: number
       maxMin: number
-      /** Paradas de la última vuelta con punto en el mapa / total. */
+      /** Paradas de la última vuelta con punto en el mapa (sin las que parecen mal ubicadas) / total. */
       conPunto: number
+      /** Paradas de la última vuelta que se dejaron afuera porque parecen mal ubicadas. */
+      dudosas?: number
       total: number
       motor: string
     }
@@ -67,6 +76,11 @@ export type DatosCitacionOdoo = {
   observaciones: string | null
   /** La hora de llegada es la que Odoo pone por defecto (14:00) y no hay extra: no se cargó la real. */
   llegadaPorDefecto: boolean
+  /**
+   * El % del servicio que valía la hora extra cuando se importó la citación por primera vez (el del vehículo o el
+   * general de ese momento). Queda congelado: cambiar la tarifa en Flota no reescribe lo que ya pasó.
+   */
+  pctHoraExtra?: number
   avisos: AvisoDato[]
   /**
    * Jornadas del TMS: el fin real (ISO) que puso la importación con la hora de llegada de la citación.

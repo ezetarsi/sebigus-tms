@@ -7,7 +7,7 @@ import { AnimatePresence, motion } from 'motion/react'
 import { useEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from 'react'
 import { toast } from 'sonner'
 import type { Ventana } from '@shared/optimizador/tipos'
-import { codigoRequisito, nombreRequisito, REQUISITOS_SUGERIDOS } from '@shared/requisitos'
+import { codigoRequisito, nombreRequisito, REQUISITOS_SUGERIDOS, requisitoSinEfecto } from '@shared/requisitos'
 import { deHhmm } from '@shared/tiempo'
 import { get, patch, post } from '@/lib/api'
 import { cn } from '@/lib/cn'
@@ -169,6 +169,13 @@ export function Ficha({
   const alternarRequisito = (codigo: string) =>
     setBorrador((b) => ({ ...b, requiere: b.requiere.includes(codigo) ? b.requiere.filter((r) => r !== codigo) : [...b.requiere, codigo].slice(0, 10) }))
   const requisitosVisibles = [...new Set([...REQUISITOS_SUGERIDOS.map((r) => r.codigo), ...borrador.requiere])]
+  // Cuántos vehículos que reparten tienen cada habilidad: un requisito que no cambia nada se avisa acá mismo.
+  const flota = useDatos<{ vehiculos: number; habilidades: Record<string, number> }>('/api/flota/habilidades').datos
+  const sinEfecto = flota
+    ? borrador.requiere
+        .map((codigo) => ({ codigo, motivo: requisitoSinEfecto(codigo, flota.vehiculos ? [Object.keys(flota.habilidades)] : []) }))
+        .filter((x) => x.motivo)
+    : []
 
   return (
     <Panel className="absolute top-4 right-4 bottom-4 z-10 flex w-[404px] flex-col overflow-hidden">
@@ -421,7 +428,15 @@ export function Ficha({
               </Boton>
             </form>
           )}
-          <p className="mt-1.5 text-[11px] text-tenue">Los de "No …" dejan afuera a los vehículos que tienen esa característica en Flota.</p>
+          {sinEfecto.map(({ codigo, motivo }) => (
+            <p key={codigo} className="mt-1.5 flex items-start gap-1.5 text-[11px] text-naranja">
+              <AlertTriangle className="mt-px size-3 shrink-0" />
+              {motivo === 'no_excluye'
+                ? `"${nombreRequisito(codigo)}" no deja afuera a ningún vehículo: ninguno tiene "${nombreRequisito(codigo.slice(3))}" en Flota.`
+                : `Ningún vehículo tiene "${nombreRequisito(codigo)}" en Flota: esta parada no la puede hacer nadie.`}
+            </p>
+          ))}
+          <p className="mt-1.5 text-[11px] text-tenue">Los de "No …" dejan afuera a los vehículos que tienen esa característica en Flota (un semi lo es por su tipo).</p>
         </Seccion>
 
         {/* Más */}

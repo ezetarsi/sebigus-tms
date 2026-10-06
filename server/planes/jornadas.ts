@@ -4,6 +4,7 @@
  */
 import { and, eq, inArray, ne } from 'drizzle-orm'
 import { z } from 'zod'
+import { habilidadesVehiculo } from '../../shared/requisitos'
 import { deHoraOdoo } from '../../shared/tiempo'
 import { revocarDispositivos } from '../auth'
 import type { Contexto } from '../contexto'
@@ -46,7 +47,7 @@ export function valoresJornada(p: Parametros, v: Vehiculo, color: string, extra:
     redondeo: p.redondeoExtra,
     costoRegresoOperario: p.costoRegresoOperario,
     costoKm: p.costoKm,
-    habilidades: v.habilidades,
+    habilidades: habilidadesVehiculo(v),
     ...extra,
   }
 }

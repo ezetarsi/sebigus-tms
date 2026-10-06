@@ -88,3 +88,38 @@ describe('lo que Odoo no tiene', () => {
     expect(f).toMatchObject({ servicioFuente: 'sin_dato', extraPagaMin: 60, extra: 0, extraFuente: 'sin_dato' })
   })
 })
+
+describe('avisos al día con lo que se cargó después (se calculan al leer)', () => {
+  const odooSinLlegada = { ...entrada().odoo!, horaLlegada: 14, horasExtra: null, importeExtra: null, llegadaPorDefecto: true }
+
+  it('con la hora de fin cargada se va "Llegada a las 14:00…" y la extra que sale de ese fin se avisa como estimada', () => {
+    const avisos = [{ nivel: 'info' as const, codigo: 'llegada_por_defecto', texto: 'Llegada a las 14:00: …' }]
+    const antes = filaCosto(entrada({ costoRealExtra: null, odoo: { ...odooSinLlegada, avisos } }))
+    expect(antes.avisos.map((a) => a.codigo)).toEqual(['llegada_por_defecto'])
+    const f = filaCosto(entrada({ costoRealExtra: null, finRealMin: 16 * 60 + 30, manuales: ['fin'], odoo: { ...odooSinLlegada, avisos } }))
+    expect(f.finMin).toBe(990)
+    expect(f.extraFuente).toBe('estimado')
+    expect(f.avisos.map((a) => a.codigo)).toEqual(['extra_de_horas'])
+    expect(f.avisos[0]).toMatchObject({ nivel: 'estimado' })
+    expect(f.avisos[0].texto).toContain('2 h × 10 % del servicio = $ 120.000')
+  })
+
+  it('con la extra real cargada deja de ser "Estimado…" (y sale del filtro Estimadas); lo dudoso de Odoo sigue', () => {
+    const avisos = [
+      { nivel: 'dudoso' as const, codigo: 'extra_imposible', texto: 'Odoo dice 36 h de extra…' },
+      { nivel: 'estimado' as const, codigo: 'extra_estimada', texto: 'Odoo no tiene el importe de la extra…' },
+    ]
+    const odoo = { ...entrada().odoo!, horasExtra: 36, importeExtra: null, avisos }
+    expect(filaCosto(entrada({ costoRealExtra: null, odoo })).avisos.map((a) => a.nivel)).toEqual(['dudoso', 'estimado'])
+    const f = filaCosto(entrada({ costoRealExtra: 1234.5, manuales: ['costoRealExtra'], odoo }))
+    expect(f.extraFuente).toBe('real')
+    expect(f.avisos.map((a) => a.codigo)).toEqual(['extra_imposible'])
+    expect(totalizar([f]).avisos).toMatchObject({ dudoso: 1, estimado: 0 })
+  })
+
+  it('el servicio cargado a mano saca "Odoo no tiene el importe del servicio"', () => {
+    const avisos = [{ nivel: 'dudoso' as const, codigo: 'sin_servicio', texto: 'Odoo no tiene el importe del servicio…' }]
+    expect(filaCosto(entrada({ costoRealServicio: null, odoo: { ...entrada().odoo!, importeServicio: null, avisos } })).avisos.map((a) => a.codigo)).toEqual(['sin_servicio'])
+    expect(filaCosto(entrada({ costoRealServicio: 650_000, manuales: ['costoRealServicio'], odoo: { ...entrada().odoo!, importeServicio: null, avisos } })).avisos).toEqual([])
+  })
+})
