@@ -16,6 +16,7 @@ import type { AppEnv, Contexto } from '../contexto'
 import { destinos, eventos, jornadas, planes, transportistas, vehiculos } from '../db/schema'
 import { leerParametros } from '../parametros'
 import { COLORES_JORNADA } from '../odoo/sincronizar'
+import { codigoRequisito } from '../../shared/requisitos'
 import { fechaBA } from '../../shared/tiempo'
 import { sumarDias, type FilaCosto } from '../../shared/costos'
 import { filasDeCostos } from '../costos/consultas'
@@ -24,16 +25,9 @@ import { totalizar } from '../costos/modelo'
 /** Habilidades que se sugieren aunque nadie las haya usado todavía. */
 export const HABILIDADES_SUGERIDAS = ['entra_caba', 'once', 'semi', 'hidrogrua', 'rampa', 'autoelevador', 'refrigerado']
 
-/** "Entra a CABA" → "entra_caba". */
+/** "Entra a CABA" → "entra_caba": el mismo código que los requisitos de un destino. */
 export function slugHabilidad(s: string): string {
-  return s
-    .normalize('NFD')
-    .replace(/[̀-ͯ]/g, '')
-    .toLowerCase()
-    .replace(/^entra a /, 'entra_')
-    .replace(/[^a-z0-9ñ]+/g, '_')
-    .replace(/^_+|_+$/g, '')
-    .slice(0, 40)
+  return codigoRequisito(s)
 }
 
 export type HistoriaVehiculo = {

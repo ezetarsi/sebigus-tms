@@ -20,12 +20,18 @@ export const REQUISITOS_SUGERIDOS: { codigo: string; nombre: string }[] = [
   { codigo: 'refrigerado', nombre: 'Refrigerado' },
 ]
 
-/** "Entra a CABA" → "entra_caba" (igual que Flota). */
+/**
+ * "Entra a CABA" → "entra_caba". Es LA forma de pasar un texto a código: la usan los requisitos de
+ * un destino (Destinos) y las habilidades de un vehículo (Flota, `slugHabilidad`), así lo que se
+ * escribe igual en los dos lados coincide.
+ */
 export function codigoRequisito(texto: string): string {
   return texto
     .normalize('NFD')
     .replace(/[̀-ͯ]/g, '')
     .toLowerCase()
+    .trim()
+    .replace(/^entra\s+a\s+/, 'entra_')
     .replace(/[^a-z0-9]+/g, '_')
     .replace(/^_+|_+$/g, '')
     .slice(0, 40)
