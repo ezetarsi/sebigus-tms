@@ -222,8 +222,15 @@ export function Zona() {
   }, [filas, poligonos])
   const vertices = poligonos.reduce((s, p) => s + p.reduce((t, a) => t + a.length - 1, 0), 0)
 
-  if (error) return <MensajeError>{error}</MensajeError>
+  if (error) return <MensajeError alReintentar={() => void recargar()}>{error}</MensajeError>
   if (!datos) return <Cargando />
+  const sinDestinos = destinos.error ? (
+    <button type="button" className="text-sm font-medium text-rojo hover:underline" onClick={() => void destinos.recargar()}>
+      Reintentar
+    </button>
+  ) : (
+    <span className="text-tenue">…</span>
+  )
 
   const guardar = async () => {
     const v = validarPoligonos(poligonos)
@@ -306,12 +313,13 @@ export function Zona() {
               <Campo value={nombre} disabled={!puedeEditar} onChange={(e) => setNombre(e.target.value)} maxLength={80} />
             </label>
             <div className="grid grid-cols-2 gap-3 rounded-xl bg-superficie-2/60 p-3">
-              <Kpi etiqueta="Destinos con punto" valor={entero(vista.conPunto)} />
+              {/* Mientras se leen los destinos (o si fallaron) no se dice "0": no se sabe todavía. */}
+              <Kpi etiqueta="Destinos con punto" valor={destinos.datos ? entero(vista.conPunto) : sinDestinos} />
               <Kpi
                 etiqueta={editando ? 'Quedarían afuera' : 'Fuera de zona'}
-                valor={entero(vista.fuera)}
-                tono={vista.fuera ? 'alerta' : 'bueno'}
-                detalle={`${entero(vista.fueraPendientes)} con pendientes`}
+                valor={destinos.datos ? entero(vista.fuera) : sinDestinos}
+                tono={destinos.datos ? (vista.fuera ? 'alerta' : 'bueno') : undefined}
+                detalle={destinos.datos ? `${entero(vista.fueraPendientes)} con pendientes` : destinos.error ? 'no se pudieron leer' : 'leyendo los destinos…'}
               />
               <Kpi etiqueta="Vértices" valor={entero(vertices)} />
               <Kpi etiqueta="Cambiada" valor={datos.zona.actualizado ? new Date(datos.zona.actualizado).toLocaleDateString('es-AR') : '—'} />
