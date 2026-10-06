@@ -66,6 +66,8 @@ async function escribirPlan(ctx: Contexto, planId: number): Promise<ResultadoOdo
     .where(and(eq(jornadas.planId, planId), eq(jornadas.origen, 'tms')))
     .orderBy(asc(jornadas.id))
   if (!filas.length) return { escrito: false, motivo: 'El plan no tiene jornadas.' }
+  // Primero las canceladas: sus remitos quedan libres en Odoo antes de entrar en la citación de otro camión.
+  filas.sort((a, b) => Number(b.jornada.estado === 'cancelada') - Number(a.jornada.estado === 'cancelada'))
 
   const idsJornadas = filas.map((f) => f.jornada.id)
   const filasParadas = await db
@@ -90,6 +92,9 @@ async function escribirPlan(ctx: Contexto, planId: number): Promise<ResultadoOdo
     const susPedidos = filasPedidos.filter((p) => susParadas.some((x) => x.parada.id === p.paradaId))
     try {
       if (j.estado === 'cancelada') {
+        // El analista sacó el camión del plan (planes/jornadas.ts, quitarJornada): se cancela su citación y Odoo suelta
+        // los remitos al borrar los renglones del TMS. La jornada queda cancelada en el TMS (el plan, la validación y
+        // Costos la ignoran; la sincronización sabe que esa citación es del TMS). Cancelar otra vez no hace nada.
         if (j.odooCitacionId) {
           if (!ctx.odoo.cancelarCitacion) throw new Error(`Odoo en modo ${ctx.odoo.modo} no sabe cancelar citaciones.`)
           await ctx.odoo.cancelarCitacion(j.odooCitacionId)

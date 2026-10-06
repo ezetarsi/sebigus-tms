@@ -547,3 +547,12 @@ describe('días de espera', () => {
     expect(prioridadDestino(1, '2026-10-04T12:00:00.000Z', '2026-10-05')).toBe(1)
   })
 })
+
+describe('dos escrituras a la vez en el mismo plan', () => {
+  it('sumar el mismo camión dos veces a la vez: uno entra y el otro recibe 409 (no un 500)', async () => {
+    const F = '2026-10-24'
+    const rs = await Promise.all([api('POST', `/api/planes/${F}/jornadas`, { vehiculoId: ids.v1 }), api('POST', `/api/planes/${F}/jornadas`, { vehiculoId: ids.v1 })])
+    expect(rs.map((r) => r.status).sort()).toEqual([200, 409])
+    expect((await api<PlanDia>('GET', `/api/planes/${F}`)).json.jornadas).toHaveLength(1)
+  })
+})

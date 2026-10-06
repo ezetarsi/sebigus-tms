@@ -2,16 +2,16 @@
  * Jornadas del plan: sumar un camión (con los valores por defecto de Configuración y los del
  * vehículo), editarla, quitarla (sus remitos vuelven a pendientes) y traer las citaciones de Odoo.
  */
-import { eq, inArray } from 'drizzle-orm'
+import { and, eq, inArray, ne } from 'drizzle-orm'
 import { z } from 'zod'
 import { deHoraOdoo } from '../../shared/tiempo'
 import type { Contexto } from '../contexto'
 import type { Executor } from '../db/client'
-import { jornadas, paradas, pedidos, transportistas, vehiculos } from '../db/schema'
+import { jornadas, paradas, transportistas, vehiculos } from '../db/schema'
 import { COLORES_JORNADA } from '../odoo/sincronizar'
 import type { CitacionOdoo } from '../odoo/tipos'
 import type { Parametros } from '../parametros'
-import { anotar, exigirBorrador, publicarPlan, subirVersion, type Autor } from './comun'
+import { anotar, exigirBorrador, publicarPlan, soltarParadas, subirVersion, tomarBorrador, type Autor } from './comun'
 import { adoptarHistorico, cargarDia, ErrorPlan } from './dia'
 
 type Vehiculo = typeof vehiculos.$inferSelect
@@ -56,6 +56,14 @@ async function vehiculoDeReparto(db: Executor, id: number): Promise<Vehiculo> {
   return v
 }
 
+/** Todas las jornadas del TMS de un plan, también las canceladas (leídas adentro de la transacción). */
+function jornadasDelPlan(db: Executor, planId: number) {
+  return db
+    .select({ id: jornadas.id, vehiculoId: jornadas.vehiculoId, color: jornadas.color, estado: jornadas.estado, odooCitacionId: jornadas.odooCitacionId, origen: jornadas.origen })
+    .from(jornadas)
+    .where(eq(jornadas.planId, planId))
+}
+
 export async function agregarJornada(ctx: Contexto, fecha: string, vehiculoId: number, autor: Autor): Promise<void> {
   const db = ctx.database.db
   const dia = await cargarDia(db, fecha, autor.usuario.id)
@@ -64,13 +72,29 @@ export async function agregarJornada(ctx: Contexto, fecha: string, vehiculoId: n
   const v = await vehiculoDeReparto(db, vehiculoId)
   if (js.some((j) => j.vehiculoId === v.id)) throw new ErrorPlan(409, `${v.nombre} ya está en el plan de este día.`)
   const version = await db.transaction(async (tx) => {
+    // Lo que se leyó antes puede haber cambiado (otro analista, un doble clic): se mira de nuevo con el plan tomado.
+    await tomarBorrador(tx, plan.id, dia.historico)
+    const delPlan = (await jornadasDelPlan(tx, plan.id)).filter((j) => j.origen === 'tms')
+    const vivas = delPlan.filter((j) => j.estado !== 'cancelada')
+    if (vivas.some((j) => j.vehiculoId === v.id)) throw new ErrorPlan(409, `${v.nombre} ya está en el plan de este día.`)
     const nueva = await subirVersion(tx, plan.id)
     await adoptarHistorico(tx, dia)
-    const [j] = await tx
-      .insert(jornadas)
-      .values({ ...valoresJornada(parametros, v, colorLibre(js.map((x) => x.color), v.color)), planId: plan.id })
-      .returning({ id: jornadas.id })
-    await anotar(tx, autor, 'jornada.agregada', j.id, { vehiculoId: v.id, plan: plan.id }, j.id)
+    const valores = { ...valoresJornada(parametros, v, colorLibre(vivas.map((x) => x.color), v.color)), planId: plan.id }
+    // Si ese camión se había sacado del plan y su citación todavía no se canceló en Odoo, vuelve la misma jornada
+    // (con su citación): así no queda una citación cancelada y otra nueva para el mismo camión.
+    const cancelada = delPlan.find((j) => j.vehiculoId === v.id && j.estado === 'cancelada')
+    let id: number
+    if (cancelada) {
+      await tx
+        .update(jornadas)
+        .set({ ...valores, estado: 'borrador', odooCitacionId: cancelada.odooCitacionId, plan: null, geometria: null })
+        .where(eq(jornadas.id, cancelada.id))
+      id = cancelada.id
+    } else {
+      const [j] = await tx.insert(jornadas).values(valores).returning({ id: jornadas.id })
+      id = j.id
+    }
+    await anotar(tx, autor, 'jornada.agregada', id, { vehiculoId: v.id, plan: plan.id, ...(cancelada ? { volvio: true } : {}) }, id)
     return nueva
   })
   publicarPlan(ctx, plan, version, autor)
@@ -104,10 +128,11 @@ const SIEMPRE_EDITABLE = new Set(['choferNombre', 'choferTelefono', 'notas'])
 
 export async function editarJornada(ctx: Contexto, fecha: string, id: number, cambios: EditarJornada, autor: Autor): Promise<void> {
   const db = ctx.database.db
-  const { plan, jornadas: js, parametros } = await cargarDia(db, fecha, autor.usuario.id)
+  const { plan, jornadas: js, parametros, historico } = await cargarDia(db, fecha, autor.usuario.id)
   const j = js.find((x) => x.id === id)
   if (!j) throw new ErrorPlan(404, 'Ese camión no está en el plan de este día.')
-  if (Object.keys(cambios).some((k) => !SIEMPRE_EDITABLE.has(k))) exigirBorrador(plan)
+  const cambiaLaRuta = Object.keys(cambios).some((k) => !SIEMPRE_EDITABLE.has(k))
+  if (cambiaLaRuta) exigirBorrador(plan)
   const set: Partial<typeof jornadas.$inferInsert> = { ...cambios }
   // Si cambió el servicio y no la hora extra, la extra sigue siendo el mismo % del servicio.
   if (cambios.costoServicio != null && cambios.costoHoraExtra == null) {
@@ -118,41 +143,42 @@ export async function editarJornada(ctx: Contexto, fecha: string, id: number, ca
   if (cambios.choferNombre === '') set.choferNombre = null
   if (cambios.choferTelefono === '') set.choferTelefono = null
   const version = await db.transaction(async (tx) => {
+    if (cambiaLaRuta) await tomarBorrador(tx, plan.id, historico)
     const nueva = await subirVersion(tx, plan.id)
-    await tx.update(jornadas).set(set).where(eq(jornadas.id, id))
+    const [editada] = await tx.update(jornadas).set(set).where(and(eq(jornadas.id, id), ne(jornadas.estado, 'cancelada'))).returning({ id: jornadas.id })
+    if (!editada) throw new ErrorPlan(404, 'Ese camión no está en el plan de este día.')
     await anotar(tx, autor, 'jornada.editada', id, cambios, id)
     return nueva
   })
   publicarPlan(ctx, plan, version, autor)
 }
 
-/** Quita jornadas del plan: sus remitos vuelven a pendientes. */
-async function borrarJornadas(tx: Executor, ids: number[]): Promise<void> {
-  if (!ids.length) return
-  const ps = await tx.select({ id: paradas.id }).from(paradas).where(inArray(paradas.jornadaId, ids))
-  if (ps.length)
-    await tx
-      .update(pedidos)
-      .set({ paradaId: null, estado: 'pendiente', actualizado: new Date() })
-      .where(
-        inArray(
-          pedidos.paradaId,
-          ps.map((p) => p.id),
-        ),
-      )
-  await tx.delete(jornadas).where(inArray(jornadas.id, ids))
-}
-
+/**
+ * Saca un camión del plan: sus paradas se borran y sus remitos vuelven a pendientes. Si la jornada ya tiene citación
+ * en Odoo (se confirmó antes, o vino de "Traer citaciones") no se borra: queda **cancelada**, el plan la ignora, y al
+ * confirmar escribirPlanEnOdoo cancela la citación allá y suelta sus remitos. Borrarla dejaría la citación viva en
+ * Odoo (el camión citado y pago) y sus remitos colgados de una hoja de ruta que ya nadie mira.
+ */
 export async function quitarJornada(ctx: Contexto, fecha: string, id: number, autor: Autor): Promise<void> {
   const db = ctx.database.db
-  const { plan, jornadas: js } = await cargarDia(db, fecha, autor.usuario.id)
+  const { plan, jornadas: js, historico } = await cargarDia(db, fecha, autor.usuario.id)
   exigirBorrador(plan)
   const j = js.find((x) => x.id === id)
   if (!j) throw new ErrorPlan(404, 'Ese camión no está en el plan de este día.')
   const version = await db.transaction(async (tx) => {
+    await tomarBorrador(tx, plan.id, historico)
+    // La citación se mira adentro: una escritura en Odoo pudo guardarla después de que se leyó el plan.
+    const [actual] = await tx.select({ estado: jornadas.estado, odooCitacionId: jornadas.odooCitacionId }).from(jornadas).where(eq(jornadas.id, id))
+    if (!actual || actual.estado === 'cancelada') throw new ErrorPlan(404, 'Ese camión no está en el plan de este día.')
     const nueva = await subirVersion(tx, plan.id)
-    await borrarJornadas(tx, [id])
-    await anotar(tx, autor, 'jornada.quitada', id, { vehiculoId: j.vehiculoId, plan: plan.id })
+    const ps = await tx.select({ id: paradas.id }).from(paradas).where(eq(paradas.jornadaId, id))
+    await soltarParadas(
+      tx,
+      ps.map((p) => p.id),
+    )
+    if (actual.odooCitacionId != null) await tx.update(jornadas).set({ estado: 'cancelada', plan: null, geometria: null }).where(eq(jornadas.id, id))
+    else await tx.delete(jornadas).where(eq(jornadas.id, id))
+    await anotar(tx, autor, 'jornada.quitada', id, { vehiculoId: j.vehiculoId, plan: plan.id, ...(actual.odooCitacionId != null ? { cancelada: true, citacion: actual.odooCitacionId } : {}) })
     return nueva
   })
   publicarPlan(ctx, plan, version, autor)

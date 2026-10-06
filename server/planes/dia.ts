@@ -4,7 +4,7 @@
  * Los retiros y los destinos fuera de la zona de reparto no entran al mapa: van en `fueraDelMapa`.
  * Si el plan de esa fecha no existe, se crea en borrador.
  */
-import { and, asc, eq, inArray, isNotNull, isNull, lt, or } from 'drizzle-orm'
+import { and, asc, eq, inArray, isNotNull, isNull, lt, ne, or } from 'drizzle-orm'
 import type { JornadaOpt, JornadaPlan } from '../../shared/optimizador/tipos'
 import { asignacionDeParadas } from '../../shared/planes/armar'
 import type { DestinoFueraDelMapa, DestinoPlan, JornadaDia, ParadaDia, PedidoPlan, PlanDia } from '../../shared/planes/tipos'
@@ -108,7 +108,7 @@ export type DiaInterno = {
   dto: PlanDia
   /** El plan, con el estado efectivo para el TMS (un día que sólo tenía historia de Odoo es borrador). */
   plan: FilaPlan
-  /** Jornadas del TMS (las de Odoo son sólo referencia y no se tocan). */
+  /** Jornadas del TMS (las de Odoo son sólo referencia y no se tocan; las canceladas no cuentan). */
   jornadas: FilaJornada[]
   parametros: Parametros
   /** El plan lo creó la importación de la historia de Odoo y todavía no tiene jornadas del TMS. */
@@ -138,7 +138,7 @@ export async function cargarDia(db: Executor, fecha: string, usuarioId: number |
     .from(jornadas)
     .innerJoin(vehiculos, eq(vehiculos.id, jornadas.vehiculoId))
     .leftJoin(transportistas, eq(transportistas.id, vehiculos.transportistaId))
-    .where(and(eq(jornadas.planId, filaPlan.id), eq(jornadas.origen, 'tms')))
+    .where(and(eq(jornadas.planId, filaPlan.id), eq(jornadas.origen, 'tms'), ne(jornadas.estado, 'cancelada')))
     .orderBy(asc(jornadas.id))
   const jornadaIds = filasJ.map((f) => f.j.id)
 
