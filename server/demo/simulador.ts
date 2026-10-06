@@ -5,7 +5,9 @@
  * las calles (el dibujo de OSRM de cada tramo) con el tiempo de manejo del plan, atiende en cada parada su tiempo,
  * entrega (o "no pude"), vuelve a cargar si tiene otra vuelta y termina. Con su guion de incidentes creíbles: una
  * demora larga en un cliente (atraso), un desvío, quedarse detenido, un corte de señal (los puntos llegan todos
- * juntos al volver), un "no pude", llegar tarde a la citación o la batería del celular baja.
+ * juntos al volver), un "no pude", una entrega sin la foto del remito, llegar tarde a la citación o la batería del
+ * celular baja. Cada entrega lleva su foto del remito firmado (una imagen de mentira con sus remitos de verdad, ver
+ * remitoFalso.ts), que sale detrás de la entrega como en la app.
  *
  * Después lo MANDA por el mismo camino que la app del chofer: entra con el código de la jornada (POST
  * /api/chofer/ingresar) y manda posiciones, latidos y marcas a la API de la demo con su token, a medida que el reloj de
@@ -32,6 +34,7 @@ import { instanteBA } from '../../shared/tiempo'
 import type { Azar } from './azar'
 import { RECEPTORES } from './catalogo'
 import type { RelojDemo } from './reloj'
+import { remitoFalso, type DatosRemitoFalso } from './remitoFalso'
 
 const MIN = 60_000
 /** Cada cuánto anota el GPS manejando y quieto (ms de la demo). */
@@ -46,8 +49,9 @@ export const CLAVE_AVANCE = 'demo.simulacion.avance'
 
 /** [hora, lat, lng, velocidad m/s, rumbo °, precisión m, batería %] */
 export type PuntoSim = [number, number, number, number, number, number, number]
-export type OpSim = { ts: number; ruta: string; cuerpo: Record<string, unknown> }
-export type TipoIncidente = 'demora' | 'no_pude' | 'detenido' | 'desvio' | 'corte' | 'tarde' | 'bateria'
+/** Una marca del teléfono. `foto`: es una foto del remito (va como multipart, con la imagen hecha al mandarla). */
+export type OpSim = { ts: number; ruta: string; cuerpo: Record<string, unknown>; foto?: DatosRemitoFalso }
+export type TipoIncidente = 'demora' | 'no_pude' | 'detenido' | 'desvio' | 'corte' | 'tarde' | 'bateria' | 'sin_foto'
 export type IncidenteSim = { tipo: TipoIncidente; ts: number; texto: string }
 
 export type CamionSim = {
@@ -138,6 +142,10 @@ export type ParadaEntrada = {
   ventanas: Ventana[]
   remitos: number[]
   esExpreso: boolean
+  /** Para la foto del remito: los nombres y bultos de sus remitos, el cliente y la dirección. */
+  remitosDetalle?: { id: number; nombre: string; bultos: number }[]
+  cliente?: string
+  direccion?: string
 }
 
 export type EntradaCamion = {
@@ -166,6 +174,8 @@ export type GuionIncidentes = {
   bateriaBaja?: { cruza: number }
   /** Un peaje cargado desde la app (va a Costos). */
   peaje?: boolean
+  /** Una entrega sin la foto del remito ("No me firmaron el remito"): logística recibe el aviso. */
+  sinFoto?: { desde: number }
 }
 
 const NO_PUDE: { motivo: MotivoNoEntrega; nota: string }[] = [
@@ -221,14 +231,25 @@ class Constructor {
     for (let ts = t0 + PASO_QUIETO; ts < t1; ts += PASO_QUIETO) this.punto(ts, p, this.azar.real(0, 0.4), this.ultimoRumbo)
   }
 
-  op(ts: number, ruta: string, cuerpo: Record<string, unknown> = {}) {
+  op(ts: number, ruta: string, cuerpo: Record<string, unknown> = {}, foto?: DatosRemitoFalso): string {
     const id = `demo-${this.jornadaId}-${String(++this.n).padStart(3, '0')}`
-    this.ops.push({ ts: Math.round(ts), ruta, cuerpo: { id, ts: Math.round(ts), ...cuerpo } })
+    this.ops.push({ ts: Math.round(ts), ruta, cuerpo: { id, ts: Math.round(ts), ...cuerpo }, ...(foto ? { foto } : {}) })
+    return id
   }
 
   incidente(tipo: TipoIncidente, ts: number, texto: string) {
     this.incidentes.push({ tipo, ts: Math.round(ts), texto })
   }
+}
+
+/** Remitos por foto: los de una parada con muchos remitos se fotografían en partes (como hace el operario). */
+const REMITOS_POR_FOTO = 6
+
+/** Los remitos de cada foto de una entrega. */
+export function remitosPorFoto<T>(remitos: T[]): T[][] {
+  const partes: T[][] = []
+  for (let i = 0; i < remitos.length; i += REMITOS_POR_FOTO) partes.push(remitos.slice(i, i + REMITOS_POR_FOTO))
+  return partes.length ? partes : [[]]
 }
 
 /** Manejo estimado (min) si el plan no lo dice: línea recta × 1,4 a 22 km/h. */
@@ -373,11 +394,39 @@ export async function armarCamion(e: EntradaCamion, guion: GuionIncidentes, moto
         b.incidente('no_pude', sale, `No va a poder entregar en ${p.nombre}`)
       } else {
         const parcial = p.remitos.length > 1 && azar.chance(0.08)
-        b.op(sale - azar.real(0.2, 0.8) * MIN, `/api/chofer/paradas/${p.id}/entregada`, {
+        const entrega = sale - azar.real(0.2, 0.8) * MIN
+        const receptor = azar.elegir(RECEPTORES)
+        // La foto del remito firmado: una por cada tanda de remitos (los que no se entregaron no se firman). La del guion
+        // no la pudo sacar: no le firmaron el remito.
+        const sinFoto = !!g.sinFoto && t >= g.sinFoto.desde
+        if (sinFoto) g.sinFoto = undefined
+        const noEntregado = parcial ? p.remitos[p.remitos.length - 1] : null
+        const firmados = (p.remitosDetalle ?? p.remitos.map((id) => ({ id, nombre: `R-${String(id).padStart(8, '0')}`, bultos: p.bultos / Math.max(1, p.remitos.length) }))).filter((r) => r.id !== noEntregado)
+        const partes = sinFoto ? [] : remitosPorFoto(firmados)
+        const opId = b.op(entrega, `/api/chofer/paradas/${p.id}/entregada`, {
           ...coords,
-          receptor: azar.elegir(RECEPTORES),
-          ...(parcial ? { remitosNoEntregados: [p.remitos[p.remitos.length - 1]], nota: 'Faltó un remito: vuelve a depósito.' } : {}),
+          receptor,
+          fotos: partes.length,
+          ...(sinFoto ? { sinFoto: { motivo: 'sin_firma' } } : {}),
+          ...(parcial ? { remitosNoEntregados: [noEntregado], nota: 'Faltó un remito: vuelve a depósito.' } : {}),
         })
+        partes.forEach((rs, i) =>
+          b.op(
+            entrega + (i + 1) * 4_000,
+            `/api/chofer/paradas/${p.id}/fotos`,
+            { opId, orden: i, total: partes.length, paradaId: p.id, de: 'entregada' },
+            {
+              remitos: rs.map((r) => ({ nombre: r.nombre, bultos: Math.round(r.bultos * 10) / 10 })),
+              cliente: p.cliente ?? p.nombre,
+              direccion: p.direccion ?? '',
+              fecha: e.fecha,
+              receptor,
+              parte: { n: i + 1, de: partes.length },
+              semilla: e.jornadaId * 1000 + p.id * 10 + i,
+            },
+          ),
+        )
+        if (sinFoto) b.incidente('sin_foto', entrega, `Entrega en ${p.nombre} sin foto del remito (no se lo firmaron)`)
       }
       // Un peaje en el día (lo carga el chofer desde la app y va a Costos).
       if (g.peaje && r.largo > 6000) {
@@ -525,11 +574,18 @@ export class Simulador {
     return this.timer != null
   }
 
-  private async pedir(ruta: string, token: string | null, cuerpo: unknown): Promise<Respuesta> {
+  /** Manda una marca como el teléfono; una foto del remito va como multipart, con la imagen hecha en el momento. */
+  private async pedir(ruta: string, token: string | null, cuerpo: unknown, foto?: DatosRemitoFalso): Promise<Respuesta> {
+    let body: string | FormData = JSON.stringify(cuerpo)
+    if (foto) {
+      body = new FormData()
+      body.set('datos', JSON.stringify(cuerpo))
+      body.set('foto', new Blob([new Uint8Array(remitoFalso(foto))], { type: 'image/png' }), 'remito.png')
+    }
     const r = await this.base.app.request(ruta, {
       method: 'POST',
-      headers: { 'content-type': 'application/json', 'user-agent': AGENTE_SIMULADOR, ...(token ? { authorization: `Chofer ${token}` } : {}) },
-      body: JSON.stringify(cuerpo),
+      headers: { ...(foto ? {} : { 'content-type': 'application/json' }), 'user-agent': AGENTE_SIMULADOR, ...(token ? { authorization: `Chofer ${token}` } : {}) },
+      body,
     })
     let json: Record<string, unknown> | null = null
     try {
@@ -604,7 +660,7 @@ export class Simulador {
     }
     while (a.op < c.ops.length && c.ops[a.op].ts <= tope) {
       const o = c.ops[a.op]
-      const r = await this.pedir(o.ruta, a.token, o.cuerpo)
+      const r = await this.pedir(o.ruta, a.token, o.cuerpo, o.foto)
       if (this.cortado(c, a, r)) return
       if (r.status >= 500) return
       a.op++
@@ -648,7 +704,7 @@ export class Simulador {
     }
     while (a.op < c.ops.length && c.ops[a.op].ts <= tope) {
       const o = c.ops[a.op]
-      const r = await this.pedir(o.ruta, a.token, o.cuerpo)
+      const r = await this.pedir(o.ruta, a.token, o.cuerpo, o.foto)
       if (this.cortado(c, a, r) || r.status >= 500) return
       if (r.status >= 400) this.log.warn(`Simulador: ${c.vehiculo} ${o.ruta} → ${r.status} ${String(r.json?.error ?? '')}`)
       a.op++

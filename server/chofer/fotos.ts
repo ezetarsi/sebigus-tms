@@ -61,6 +61,13 @@ async function escribir(ctx: Contexto, jornadaId: number, nombre: string, bytes:
   return rel
 }
 
+/** Guarda una imagen hecha acá (la de la demo): revisa que sea una foto y devuelve su ruta y lo que pesa. */
+export async function guardarBytesDeFoto(ctx: Contexto, jornadaId: number, nombre: string, bytes: Uint8Array): Promise<{ archivo: string; bytes: number }> {
+  const ext = tipoDeImagen(bytes)
+  if (!ext) throw new ErrorChofer(400, 'El archivo no parece una foto.')
+  return { archivo: await escribir(ctx, jornadaId, nombre, bytes, ext), bytes: bytes.length }
+}
+
 /** Guarda la foto y devuelve la ruta relativa a ARCHIVOS_DIR ("fotos/12/gasto-<op>.jpg"). */
 export async function guardarFoto(ctx: Contexto, jornadaId: number, nombre: string, archivo: File): Promise<string> {
   const { bytes, ext } = await bytesDeFoto(archivo)

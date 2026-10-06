@@ -7,6 +7,7 @@ import { MotorDistancia, metrosEntre } from '../geo/motores'
 import type { JornadaPlan } from '../../shared/optimizador/tipos'
 import { instanteBA } from '../../shared/tiempo'
 import { crearAzar } from './azar'
+import { remitoFalso } from './remitoFalso'
 import { armarCamion, type EntradaCamion } from './simulador'
 
 const FECHA = '2026-10-06'
@@ -123,5 +124,55 @@ describe('armarCamion', () => {
     const despues = c.latidos.find((l) => l[0] > cruza + 5 * MIN)!
     expect(antes[1]).toBeGreaterThan(20)
     expect(despues[1]).toBeLessThan(20)
+  })
+})
+
+describe('las fotos de los remitos en la demo', () => {
+  it('cada entrega lleva detrás la foto de su remito firmado, con sus remitos (de a 6 por foto)', async () => {
+    const e = entrada()
+    // La segunda parada tiene 8 remitos: dos fotos.
+    e.paradas[1] = { ...e.paradas[1], remitos: [1, 2, 3, 4, 5, 6, 7, 8], remitosDetalle: [1, 2, 3, 4, 5, 6, 7, 8].map((id) => ({ id, nombre: `R-0001-0000${id}`, bultos: 2.5 })), cliente: 'Juguetería El Tren', direccion: 'Av. Rivadavia 100' }
+    const c = await armarCamion(e, {}, new MotorDistancia(), crearAzar(11), 'Carlos Gómez')
+    const entregas = opsDe(c, '/entregada')
+    const fotos = opsDe(c, '/fotos')
+    expect(entregas.map((o) => o.cuerpo.fotos)).toEqual([1, 2, 1])
+    expect(fotos).toHaveLength(4)
+    // Cada foto, después de su entrega y con su id, su lugar y lo que va en la imagen.
+    for (const f of fotos) {
+      const entrega = entregas.find((o) => o.cuerpo.id === f.cuerpo.opId)!
+      expect(f.ts).toBeGreaterThan(entrega.ts)
+      expect(f.ruta).toBe(entrega.ruta.replace('/entregada', '/fotos'))
+      expect(f.foto?.fecha).toBe(FECHA)
+      expect(f.foto?.receptor).toBe(entrega.cuerpo.receptor)
+    }
+    const dos = fotos.filter((f) => f.ruta.includes('/paradas/102/'))
+    expect(dos.map((f) => [f.cuerpo.orden, f.cuerpo.total, f.foto?.remitos.length, f.foto?.parte])).toEqual([
+      [0, 2, 6, { n: 1, de: 2 }],
+      [1, 2, 2, { n: 2, de: 2 }],
+    ])
+    expect(dos[0].foto).toMatchObject({ cliente: 'Juguetería El Tren', direccion: 'Av. Rivadavia 100' })
+    expect(dos[0].foto?.remitos[0]).toEqual({ nombre: 'R-0001-00001', bultos: 2.5 })
+  })
+
+  it('la entrega del guion "sin foto" va con el motivo (no le firmaron el remito) y sin fotos', async () => {
+    const c = await armarCamion(entrada(), { sinFoto: { desde: instanteBA(FECHA, 520).getTime() } }, new MotorDistancia(), crearAzar(5), 'Hugo Medina')
+    const sinFoto = opsDe(c, '/entregada').filter((o) => o.cuerpo.sinFoto)
+    expect(sinFoto).toHaveLength(1)
+    expect(sinFoto[0].cuerpo).toMatchObject({ fotos: 0, sinFoto: { motivo: 'sin_firma' } })
+    expect(opsDe(c, '/fotos').some((f) => f.cuerpo.opId === sinFoto[0].cuerpo.id)).toBe(false)
+    expect(c.incidentes.map((i) => i.tipo)).toContain('sin_foto')
+  })
+
+  it('la imagen del remito es un PNG liviano (y la de la historia, más chica)', () => {
+    const datos = { remitos: [{ nombre: 'R-0001-00012345', bultos: 12 }], cliente: 'Kiosco Lola', direccion: 'Calle 1', fecha: FECHA, receptor: 'Mariela', semilla: 3 }
+    const grande = remitoFalso(datos)
+    expect([...grande.subarray(1, 4)].map((b) => String.fromCharCode(b)).join('')).toBe('PNG')
+    expect([grande.readUInt32BE(16), grande.readUInt32BE(20)]).toEqual([600, 800])
+    expect(grande.length).toBeLessThan(150_000)
+    const chica = remitoFalso({ ...datos, alto: 640 })
+    expect([chica.readUInt32BE(16), chica.readUInt32BE(20)]).toEqual([480, 640])
+    // La misma semilla, la misma foto; otra semilla, otra (el ángulo, la firma).
+    expect(remitoFalso(datos).equals(grande)).toBe(true)
+    expect(remitoFalso({ ...datos, semilla: 4 }).equals(grande)).toBe(false)
   })
 })
