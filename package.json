@@ -18,7 +18,6 @@
     "typecheck": "tsc -p tsconfig.app.json --noEmit && tsc -p tsconfig.server.json --noEmit",
     "test": "vitest run",
     "users": "tsx server/cli/users.ts",
-    "sync": "tsx server/cli/sync.ts",
     "db:generate": "drizzle-kit generate"
   },
   "dependencies": {
