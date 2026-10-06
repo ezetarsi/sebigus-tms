@@ -7,7 +7,7 @@ import { useState, type ReactNode } from 'react'
 import { cn } from '@/lib/cn'
 import { hhmm } from '@shared/tiempo'
 import { minutoDelPlan, type MiJornada, type ParadaChofer } from '@shared/chofer'
-import { direccionLegible, direccionParaBuscar, telefonosDe } from './destino'
+import { direccionLegible, direccionParaBuscar, nombreLegible, telefonosDe } from './destino'
 import { fmtBultos } from './numeros'
 import { BotonGrande, Dato, Hoja } from './ui'
 
@@ -129,7 +129,7 @@ export function TarjetaParada({
       <div>
         <h2 className="font-display text-[1.65rem] leading-tight font-bold">
           {p.destino.esExpreso && <Store className="mr-1.5 mb-1 inline size-6 text-naranja" />}
-          {p.destino.nombre}
+          {nombreLegible(p.destino.nombre, p.destino.direccion)}
         </h2>
         <div className="mt-1 flex items-start gap-1.5 text-lg leading-snug text-suave">
           <MapPin className="mt-1 size-5 shrink-0" />
@@ -181,7 +181,7 @@ export function TarjetaParada({
       )}
 
       {!enDestino && (
-        <BotonesNavegar lat={p.destino.lat} lng={p.destino.lng} direccion={direccionParaBuscar(p.destino.direccion, p.destino.localidad)} telefono={p.destino.telefono} nombre={p.destino.nombre} />
+        <BotonesNavegar lat={p.destino.lat} lng={p.destino.lng} direccion={direccionParaBuscar(p.destino.direccion, p.destino.localidad)} telefono={p.destino.telefono} nombre={nombreLegible(p.destino.nombre, p.destino.direccion)} />
       )}
 
       <div className="space-y-2 pt-1">
@@ -193,7 +193,7 @@ export function TarjetaParada({
             <BotonGrande variante="contorno" chico icono={<XCircle className="size-6 text-rojo" />} onClick={alNoPude}>
               No pude entregar
             </BotonGrande>
-            <BotonLlamar telefono={p.destino.telefono} nombre={p.destino.nombre} className="flex min-h-12 w-full items-center justify-center gap-2 text-base font-semibold text-celeste">
+            <BotonLlamar telefono={p.destino.telefono} nombre={nombreLegible(p.destino.nombre, p.destino.direccion)} className="flex min-h-12 w-full items-center justify-center gap-2 text-base font-semibold text-celeste">
               <Phone className="size-4" /> Llamar al cliente
             </BotonLlamar>
           </>

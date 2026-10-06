@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { direccionLegible, direccionParaBuscar, limpiarDireccion, telefonosDe } from './destino'
+import { direccionLegible, direccionParaBuscar, limpiarDireccion, nombreLegible, telefonosDe } from './destino'
 
 describe('la dirección del destino, como la lee el chofer', () => {
   it('sin los "-" sueltos ni el código postal viejo entre comas', () => {
@@ -19,6 +19,11 @@ describe('la dirección del destino, como la lee el chofer', () => {
     expect(limpiarDireccion('CONSTITUCION 2523 , 1137, Capital Federal')).toBe('CONSTITUCION 2523, CABA')
     expect(limpiarDireccion('Av. Corrientes 1234, Ciudad Autónoma de Buenos Aires')).toBe('Av. Corrientes 1234, CABA')
     expect(limpiarDireccion('Av. Corrientes 1234, C.A.B.A.')).toBe('Av. Corrientes 1234, CABA')
+    expect(limpiarDireccion('MATURIN 2449, 1416, CIUDAD AUTONOMA BUENOS AIRES')).toBe('MATURIN 2449, CABA')
+    expect(limpiarDireccion('Pepirí 1327, CP1437 Cdad. Autónoma de Buenos Aires')).toBe('Pepirí 1327, CABA')
+    // El guion que separaba la localidad no queda colgando.
+    expect(limpiarDireccion('AV CORONEL ROCA 3321 - CABA')).toBe('AV CORONEL ROCA 3321, CABA')
+    expect(limpiarDireccion('VALENTIN GOMEZ 3756 - PISO 1, 1191, CABA')).toBe('VALENTIN GOMEZ 3756 - PISO 1, CABA')
   })
 
   it('lo que Odoo repite va una sola vez', () => {
@@ -28,6 +33,9 @@ describe('la dirección del destino, como la lee el chofer', () => {
     expect(limpiarDireccion('VIAMONTE 630, 0, SAN NICOLAS')).toBe('VIAMONTE 630, SAN NICOLAS')
     expect(limpiarDireccion('Corrientes 1170, 1043, caba')).toBe('Corrientes 1170, CABA')
     expect(limpiarDireccion('CALLE 12 1212')).toBe('CALLE 12 1212')
+    // Sólo palabras enteras: el final de una altura o de un nombre no es una repetición.
+    expect(limpiarDireccion('MITRE 1500 500')).toBe('MITRE 1500 500')
+    expect(limpiarDireccion('BALBOA BOA')).toBe('BALBOA BOA')
   })
 
   it('la localidad no se repite si ya está (aunque esté escrita distinto)', () => {
@@ -62,5 +70,21 @@ describe('los teléfonos del destino', () => {
     expect(telefonosDe('4555-1234 int 22').map((t) => t.tel)).toEqual(['45551234'])
     expect(telefonosDe('')).toEqual([])
     expect(telefonosDe(null)).toEqual([])
+  })
+})
+
+describe('el nombre del destino', () => {
+  it('sin la calle que Odoo le pega cuando ya va en la dirección', () => {
+    expect(nombreLegible('BKN GROUP S.R.L., CONSTITUCION 2574', 'CONSTITUCION 2574, 1254, Capital Federal')).toBe('BKN GROUP S.R.L.')
+    expect(nombreLegible('WASSA S.R.L., MONTEAGUDO 763 DEPOSITO', 'MONTEAGUDO 763 DEPOSITO Capital Federal Capital Federal, 1044, Capital Federal')).toBe('WASSA S.R.L.')
+    expect(nombreLegible('NUEVA ROMA SRL, LUJAN 2968', 'LUJAN 2968, -, BARRACAS')).toBe('NUEVA ROMA SRL')
+  })
+
+  it('si lo de después de la coma no es la dirección, queda entero', () => {
+    expect(nombreLegible('PEREZ, JUAN', 'JUAN B. JUSTO 1234, CABA')).toBe('PEREZ, JUAN')
+    expect(nombreLegible('ACME SA, SUCURSAL 2', 'CORRIENTES 1170, CABA')).toBe('ACME SA, SUCURSAL 2')
+    expect(nombreLegible('TTE PUNILLA NORTE SRL', 'C. Gaspar M. de Jovellanos 1235')).toBe('TTE PUNILLA NORTE SRL')
+    expect(nombreLegible('BKN GROUP S.R.L., CONSTITUCION 2574', null)).toBe('BKN GROUP S.R.L., CONSTITUCION 2574')
+    expect(nombreLegible(null, 'X 1')).toBe('')
   })
 })

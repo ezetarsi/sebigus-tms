@@ -9,6 +9,7 @@ import { cn } from '@/lib/cn'
 import { MOTIVOS, TIPOS_GASTO, type GastoChofer, type MotivoNoEntrega, type OpChofer, type ParadaChofer, type TipoGastoChofer } from '@shared/chofer'
 import { cola } from './cola'
 import { nuevoId } from './conexion'
+import { nombreLegible } from './destino'
 import { achicarFoto } from './foto'
 import { esEntregaParcial, leerBultos, leerImporte, pesosExactos, redondearBultos, sumaBultos, textoBultos } from './numeros'
 import { fmtBultos, horaDe } from './TarjetaParada'
@@ -157,7 +158,7 @@ export function HojaEntrega({ p, abierta, alCerrar, hacer }: { p: ParadaChofer |
       abierta={abierta}
       alCerrar={alCerrar}
       titulo="Entrega"
-      subtitulo={p.destino.nombre}
+      subtitulo={nombreLegible(p.destino.nombre, p.destino.direccion)}
       pie={
         <div className="space-y-2">
           {sinFotoOk && !foto && <div className="text-center text-base font-semibold text-naranja">Falta la foto del remito firmado. Tocá de nuevo para confirmar igual.</div>}
@@ -278,7 +279,7 @@ export function HojaNoPude({ p, abierta, alCerrar, hacer }: { p: ParadaChofer | 
       abierta={abierta}
       alCerrar={alCerrar}
       titulo="No pude entregar"
-      subtitulo={p.destino.nombre}
+      subtitulo={nombreLegible(p.destino.nombre, p.destino.direccion)}
       pie={
         <BotonGrande variante="peligro" onClick={confirmar} cargando={guardando} disabled={!motivo || faltaNota}>
           {!motivo ? 'Elegí el motivo' : faltaNota ? 'Contá qué pasó en la nota' : 'Confirmar: no se entregó'}

@@ -7,13 +7,13 @@
 const sinAcentos = (t: string) => t.normalize('NFD').replace(/\p{M}/gu, '').toLowerCase()
 
 /** Las formas de escribir la Ciudad de Buenos Aires que trae Odoo. */
-const CABA = /(?:^|(?<=[\s,(]))(?:c(?:iu)?dad\.?\s+aut[oó]noma\s+de\s+(?:buenos\s+aires|bs\.?\s*as\.?)|ciudad\s+de\s+buenos\s+aires|capital\s+federal|cap\.?\s+fed\.?|c\.\s?a\.\s?b\.\s?a\.?|caba)(?=$|[\s,.;)])/gi
+const CABA = /(?:^|(?<=[\s,(]))(?:c(?:iu)?dad\.?\s+aut[oó]noma\s+(?:de\s+)?(?:buenos\s+aires|bs\.?\s*as\.?)|ciudad\s+de\s+buenos\s+aires|capital\s+federal|cap\.?\s+fed\.?|c\.\s?a\.\s?b\.\s?a\.?|caba)(?=$|[\s,.;)])/gi
 
-/** Código postal nuevo (C1437, C1437EOF, B1636ABC): no le sirve al chofer y en Odoo aparece repetido. */
-const CPA = /\b[A-Z]\d{4}[A-Z]{0,3}\b/g
+/** Código postal nuevo (C1437, C1437EOF, B1636ABC, CP1437): no le sirve al chofer y en Odoo aparece repetido. */
+const CPA = /\b(?:CP\s?\d{4}|[A-Z]\d{4}[A-Z]{0,3})\b/g
 
-/** Un pedazo escrito dos o más veces seguidas ("JOSE C. PAZ JOSE C. PAZ"). */
-const REPETIDO = /(\S.{2,}?)(?:\s+\1)+(?=\s|$)/gi
+/** Un pedazo escrito dos o más veces seguidas ("JOSE C. PAZ JOSE C. PAZ"), desde el principio de una palabra. */
+const REPETIDO = /(?<!\S)(\S.{2,}?)(?:\s+\1)+(?=\s|$)/gi
 
 /**
  * "LUJAN 2968, -, BARRACAS" → "LUJAN 2968, BARRACAS"; "Gral. Cerri 690, C1168ADB Cdad. Autónoma de
@@ -31,6 +31,7 @@ export function limpiarDireccion(direccion: string | null | undefined): string {
       .replace(CABA, () => ((enCaba = true), ' '))
       .replace(/\s+/g, ' ')
       .trim()
+      .replace(/^[-–\s]+|[-–\s]+$/g, '')
       .replace(REPETIDO, '$1')
     if (!parte || /^[-–.\s]*$/.test(parte) || /^\d{1,5}$/.test(parte)) continue
     if (partes.some((p) => sinAcentos(p) === sinAcentos(parte))) continue
@@ -47,6 +48,23 @@ export function direccionLegible(direccion: string | null | undefined, localidad
   if (!l) return d
   if (!d) return l
   return sinAcentos(d).includes(sinAcentos(l)) ? d : `${d} · ${l}`
+}
+
+const comparable = (t: string) => sinAcentos(t).replace(/[\s,.]+/g, ' ').trim()
+
+/**
+ * El nombre del destino sin la calle que Odoo le pega a las direcciones de entrega ("BKN GROUP S.R.L., CONSTITUCION
+ * 2574"): la dirección ya va abajo, y en la lista el nombre entero no entra. Sólo si lo de después de la coma es
+ * el principio de la dirección; si no ("PEREZ, JUAN"), queda como está.
+ */
+export function nombreLegible(nombre: string | null | undefined, direccion: string | null | undefined): string {
+  const n = (nombre ?? '').trim()
+  const i = n.lastIndexOf(',')
+  if (i <= 0) return n
+  const cola = comparable(n.slice(i + 1))
+  if (cola.length < 4 || !/\d/.test(cola)) return n
+  const dir = [comparable(limpiarDireccion(direccion)), comparable(direccion ?? '')]
+  return dir.some((d) => d.startsWith(cola)) ? n.slice(0, i).trim() : n
 }
 
 /** Para buscarla en Maps o Waze cuando el destino no tiene el punto: con la localidad, separada por coma. */

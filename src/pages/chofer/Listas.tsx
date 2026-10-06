@@ -7,7 +7,7 @@ import { entero } from '@/lib/formato'
 import { hhmm } from '@shared/tiempo'
 import { textoMotivo, type MiJornada, type OpChofer, type ParadaChofer } from '@shared/chofer'
 import type { ItemCola } from './almacen'
-import { direccionLegible } from './destino'
+import { direccionLegible, nombreLegible } from './destino'
 import { paradaActual } from './estado'
 import { CLASE_ESTADO, estadoVisible } from './puntos'
 import { cola, esperaConfirmacion, pausaDe, rechazadasDeVerdad, type EstadoCola } from './cola'
@@ -51,7 +51,7 @@ export function HojaParadas({ j, abierta, alCerrar, alElegir }: { j: MiJornada; 
                         {n}
                       </span>
                       <span className="min-w-0 flex-1">
-                        <span className="block truncate text-lg leading-tight font-bold">{p.destino.nombre}</span>
+                        <span className="block truncate text-lg leading-tight font-bold">{nombreLegible(p.destino.nombre, p.destino.direccion)}</span>
                         <span className="block truncate text-base text-suave">{direccionLegible(p.destino.direccion, p.destino.localidad)}</span>
                         <span className="mt-1 flex flex-wrap items-center gap-2 text-sm">
                           <span className={cn('rounded-full px-2 py-0.5 font-bold', e.clase)}>{e.texto}</span>
@@ -93,7 +93,7 @@ function describir(it: ItemCola, j: MiJornada | null): string {
   const parada = 'paradaId' in op && j ? j.vueltas.flatMap((v) => v.paradas).find((p) => p.id === op.paradaId) : null
   const otra = j && it.jornadaId !== j.id ? ' · de otra jornada' : ''
   if (op.tipo === 'posiciones') return `${NOMBRE_OP.posiciones} (${entero(op.posiciones.length)} ${op.posiciones.length === 1 ? 'punto' : 'puntos'})${otra}`
-  return `${NOMBRE_OP[op.tipo]}${parada ? ` · ${parada.destino.nombre}` : ''}${op.tipo === 'gasto' ? ` · ${pesosExactos(op.importe)}` : ''}${it.foto ? ' · con foto' : ''}${otra}`
+  return `${NOMBRE_OP[op.tipo]}${parada ? ` · ${nombreLegible(parada.destino.nombre, parada.destino.direccion)}` : ''}${op.tipo === 'gasto' ? ` · ${pesosExactos(op.importe)}` : ''}${it.foto ? ' · con foto' : ''}${otra}`
 }
 
 /** Chip de la cabecera: lo que no se guardó / en espera / al día / enviando / sin señal. */
