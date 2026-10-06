@@ -11,7 +11,7 @@
  *
  * Los datos raros no se esconden: quedan como avisos en la jornada (`odoo.avisos`) y se muestran.
  */
-import { and, eq, inArray, isNull, notInArray, sql, type SQL } from 'drizzle-orm'
+import { and, eq, inArray, isNull, ne, notInArray, sql, type SQL } from 'drizzle-orm'
 import type { AnyPgColumn } from 'drizzle-orm/pg-core'
 import type { Db, Executor } from '../db/client'
 import { eventos, gastos, jornadas, odooHojasRuta, odooHojasRutaLineas, planes, vehiculos, type EstadoJornada } from '../db/schema'
@@ -35,7 +35,7 @@ export type ResumenHistoria = {
   delTms: number
   /** Jornadas de Odoo que pasaron a ser la jornada del TMS que salió con esa citación. */
   absorbidas: number
-  /** Jornadas de Odoo que se borraron porque la citación dejó de estar despachada. */
+  /** Jornadas de Odoo que salen de Costos (quedan canceladas) porque la citación dejó de estar despachada. */
   quitadas: number
   hojas: number
   lineas: number
@@ -176,11 +176,14 @@ export async function importarHistoriaOdoo(db: Db, l: LecturaOdoo, p: Parametros
   const lineas = l.lineasHojaRuta ?? []
 
   await db.transaction(async (tx) => {
-    // Las que dejaron de estar despachadas (canceladas o vueltas a borrador) ya no cuentan.
+    // Las que dejaron de estar despachadas (canceladas o vueltas a borrador para corregirlas) ya no
+    // cuentan, pero no se borran: quedan canceladas con sus gastos y lo cargado a mano, y si la
+    // citación se vuelve a despachar, vuelve la misma jornada.
     if (noDespachadas.length) {
       const q = await tx
-        .delete(jornadas)
-        .where(and(eq(jornadas.origen, 'odoo'), inArray(jornadas.odooCitacionId, noDespachadas)))
+        .update(jornadas)
+        .set({ estado: 'cancelada' })
+        .where(and(eq(jornadas.origen, 'odoo'), inArray(jornadas.odooCitacionId, noDespachadas), ne(jornadas.estado, 'cancelada')))
         .returning({ id: jornadas.id })
       resumen.quitadas = q.length
     }

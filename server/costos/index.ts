@@ -326,7 +326,7 @@ export function registrarCostos(app: Hono<AppEnv>, ctx: Contexto): void {
       .from(jornadas)
       .innerJoin(planes, eq(planes.id, jornadas.planId))
       .innerJoin(vehiculos, eq(vehiculos.id, jornadas.vehiculoId))
-      .where(and(eq(jornadas.origen, 'odoo'), eq(vehiculos.esRetiro, false)))
+      .where(and(eq(jornadas.origen, 'odoo'), eq(jornadas.estado, 'terminada'), eq(vehiculos.esRetiro, false)))
     return c.json({ ...h, importando: importando != null })
   })
 

@@ -88,17 +88,35 @@ describe('importarHistoriaOdoo', () => {
     expect(await base.db.select().from(odooHojasRutaLineas)).toHaveLength(7)
   })
 
-  it('si una citación se cancela en Odoo, su jornada sale; si un renglón desaparece, también', async () => {
+  it('si una citación se cancela en Odoo, su jornada sale de Costos; si un renglón desaparece, también', async () => {
     const l = lecturaChica()
     l.citaciones = l.citaciones.map((c) => (c.id === 102 ? { ...c, state: 'canceled' } : c))
     l.lineasHojaRuta = l.lineasHojaRuta!.filter((x) => x.id !== 2)
     const r = await importarHistoriaOdoo(base.db, l, P)
     expect(r.quitadas).toBe(1)
-    expect(await base.db.select().from(jornadas)).toHaveLength(2)
-    // Las de la citación cancelada se van en cascada; la línea 2 se borra.
-    expect((await base.db.select().from(odooHojasRutaLineas)).map((x) => x.odooId).sort()).toEqual([1, 3, 4, 7])
+    expect((await filasDeCostos(base.db, { desde: '2026-09-01', hasta: '2026-09-30' })).map((f) => f.citacion).sort()).toEqual(['CT/101', 'CT/103'])
+    // La línea 2 se borra.
+    expect((await base.db.select().from(odooHojasRutaLineas)).map((x) => x.odooId).sort()).toEqual([1, 3, 4, 5, 6, 7])
     await importarHistoriaOdoo(base.db, lecturaChica(), P)
     expect(await base.db.select().from(jornadas)).toHaveLength(3)
+    expect(await filasDeCostos(base.db, { desde: '2026-09-01', hasta: '2026-09-30' })).toHaveLength(3)
+  })
+
+  it('una citación que vuelve un rato a borrador (para corregirla) no pierde sus gastos ni lo cargado a mano', async () => {
+    const [antes] = await base.db.select().from(jornadas).where(eq(jornadas.odooCitacionId, 102))
+    await base.db.insert(gastos).values({ jornadaId: antes.id, tipo: 'estacionamiento', importe: 2_500 })
+    await base.db.update(jornadas).set({ notas: 'Factura 0003-123', manuales: ['notas'] }).where(eq(jornadas.id, antes.id))
+    const enBorrador = lecturaChica()
+    enBorrador.citaciones = enBorrador.citaciones.map((c) => (c.id === 102 ? { ...c, state: 'draft' } : c))
+    await importarHistoriaOdoo(base.db, enBorrador, P)
+    expect((await filasDeCostos(base.db, { desde: '2026-09-01', hasta: '2026-09-01' })).map((f) => f.citacion)).toEqual(['CT/101'])
+    await importarHistoriaOdoo(base.db, lecturaChica(), P)
+    const [despues] = await base.db.select().from(jornadas).where(eq(jornadas.odooCitacionId, 102))
+    expect(despues).toMatchObject({ id: antes.id, estado: 'terminada', notas: 'Factura 0003-123' })
+    const fila = (await filasDeCostos(base.db, { desde: '2026-09-01', hasta: '2026-09-01' })).find((f) => f.citacion === 'CT/102')!
+    expect(fila.otros).toBe(2_500)
+    await base.db.delete(gastos).where(eq(gastos.jornadaId, antes.id))
+    await base.db.update(jornadas).set({ notas: null, manuales: [] }).where(eq(jornadas.id, antes.id))
   })
 
   it('los números cierren: servicio, extra (real + estimada), peajes, bultos, destinos y remitos', async () => {

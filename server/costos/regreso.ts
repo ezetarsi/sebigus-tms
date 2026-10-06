@@ -78,7 +78,7 @@ async function estimar(ctx: Contexto, geocodificar: boolean): Promise<number> {
     .select({ id: jornadas.id, odoo: jornadas.odoo })
     .from(jornadas)
     .innerJoin(vehiculos, eq(vehiculos.id, jornadas.vehiculoId))
-    .where(and(eq(jornadas.origen, 'odoo'), eq(vehiculos.esRetiro, false)))
+    .where(and(eq(jornadas.origen, 'odoo'), eq(jornadas.estado, 'terminada'), eq(vehiculos.esRetiro, false)))
   if (!js.length) return 0
   const lineas = await db
     .select({ jornadaId: odooHojasRuta.jornadaId, l: odooHojasRutaLineas })
