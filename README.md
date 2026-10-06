@@ -17,7 +17,8 @@ npm run dev          # API en :8799, web en :5190
 ## Producción
 
 `https://tms.sebigus.com.ar` en el servidor de Azure: [docs/deploy.md](docs/deploy.md) (runbook),
-[docs/odoo.md](docs/odoo.md) (qué lee y escribe en Odoo) y [docs/api-wms.md](docs/api-wms.md) (API del WMS).
+[docs/odoo.md](docs/odoo.md) (qué lee y escribe en Odoo), [docs/api-wms.md](docs/api-wms.md) (API del WMS) y
+[docs/rastreadores.md](docs/rastreadores.md) (rastreadores GPS con Traccar: qué comprar, instalar y configurar).
 
 ```bash
 bash scripts/deploy.sh          # versión nueva (con pg_dump antes y vuelta atrás si no arranca)

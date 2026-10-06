@@ -22,6 +22,7 @@ Odoo, el ERP de Walden y las otras apps. Todo se maneja desde la PC con Git Bash
 | Respaldos | `tms-respaldo.timer`: `pg_dump` cada hora (48 h completas + uno por día 30 días) y espejo de las fotos en `/mnt/datos/tms/respaldos`; además un `pg_dump` antes de cada deploy (`deploy-*.dump`, los últimos 30) |
 | Mapa vial | OSRM propio (v5.27.1 ya compilado, MLD): `osrm.service` en **127.0.0.1:5000**, programa y datos en `/mnt/datos/tms/osrm`, `/opt/osrm/actualizar.sh`, `osrm-actualizar.timer` los domingos 04:30 |
 | nginx | `/etc/nginx/sites-available/tms` (enlazado en `sites-enabled`), copia en `infra/nginx/tms.conf` |
+| Rastreadores GPS (Traccar) | **No instalado todavía** (lo aprueba Ezequiel cuando estén los equipos): `/opt/traccar`, servicio `traccar`, puertos 5027 (Teltonika) y 5004 (Queclink) abiertos en el NSG, reenvía al TMS en 127.0.0.1:8099. Copias en `infra/traccar/`; runbook en [rastreadores.md](rastreadores.md) |
 | Página de "próximamente" | `/var/www/tms/pronto.html` (copia en `infra/nginx/pronto.html`) |
 
 Copias versionadas de todo lo que se instala: `infra/` (como `walden/infra` para el ERP). Si se cambia algo en el
@@ -72,9 +73,12 @@ sudo grep ^TMS_API_KEY= /opt/tms/.env          # para dársela a quien programa 
 
 # Nominatim (segunda opinión de las direcciones) pide un correo de contacto.
 echo logistica@sebigus.com.ar | sudo /opt/tms/cargar-variable.sh NOMINATIM_EMAIL
+
+# Rastreadores GPS (cuando se instale Traccar: docs/rastreadores.md). Sin ella el ingreso de posiciones está apagado.
+openssl rand -hex 32 | sudo /opt/tms/cargar-variable.sh RASTREO_CLAVE
 ```
 
-Claves permitidas: `ODOO_*`, `TMS_API_KEY`, `OSRM_URL`, `NOMINATIM_EMAIL`, `GEOCODER`. Cada cambio deja una copia del
+Claves permitidas: `ODOO_*`, `TMS_API_KEY`, `OSRM_URL`, `NOMINATIM_EMAIL`, `GEOCODER`, `RASTREO_CLAVE`, `RASTREO_CLAVE_OSMAND`. Cada cambio deja una copia del
 `.env` anterior (`/opt/tms/env.antes-*`, las últimas 10) y reinicia el TMS si ya está andando.
 
 ### 4. Mapa vial — `bash scripts/osrm/instalar.sh`
@@ -215,6 +219,13 @@ sudo rm /mnt/datos/tms/data/credenciales-iniciales.txt      # después de anotar
   `… contrasena <usuario>`, `… desactivar <usuario>`.
 - **Configuración → Depósito**: corregir la ubicación del Parque Logístico Sur (se crea con un punto provisorio).
 - Mirar el log del arranque: `sudo journalctl -u tms -n 50 -o cat` (los avisos empiezan con ⚠).
+
+### 8. Rastreadores GPS — cuando Ezequiel lo apruebe y estén los equipos
+
+Traccar en el mismo servidor (recibe los protocolos de los equipos y le reenvía cada posición al TMS), la clave
+`RASTREO_CLAVE`, los puertos 5027/5004 en el NSG de Azure y la regla de nginx que cierra `/api/rastreo/traccar` desde
+afuera: todo paso a paso en [rastreadores.md](rastreadores.md). El TMS ya está listo (Flota › Rastreadores GPS,
+Planificar, la hoja de ruta, En vivo); sin Traccar los rastreadores simplemente no mandan.
 
 ## Deploys siguientes
 

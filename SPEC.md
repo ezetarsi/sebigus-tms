@@ -32,6 +32,7 @@
 | **Optimizador** (`shared/optimizador/`) | TypeScript puro (sin dependencias), corre en el servidor. VRP con ventanas horarias, capacidad, vueltas, jornada paga y fin en la última entrega. |
 | **Mapa vial** | OSRM propio en el servidor (v5.27.1 ya compilado, sin compilar ni apt; AMBA recortado de OpenStreetMap, MLD) para la matriz de tiempos y el dibujo de las rutas. En desarrollo: el mismo OSRM local (`scripts/osrm/local.ps1`), el público de demostración o una estimación por distancia. |
 | **Geocodificación** | Georef (API del Estado argentino, gratis) → Nominatim de respaldo → pin manual del analista, que manda. |
+| **Rastreadores GPS** | Equipos portátiles 4G de Sebigus, uno por camión (los camiones son de transportistas que rotan): se entregan en el depósito al cargar y vuelven al final del día. Mandan a **Traccar** (en el servidor), que reenvía cada posición al TMS (`/api/rastreo/traccar`; plan B y pruebas: OsmAnd en `/api/rastreo/osmand`). Con la app del operario a la vez, manda el rastreador y el teléfono cubre sus huecos. Ver [docs/rastreadores.md](docs/rastreadores.md). |
 | **Odoo** | Lee remitos, clientes, transportistas, vehículos y citaciones; escribe citaciones, hojas de ruta y estados de entrega. **La escritura arranca apagada** (`ODOO_ESCRITURA=1` la prende). |
 
 ## 3. El modelo
@@ -53,7 +54,8 @@ tiempo reales van en UTC (`timestamptz`).
   otra vuelve a cargar. Sólo la última termina en la última entrega.
 - **Parada**: un destino dentro de una vuelta, con su orden, ETA, ventana y lo que pasó de verdad
   (llegada, salida, entregado/no entregado, motivo, receptor, foto, posición).
-- **Posición**: los pings del GPS del chofer durante la jornada.
+- **Posición**: los pings del GPS durante la jornada: del teléfono del chofer y del **rastreador** que lleva el camión
+  (se le asigna al cargar; un rastreador está en una sola jornada a la vez y se libera solo al terminarla).
 
 ### El tiempo pago y lo productivo
 
