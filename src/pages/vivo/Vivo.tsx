@@ -8,9 +8,10 @@
  * recuerdan; a la derecha el feed de alertas y de lo que va detectando el GPS. Al elegir un camión se
  * atenúan los demás y abajo aparece todo lo que se sabe de él (y se lo puede seguir con la cámara).
  * "Repetir el día" reproduce los recorridos en el tiempo y la "pantalla de control" es para un
- * monitor en la pared: pantalla completa, sin menús, con las alertas grandes.
+ * monitor en la pared: pantalla completa, sin menús, con las alertas grandes. Si no se eligió otra
+ * fecha, sigue al día real (pasa la medianoche sola); la pantalla de control muestra siempre hoy.
  */
-import { CalendarDays, History, Maximize, Minimize, Radio, Truck } from 'lucide-react'
+import { CalendarDays, Filter, History, Maximize, Minimize, Radio, Truck } from 'lucide-react'
 import { AnimatePresence, motion } from 'motion/react'
 import { useEffect, useMemo, useRef, useState } from 'react'
 import { cn } from '@/lib/cn'
@@ -18,23 +19,30 @@ import { duracion, fechaCorta, pct, pesosCorto } from '@/lib/formato'
 import { encuadrar, Mapa, useMapa } from '@/mapa/Mapa'
 import { Panel } from '@/ui/Panel'
 import { Cargando, Vacio } from '@/ui/Estados'
-import { fechaBA } from '@shared/tiempo'
 import type { DetalleJornada } from '@shared/chofer'
 import { horaCorta } from './ChipCamion'
 import { useAhora, useEnVivo } from './datos'
-import { filtrar, useCapas, useFiltros } from './filtros'
+import { eleccionFecha, fechaVisible, useHoy } from './dia'
+import { filtrar, hayFiltros, sanearFiltros, useCapas, useFiltros } from './filtros'
 import { CapasVivo } from './MapaVivo'
 import { BarraFiltros, BarraRepetir, BotonCapas, ListaAlertas, PanelCamion, TarjetaCamion } from './Paneles'
 
 export function Vivo() {
-  const [fecha, setFecha] = useState(fechaBA())
+  const [control, setControl] = useState(() => new URLSearchParams(window.location.search).get('control') === '1')
+  const hoy = useHoy()
+  /** La fecha elegida a mano en el calendario (null = seguir el día de hoy). */
+  const [elegida, setElegida] = useState<string | null>(null)
+  const fecha = fechaVisible(elegida, hoy, control)
   const v = useEnVivo(fecha)
-  const [filtros, cambiarFiltros, limpiarFiltros] = useFiltros()
+  const [guardados, cambiarFiltros, limpiarFiltros] = useFiltros()
+  // Lo recordado que hoy no existe (una jornada de otro día, un transportista sin camiones) no deja la pantalla vacía.
+  const filtros = useMemo(() => sanearFiltros(guardados, v.jornadas), [guardados, v.jornadas])
   const [capas, cambiarCapas] = useCapas()
   const [seleccion, setSeleccion] = useState<number | null>(null)
   const [seguir, setSeguir] = useState(false)
-  const [control, setControl] = useState(() => new URLSearchParams(window.location.search).get('control') === '1')
   const [repetir, setRepetir] = useState<{ t: number; jugando: boolean; velocidad: number } | null>(null)
+  // Otro día (la medianoche o el calendario): lo que se estaba repitiendo era del anterior.
+  useEffect(() => setRepetir(null), [fecha])
 
   const visibles = useMemo(() => filtrar(v.jornadas, filtros), [v.jornadas, filtros])
   const sel = seleccion != null ? v.porId.get(seleccion) : undefined
@@ -136,7 +144,7 @@ export function Vivo() {
 
       {/* Arriba: capas, repetir y pantalla de control */}
       <div className={cn('absolute top-3 z-20 flex items-center gap-2', control ? 'left-4' : 'left-[404px]')}>
-        {control && <RelojControl />}
+        {control && <RelojControl fecha={fecha} conectado={v.conectado} />}
         <BotonCapas capas={capas} cambiar={cambiarCapas} />
         <button
           onClick={() => setRepetir((r) => (r ? null : rango ? { t: rango.desde, jugando: true, velocidad: 120 } : null))}
@@ -156,6 +164,12 @@ export function Vivo() {
             <KpiLinea etiqueta="Extra" valor={kpi.extra ? pesosCorto(kpi.extra) : '$ 0'} tono={kpi.extra ? 'text-rojo' : 'text-verde'} />
           </div>
         )}
+        {control && hayFiltros(filtros) && (
+          // En la pantalla de control no se ven los filtros: que se sepa que hay y se puedan sacar.
+          <button onClick={limpiarFiltros} className="vidrio flex h-9 items-center gap-1.5 rounded-xl px-3 text-xs font-medium text-magenta shadow-flota" title="Sacar los filtros">
+            <Filter className="size-3.5" /> Filtrado: {visibles.length} de {v.jornadas.length} · Limpiar
+          </button>
+        )}
       </div>
 
       {/* Izquierda: el día, los filtros y los camiones */}
@@ -165,10 +179,10 @@ export function Vivo() {
             <div className="flex items-center gap-2">
               <Radio className="size-5 text-magenta" />
               <h1 className="font-display text-lg font-semibold">En vivo</h1>
-              <Latencia conectado={v.conectado} latencia={v.latencia} />
+              <Latencia conectado={v.conectado} huboConexion={v.huboConexion} latencia={v.latencia} />
               <label className="ml-auto flex items-center gap-1.5 rounded-lg border border-borde bg-superficie-2/60 px-2 py-1 text-xs text-suave">
                 <CalendarDays className="size-3.5" />
-                <input type="date" value={fecha} onChange={(e) => e.target.value && setFecha(e.target.value)} className="bg-transparent text-texto outline-none" aria-label="Fecha" />
+                <input type="date" value={fecha} onChange={(e) => e.target.value && setElegida(eleccionFecha(e.target.value, hoy))} className="bg-transparent text-texto outline-none" aria-label="Fecha" />
               </label>
             </div>
             <div className="mt-3 grid grid-cols-4 gap-2">
@@ -249,7 +263,7 @@ export function Vivo() {
         {sel && (
           <motion.div key={`sel-${sel.id}`} initial={{ opacity: 0, y: 24 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: 24 }} className="absolute bottom-3 z-10 h-[320px]" style={{ left: margenIzq - 8, right: control ? margenDer : 56 }}>
             <Panel solido className="h-full overflow-hidden">
-              <PanelCamion j={sel} d={v.detalles.get(sel.id)} seguir={seguir} alSeguir={() => setSeguir((s) => !s)} alCerrar={() => elegir(null)} />
+              <PanelCamion j={sel} d={v.detalles.get(sel.id)} repetir={repetir?.t ?? null} seguir={seguir} alSeguir={() => setSeguir((s) => !s)} alCerrar={() => elegir(null)} />
             </Panel>
           </motion.div>
         )}
@@ -303,11 +317,18 @@ function Encuadre({
   return null
 }
 
-function Latencia({ conectado, latencia }: { conectado: boolean; latencia: { p50: number; p95: number; n: number } | null }) {
+function Latencia({ conectado, huboConexion, latencia }: { conectado: boolean; huboConexion: boolean; latencia: { p50: number; p95: number; n: number } | null }) {
+  // Se cortó (red, servidor, sesión): lo que se ve se actualiza cada 20 s, no al instante.
+  if (!conectado && huboConexion)
+    return (
+      <span className="ml-1 flex items-center gap-1 text-[11px] text-naranja" title="Se cortó la conexión en tiempo real: se reintenta solo. Mientras tanto se actualiza cada 20 s.">
+        <span className="size-1.5 rounded-full bg-naranja" /> sin conexión · reconectando…
+      </span>
+    )
   return (
     <span
       className={cn('ml-1 flex items-center gap-1 text-[11px]', conectado ? 'text-verde' : 'text-tenue')}
-      title={latencia ? `Del teléfono a esta pantalla: mediana ${(latencia.p50 / 1000).toFixed(1)} s, p95 ${(latencia.p95 / 1000).toFixed(1)} s (${latencia.n} puntos)` : 'Esperando posiciones'}
+      title={latencia ? `Del teléfono a esta pantalla: mediana ${(latencia.p50 / 1000).toFixed(1).replace('.', ',')} s, p95 ${(latencia.p95 / 1000).toFixed(1).replace('.', ',')} s (${latencia.n} puntos)` : 'Esperando posiciones'}
       data-latencia-p50={latencia?.p50 ?? ''}
       data-latencia-p95={latencia?.p95 ?? ''}
       data-latencia-n={latencia?.n ?? 0}
@@ -337,7 +358,14 @@ function KpiLinea({ etiqueta, valor, tono }: { etiqueta: string; valor: string; 
   )
 }
 
-function RelojControl() {
+/** La pantalla de control: el día y la hora, y si los datos llegan al instante. */
+function RelojControl({ fecha, conectado }: { fecha: string; conectado: boolean }) {
   const ahora = useAhora(1000)
-  return <div className="vidrio numeros flex h-9 items-center rounded-xl px-4 font-display text-lg font-semibold shadow-flota">{horaCorta(ahora)}</div>
+  return (
+    <div className="vidrio flex h-9 items-center gap-2.5 rounded-xl px-4 shadow-flota" title={conectado ? 'En directo' : 'Sin conexión en tiempo real: se reintenta solo'}>
+      <span className={cn('size-2 rounded-full', conectado ? 'latido bg-verde' : 'bg-naranja')} />
+      <span className="text-xs font-medium text-suave first-letter:uppercase">{fechaCorta(fecha)}</span>
+      <span className="numeros font-display text-lg font-semibold">{horaCorta(ahora)}</span>
+    </div>
+  )
 }
