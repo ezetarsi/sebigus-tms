@@ -8,21 +8,21 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { toast } from 'sonner'
 import { get } from '@/lib/api'
 import { useDatos } from '@/lib/useDatos'
-import { useVivo } from '@/lib/vivo'
+import { useVivo, type EventoVivo } from '@/lib/vivo'
 import type { DetalleJornada, EstadoVivo, JornadaVivo, NivelAlerta, ProximaVivo, ResumenLiviano } from '@shared/chofer'
 import type { HitoSeguimiento, LatidoGps } from '@shared/seguimiento'
+import { conAlertaDelEvento, conAlertasDelEstado, type Aviso } from './feed'
+
+export type { Aviso } from './feed'
 
 export type Objetivo = { lat: number; lng: number; rumbo: number | null; ts: number }
 
-export type Aviso = {
-  clave: string
-  jornadaId: number
-  nivel: NivelAlerta
-  texto: string
-  ts: string
-  activa?: boolean
-  /** 'alerta' | 'hito' (lo que detectó el GPS: llegadas, salidas…). */
-  clase: 'alerta' | 'hito'
+/** El servidor manda un latido cada 25 s: sin ninguna señal en 40 s, ya no está "en directo". */
+export const SIN_SENAL_VIVO_MS = 40_000
+
+/** ¿Llegan los datos al instante? Sólo si la conexión está abierta y el servidor dio señales hace poco. */
+export function enDirecto(ultimaSenal: number | null, caida: boolean, ahora: number): boolean {
+  return !caida && ultimaSenal != null && ahora - ultimaSenal < SIN_SENAL_VIVO_MS
 }
 
 type EventoPosicion = { jornadaId: number; lat: number; lng: number; ts: string; velocidad: number | null; rumbo: number | null; precision: number | null; bateria?: number | null }
@@ -57,6 +57,10 @@ export function useEnVivo(fecha: string) {
   const [rutas, setRutas] = useState<Map<number, [number, number][]>>(new Map())
   const [feed, setFeed] = useState<Aviso[]>([])
   const [conectado, setConectado] = useState(false)
+  const [huboConexion, setHuboConexion] = useState(false)
+  const ultimaSenal = useRef<number | null>(null)
+  const caida = useRef(false)
+  const revisarConexion = useCallback(() => setConectado(enDirecto(ultimaSenal.current, caida.current, Date.now())), [])
   const [latencia, setLatencia] = useState<{ p50: number; p95: number; n: number } | null>(null)
   const jornadas = useMemo(() => estado?.jornadas ?? [], [estado])
   const porId = useMemo(() => new Map(jornadas.map((j) => [j.id, j])), [jornadas])
@@ -123,14 +127,9 @@ export function useEnVivo(fecha: string) {
       for (const j of jornadas) if (j.estado === 'terminada') m.delete(j.id)
       return m
     })
-    // Alertas activas al feed (una vez por clave).
-    setFeed((f) => {
-      const ya = new Set(f.map((a) => a.clave))
-      const nuevas: Aviso[] = jornadas.flatMap((j) => j.alertas.filter((a) => !ya.has(a.clave)).map((a) => ({ ...a, ts: a.desde ?? new Date().toISOString(), activa: true, clase: 'alerta' as const })))
-      const activas = new Set(jornadas.flatMap((j) => j.alertas.map((a) => a.clave)))
-      return [...nuevas, ...f.map((a) => (a.activa && !activas.has(a.clave) ? { ...a, activa: false } : a))].slice(0, 150)
-    })
-  }, [jornadas])
+    // Alertas al feed: una fila por alerta (la misma clave que el SSE), resueltas cuando el estado ya no las trae.
+    setFeed((f) => conAlertasDelEstado(f, jornadas, estado?.ahora ?? null))
+  }, [jornadas, estado?.ahora])
 
   const recarga = useRef<ReturnType<typeof setTimeout> | null>(null)
   const programarRecarga = useCallback(() => {
@@ -143,8 +142,7 @@ export function useEnVivo(fecha: string) {
     [setDatos],
   )
 
-  useVivo(['vivo'], (e) => {
-    setConectado(true)
+  const alEvento = (e: EventoVivo) => {
     const id = (e.datos as { jornadaId?: number }).jornadaId
     if (id == null || !porIdRef.current.has(id)) return
     if (e.tipo === 'posicion') {
@@ -182,10 +180,24 @@ export function useEnVivo(fecha: string) {
       void cargarDetalle(id)
     } else if (e.tipo === 'alerta') {
       const a = e.datos as { nivel: NivelAlerta; texto: string; ts: string; clave?: string }
-      setFeed((f) => [{ clave: `ev:${a.clave ?? a.texto}:${a.ts}`, jornadaId: id, nivel: a.nivel, texto: a.texto, ts: a.ts, activa: true, clase: 'alerta' as const }, ...f].slice(0, 150))
+      setFeed((f) => conAlertaDelEvento(f, id, a))
       if (a.nivel !== 'info') toast.warning(a.texto, { description: porIdRef.current.get(id)?.vehiculo, duration: 6000 })
     }
+  }
+  useVivo(['vivo'], alEvento, (abierta) => {
+    caida.current = !abierta
+    if (abierta) {
+      ultimaSenal.current = Date.now()
+      setHuboConexion(true)
+    }
+    revisarConexion()
   })
+
+  // Si deja de llegar el latido del servidor (red cortada, sesión vencida), ya no dice "en directo".
+  useEffect(() => {
+    const t = setInterval(revisarConexion, 5_000)
+    return () => clearInterval(t)
+  }, [revisarConexion])
 
   // Latencia: la mediana y el p95 de los últimos puntos.
   useEffect(() => {
@@ -197,7 +209,7 @@ export function useEnVivo(fecha: string) {
     return () => clearInterval(t)
   }, [])
 
-  return { estado, jornadas, porId, detalles, objetivos, rutas, feed, conectado, latencia, cargando, error, recargar, cargarDetalle }
+  return { estado, jornadas, porId, detalles, objetivos, rutas, feed, conectado, huboConexion, latencia, cargando, error, recargar, cargarDetalle }
 }
 
 /** Mete el resumen del seguimiento en la jornada y recalcula lo que depende de él (próxima, fin, extra). */

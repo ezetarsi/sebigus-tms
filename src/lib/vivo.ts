@@ -19,9 +19,15 @@ export function esperaReintento(n: number): number {
   return Math.min(60_000, 3_000 * 2 ** Math.max(0, n))
 }
 
-export function useVivo(canales: string[], alRecibir: (e: EventoVivo) => void): void {
+/**
+ * `alConexion` (opcional): true cada vez que el servidor da señales de vida (al conectar, con cada
+ * evento y con el latido de cada 25 s); false cuando se corta. Para mostrar si de verdad está "en directo".
+ */
+export function useVivo(canales: string[], alRecibir: (e: EventoVivo) => void, alConexion?: (abierta: boolean) => void): void {
   const fn = useRef(alRecibir)
   fn.current = alRecibir
+  const conexion = useRef(alConexion)
+  conexion.current = alConexion
   const clave = canales.join(',')
   useEffect(() => {
     if (!clave) return
@@ -33,8 +39,11 @@ export function useVivo(canales: string[], alRecibir: (e: EventoVivo) => void): 
       es = new EventSource(`/api/vivo?canales=${encodeURIComponent(clave)}`)
       es.addEventListener('hola', () => {
         fallos = 0
+        conexion.current?.(true)
       })
+      es.addEventListener('latido', () => conexion.current?.(true))
       es.addEventListener('evento', (m) => {
+        conexion.current?.(true)
         try {
           fn.current(JSON.parse((m as MessageEvent).data))
         } catch {
@@ -42,6 +51,7 @@ export function useVivo(canales: string[], alRecibir: (e: EventoVivo) => void): 
         }
       })
       es.onerror = () => {
+        conexion.current?.(false)
         es?.close()
         if (cerrado) return
         // ¿Sigue la sesión? Si no, el 401 avisa y esta pantalla se desmonta (cleanup de abajo).
