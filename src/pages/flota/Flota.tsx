@@ -126,9 +126,9 @@ export function Flota() {
           </div>
         </header>
 
-        {error && <MensajeError>{error}</MensajeError>}
+        {error && <MensajeError alReintentar={() => void recargar()}>{error}</MensajeError>}
         {!datos ? (
-          <Cargando className="h-64" />
+          !error && <Cargando className="h-64" />
         ) : !grupos.length ? (
           <div className="vidrio rounded-xl2">
             <Vacio icono={<Truck className="size-8" />} titulo="No hay vehículos para mostrar">

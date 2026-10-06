@@ -63,8 +63,7 @@ export function Sistema() {
     if (e.canal === 'costos') void historia.recargar()
   })
 
-  if (estado.error) return <MensajeError>{estado.error}</MensajeError>
-  if (!estado.datos) return <Cargando />
+  if (!estado.datos) return estado.error ? <MensajeError alReintentar={() => void estado.recargar()}>{estado.error}</MensajeError> : <Cargando />
   const e = estado.datos
   const s = e.odoo.ultimaSync
   const h = historia.datos
@@ -97,6 +96,7 @@ export function Sistema() {
 
   return (
     <div className="space-y-5">
+      {estado.error && <MensajeError alReintentar={() => void estado.recargar()}>{estado.error}</MensajeError>}
       <Bloque
         titulo="Odoo"
         bajada="De Odoo se leen los remitos, clientes, transportistas, vehículos y citaciones (con sus hojas de ruta)."
@@ -155,8 +155,13 @@ export function Sistema() {
           )
         }
       >
+        {historia.error && (
+          <div className="mb-3">
+            <MensajeError alReintentar={() => void historia.recargar()}>No se pudo leer la historia: {historia.error}</MensajeError>
+          </div>
+        )}
         {!h ? (
-          <Cargando />
+          !historia.error && <Cargando />
         ) : (
           <>
             <Linea icono={<History className="size-4" />} titulo="Citaciones importadas (sin retiros)" tono={h.jornadas ? 'bien' : 'ojo'}>
