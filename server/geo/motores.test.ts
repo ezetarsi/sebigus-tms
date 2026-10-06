@@ -22,29 +22,45 @@ import { CacheMatriz } from '../planes/matriz'
 import { MotorDistancia, MotorOsrm } from './motores'
 import type { Geocodificador, LatLng } from './tipos'
 
-/** Un OSRM de mentira que se puede apagar: tiempos de 999 s y un recorrido de 5 puntos. */
+/**
+ * Un OSRM de mentira que se puede apagar: tiempos de 999 s y un recorrido de 5 puntos por tramo.
+ * `aislados`: puntos sin camino por calle ("lng,lat" como van en la URL): la ruta que los toca da 400
+ * NoRoute, como OSRM. `tabla`: 'NoSegment' la rechaza (400), 503 es una caída.
+ */
 function osrmFalso() {
-  const estado = { arriba: false, pedidos: 0 }
+  const estado = { arriba: false, pedidos: 0, rutas: 0, aislados: new Set<string>(), tabla: 'ok' as 'ok' | 'NoSegment' | 503 }
   const fetch: typeof globalThis.fetch = async (entrada) => {
     estado.pedidos++
     if (!estado.arriba) throw new TypeError('fetch failed (ECONNREFUSED)')
     const url = new URL(String(entrada))
-    const json = (x: unknown) => new Response(JSON.stringify(x), { status: 200, headers: { 'Content-Type': 'application/json' } })
+    const json = (x: unknown, status = 200) => new Response(JSON.stringify(x), { status, headers: { 'Content-Type': 'application/json' } })
     if (url.pathname.startsWith('/table/')) {
+      if (estado.tabla === 503) return new Response('Service Unavailable', { status: 503 })
+      if (estado.tabla === 'NoSegment') return json({ code: 'NoSegment', message: 'Could not find a matching segment for coordinate 1' }, 400)
       const fuentes = (url.searchParams.get('sources') ?? '').split(';')
       const destinosT = (url.searchParams.get('destinations') ?? '').split(';')
       const m = fuentes.map((a) => destinosT.map((b) => (a === b ? 0 : 999)))
       return json({ code: 'Ok', durations: m, distances: m.map((f) => f.map((x) => x * 10)) })
     }
     if (url.pathname.startsWith('/route/')) {
-      const [a, b] = url.pathname.split('/').at(-1)!.split(';').map((p) => p.split(',').map(Number) as [number, number])
-      const c: [number, number][] = [0, 0.25, 0.5, 0.75, 1].map((t) => [a[0] + (b[0] - a[0]) * t + 0.0001, a[1] + (b[1] - a[1]) * t])
+      estado.rutas++
+      const textos = url.pathname.split('/').at(-1)!.split(';')
+      if (textos.some((t) => estado.aislados.has(t))) return json({ code: 'NoRoute', message: 'Impossible route between points' }, 400)
+      const ps = textos.map((t) => t.split(',').map(Number) as [number, number])
+      const c: [number, number][] = [[ps[0][0] + 0.0001, ps[0][1]]]
+      for (let i = 0; i < ps.length - 1; i++) {
+        const [a, b] = [ps[i], ps[i + 1]]
+        for (const t of [0.25, 0.5, 0.75, 1]) c.push([a[0] + (b[0] - a[0]) * t + 0.0001, a[1] + (b[1] - a[1]) * t])
+      }
       return json({ code: 'Ok', routes: [{ geometry: { coordinates: c } }] })
     }
     return new Response('no', { status: 404 })
   }
   return { estado, fetch }
 }
+
+/** Cómo va un punto en la URL de OSRM. */
+const enUrl = (x: LatLng) => `${x.lng.toFixed(6)},${x.lat.toFixed(6)}`
 
 /** Un logger que anota lo que avisa. */
 function loggerAnotado() {
@@ -93,6 +109,63 @@ describe('MotorOsrm cuando OSRM no responde', () => {
     o.estado.arriba = true
     expect((await motor.matriz([p(0), p(1)])).estimada).toBe(true)
     expect(o.estado.pedidos).toBe(pedidos)
+  })
+})
+
+describe('MotorOsrm cuando OSRM anda pero rechaza un pedido', () => {
+  it('un NoRoute no deja a OSRM como caído: sólo el tramo sin camino va en línea recta', async () => {
+    const o = osrmFalso()
+    o.estado.arriba = true
+    const { log, lineas } = loggerAnotado()
+    // Con 60 s de pausa: si el rechazo se tomara como caída, la matriz de después saldría estimada sin preguntar.
+    const motor = new MotorOsrm('http://osrm.falso', log, { fetch: o.fetch, pausaTrasFalloMs: 60_000 })
+    const aislado = p(3)
+    o.estado.aislados.add(enUrl(aislado))
+    const g = await motor.geometria([p(0), p(1), aislado])
+    expect(g.estimada).toBeFalsy()
+    // p0 → p1 por calle (5 puntos) y p1 → aislado derecho (1 más).
+    expect(g).toHaveLength(6)
+    expect(g[1][0]).not.toBe(p(0).lng)
+    expect(g.at(-1)).toEqual([aislado.lng, aislado.lat])
+
+    const antes = o.estado.pedidos
+    const m = await motor.matriz([p(0), p(1)])
+    expect(m.estimada).toBeFalsy()
+    expect(m.duracion[0][1]).toBe(999)
+    expect(o.estado.pedidos).toBe(antes + 1)
+    expect(lineas.some((l) => l.includes('no respondió'))).toBe(false)
+
+    // El tramo sin camino se avisa una vez, no en cada dibujo.
+    await motor.geometria([p(0), p(1), aislado])
+    expect(lineas.filter((l) => l.includes('no encuentra camino'))).toHaveLength(1)
+  })
+
+  it('una tabla rechazada (NoSegment) sale estimada, pero el pedido siguiente vuelve a ir a OSRM', async () => {
+    const o = osrmFalso()
+    o.estado.arriba = true
+    o.estado.tabla = 'NoSegment'
+    const { log, lineas } = loggerAnotado()
+    const motor = new MotorOsrm('http://osrm.falso', log, { fetch: o.fetch, pausaTrasFalloMs: 60_000 })
+    expect((await motor.matriz([p(0), p(1)])).estimada).toBe(true)
+    expect(lineas.some((l) => l.includes('no respondió'))).toBe(false)
+    o.estado.tabla = 'ok'
+    const m = await motor.matriz([p(0), p(1)])
+    expect(m.estimada).toBeFalsy()
+    expect(m.duracion[0][1]).toBe(999)
+  })
+
+  it('un 503 sí es una caída: estima un rato sin volver a preguntar', async () => {
+    const o = osrmFalso()
+    o.estado.arriba = true
+    o.estado.tabla = 503
+    const { log, lineas } = loggerAnotado()
+    const motor = new MotorOsrm('http://osrm.falso', log, { fetch: o.fetch, pausaTrasFalloMs: 60_000 })
+    expect((await motor.matriz([p(0), p(1)])).estimada).toBe(true)
+    o.estado.tabla = 'ok'
+    const pedidos = o.estado.pedidos
+    expect((await motor.matriz([p(0), p(1)])).estimada).toBe(true)
+    expect(o.estado.pedidos).toBe(pedidos)
+    expect(lineas.filter((l) => l.includes('no respondió'))).toHaveLength(1)
   })
 })
 
@@ -169,6 +242,29 @@ describe('el dibujo por calle y el regreso', () => {
     o.estado.arriba = true
     const g = await dibujarSecuencia(ctx, '2026-10-06', pedido)
     expect(g?.coords.length).toBeGreaterThan(3)
+  })
+
+  it('una vuelta con un tramo sin camino (NoRoute) se dibuja una vez y no se vuelve a pedir en cada consulta', async () => {
+    const [a, b] = await database.db
+      .insert(destinos)
+      .values([
+        { clave: 'dir:iso-a', nombre: 'Iso A', direccion: 'A 10', lat: -34.66, lng: -58.43 },
+        { clave: 'dir:iso-b', nombre: 'Iso B (aislado)', direccion: 'B 20', lat: -34.68, lng: -58.47 },
+      ])
+      .returning()
+    o.estado.arriba = true
+    o.estado.aislados.add(enUrl({ lat: b.lat!, lng: b.lng! }))
+    try {
+      const pedido = { destinoIds: [a.id, b.id], vuelve: false }
+      const g = await dibujarSecuencia(ctx, '2026-10-07', pedido)
+      expect(g?.coords.length).toBeGreaterThan(3)
+      expect(g?.coords.at(-1)).toEqual([b.lng, b.lat])
+      const rutas = o.estado.rutas
+      expect(await dibujarSecuencia(ctx, '2026-10-07', pedido)).toEqual(g)
+      expect(o.estado.rutas).toBe(rutas)
+    } finally {
+      o.estado.aislados.clear()
+    }
   })
 
   it('una recta que quedó guardada como dibujo de una jornada (de antes) se vuelve a pedir a OSRM', async () => {
