@@ -541,6 +541,18 @@ export function slotsConCambio(r: Ruta, s0: number, op: number, pos: number, ins
 }
 
 /**
+ * La penalidad `nueva` no es peor que `actual`, salvo ruido de redondeo. Las penalidades son del orden
+ * de la de dejar una parada afuera (1e8) y suman varias cuentas con decimales: el último decimal
+ * cambia según el orden en que se suman (por ejemplo, al permutar vueltas), y una tolerancia fija
+ * de 1e-9 rechazaba cambios que en la cuenta dejan todo igual. La tolerancia relativa (1e-12) es
+ * mucho menor que cualquier empeoramiento real: el más chico es un centésimo de kg de más (1e-4 de
+ * la penalidad) o un segundo más de extra (≈ 2e-4).
+ */
+export function noEmpeora(nueva: number, actual: number): boolean {
+  return nueva <= actual + 1e-9 + Math.abs(actual) * 1e-12
+}
+
+/**
  * Prueba un cambio: estricto si la ruta no tiene violaciones; si ya tiene (por algo fijado a la
  * fuerza), se acepta mientras no empeore las penalidades. Todas crecen con la violación (minutos
  * tarde, minutos de extra de más, bultos y kg de más en cada vuelta, vueltas de más, paradas sin la
@@ -550,12 +562,12 @@ export function probarCambio(m: Modelo, r: Ruta, s0: number, op: number, pos: nu
   if (r.sim.penal <= 0) return evaluarCambio(m, r, s0, op, pos, ins, nuevo, out)
   if (op === INSERTAR && !m.puede[ins * m.J + r.jc.idx] && m.fijaJ[ins] !== r.jc.idx) return false
   simularCompleto(m, r.jc, slotsConCambio(r, s0, op, pos, ins, nuevo), out, null)
-  return out.penal <= r.sim.penal + 1e-9
+  return noEmpeora(out.penal, r.sim.penal)
 }
 
 /** Prueba una ruta con slots arbitrarios contra la actual (misma regla que probarCambio). */
 export function probarSlots(m: Modelo, r: Ruta, slots: number[][], out: Sim): boolean {
   simularCompleto(m, r.jc, slots, out, null)
   if (r.sim.penal <= 0) return out.penal <= 0
-  return out.penal <= r.sim.penal + 1e-9
+  return noEmpeora(out.penal, r.sim.penal)
 }

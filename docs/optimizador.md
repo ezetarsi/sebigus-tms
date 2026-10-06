@@ -33,7 +33,10 @@ evaluarJornada(problema, jornada, vueltas) // ETAs, tiempo pago, extra y costo d
   analista **fija** (jornada, vuelta, orden) se respeta siempre, aunque viole algo: es su decisión y el
   plan lo avisa. Las penalidades crecen con la violación (minutos tarde, minutos de extra de más,
   bultos y kg de más en cada vuelta, vueltas de más, paradas que el vehículo no puede hacer): así una
-  jornada que ya viene pasada por lo fijado no admite paradas libres que la pasen más.
+  jornada que ya viene pasada por lo fijado no admite paradas libres que la pasen más. Reordenarla sí:
+  el exceso de kg se redondea al miligramo (la suma con decimales no depende del orden) y "no empeora"
+  se compara con una tolerancia relativa de 1e-12 (`noEmpeora` en `modelo.ts`), muy por debajo de
+  cualquier empeoramiento real (un centésimo de kg de más es 1e-4 de la penalidad).
 - **Lo que pide la parada** (`requiere`, ver `shared/requisitos.ts`): 'hidrogrua' = el vehículo la
   tiene que tener; los 'no_*' al revés: 'no_semi' ("No entra semi") = no va un vehículo con la
   habilidad 'semi'. Todo compara con `cumpleRequisitos`.
@@ -101,7 +104,7 @@ sintéticos es mejor o igual que el greedy de la primera versión en todos los c
 
 ## Tests
 
-`npm test` (vitest), 46 tests en tres archivos:
+`npm test` (vitest), 49 tests en tres archivos:
 
 - `evaluar.test.ts`: ETAs, regreso y costo con los dos fines de jornada, espera por ventana, llegada
   fuera de ventana, redondeo de la extra (y sus bordes), vueltas que vuelven a cargar, carga por bulto,
@@ -109,7 +112,8 @@ sintéticos es mejor o igual que el greedy de la primera versión en todos los c
   (penalidades de ventana, de habilidad y de "no_semi"; la sobrecarga y las vueltas de más crecen con
   el exceso) y `evaluarAsignacion`.
 - `modelo.test.ts`: el modelo rápido da lo mismo que `evaluarJornada`, simulando todo y de forma
-  incremental.
+  incremental; una jornada sobrecargada por kg (con decimales) se puede invertir, barajar y permutar
+  sin que cambie la penalidad, y un centésimo de kg de más se sigue rechazando.
 - `optimizar.test.ts`: siempre factible, sin repetidas y salido de `evaluarJornada`; respeta lo fijado;
   el plan inicial nunca empeora; determinístico (también con un reloj lento que no llega a cortar);
   mejor o igual que el greedy inicial; 150 × 8 dentro del tiempo; no usa camiones no citados si

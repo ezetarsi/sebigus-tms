@@ -196,10 +196,15 @@ export function minutosTarde(llegada: number, ventanas: Ventana[]): number {
  * Penalidad por una vuelta sobrecargada: la penalidad entera por la vuelta, más el 1 % por cada bulto y
  * cada kg de más (0 si entra). Crece con el exceso: una vuelta que ya viene pasada por lo que fijó el
  * analista no admite más carga "gratis" (el sugerido no le suma paradas libres).
+ *
+ * El exceso se redondea al miligramo: la suma de kg con decimales da distinto en el último decimal
+ * según el orden en que se suma, y la penalidad tiene que ser la misma para la misma carga en
+ * cualquier orden (si no, reordenar una vuelta sobrecargada "empeoraba" y se rechazaba).
  */
 export function penalidadSobrecarga(penalidad: number, bultos: number, kg: number, capBultos: number, capKg: number): number {
   if (!(bultos > capBultos + 1e-9 || kg > capKg + 1e-9)) return 0
-  return penalidad * (1 + 0.01 * (Math.max(0, bultos - capBultos) + Math.max(0, kg - capKg)))
+  const exceso = Math.round((Math.max(0, bultos - capBultos) + Math.max(0, kg - capKg)) * 1e6) / 1e6
+  return penalidad * (1 + 0.01 * exceso)
 }
 
 /** Penalidad por salir más veces que las permitidas: la penalidad entera por cada vuelta de más. */

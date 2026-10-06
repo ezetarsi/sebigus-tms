@@ -13,7 +13,7 @@
  * Todo lo que es azar sale de la semilla; el enfriamiento se mide en iteraciones (ver tipos.ts).
  */
 import { barajar, crearAzar, entero } from './azar'
-import { INSERTAR, QUITAR, REEMPLAZAR, nuevaRuta, probarCambio, probarSlots, simVacia, simularCompleto, slotsConCambio, type Modelo, type Ruta, type Sim } from './modelo'
+import { INSERTAR, QUITAR, REEMPLAZAR, noEmpeora, nuevaRuta, probarCambio, probarSlots, simVacia, simularCompleto, slotsConCambio, type Modelo, type Ruta, type Sim } from './modelo'
 import type { AsignacionManual } from './tipos'
 
 export type Sol = { rutas: Ruta[]; libres: number[] }
@@ -956,7 +956,7 @@ function base(c: Ctx, inicial: AsignacionManual[], conLibres: boolean): { sol: S
       simularCompleto(m, r.jc, soloFijas, c.tmp, null)
       const tope = c.tmp.penal
       let actual = sol.rutas[ri]
-      while (actual.sim.penal > tope + 1e-9) {
+      while (!noEmpeora(actual.sim.penal, tope)) {
         let mejor: number[][] | null = null
         let mejorV = Infinity
         let sacada = -1
