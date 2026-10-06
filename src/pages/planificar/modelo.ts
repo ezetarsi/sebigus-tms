@@ -487,6 +487,26 @@ export function paradasAntesDeCadaVuelta(vueltas: { paradas: readonly unknown[] 
   })
 }
 
+/**
+ * Dónde va la tarjeta del mapa (px dentro del mapa): al costado del punto (a la derecha si entra) y
+ * centrada en alto, pero siempre en lo que se ve entre los paneles. El punto puede estar debajo de uno
+ * (se pasa el mouse por una fila de la ruta y su destino queda detrás del panel): la tarjeta no.
+ */
+export function lugarTarjeta(
+  punto: { x: number; y: number },
+  mapa: { w: number; h: number },
+  tarjeta: { ancho: number; alto: number },
+  margen: { left: number; right: number; top: number; bottom: number },
+): { left: number; top: number } {
+  const separacion = 18
+  const derecha = punto.x + separacion + tarjeta.ancho <= mapa.w - margen.right
+  const ideal = derecha ? punto.x + separacion : punto.x - separacion - tarjeta.ancho
+  // Si el lugar entre los paneles fuera más angosto que la tarjeta, manda el panel izquierdo.
+  const left = Math.max(margen.left, Math.min(ideal, mapa.w - margen.right - tarjeta.ancho))
+  const top = Math.min(Math.max(margen.top, punto.y - tarjeta.alto / 2), mapa.h - margen.bottom - tarjeta.alto)
+  return { left, top }
+}
+
 // ───────────────────────────── La extra del día ─────────────────────────────
 
 export type TonoExtra = 'rojo' | 'naranja' | 'verde'

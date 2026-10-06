@@ -9,7 +9,7 @@ import type { DestinoPlan, JornadaDia, PedidoPlan } from '@shared/planes/tipos'
 import { cn } from '@/lib/cn'
 import { duracion, fechaCorta, hhmm, numero } from '@/lib/formato'
 import { useMapa } from '@/mapa/Mapa'
-import type { Ubicacion } from './modelo'
+import { lugarTarjeta, type Ubicacion } from './modelo'
 
 export function TarjetaMapa({
   destino,
@@ -63,11 +63,8 @@ export function TarjetaMapa({
         ?.vueltas.flatMap((v) => v.paradas)
         .find((p) => Number(p.id) === destino.id)
     : undefined
-  // Al costado del punto (a la derecha si entra), centrada en alto y dentro de lo que se ve del mapa.
-  const ANCHO = 288
-  const derecha = pos.x + 18 + ANCHO <= pos.w - margen.right
-  const left = derecha ? pos.x + 18 : Math.max(margen.left, pos.x - 18 - ANCHO)
-  const top = Math.min(Math.max(margen.top, pos.y - alto / 2), pos.h - margen.bottom - alto)
+  // Al costado del punto, centrada en alto y entre los paneles (aunque el punto quede debajo de uno). 288 = w-72.
+  const { left, top } = lugarTarjeta(pos, { w: pos.w, h: pos.h }, { ancho: 288, alto }, margen)
   return (
     <div
       ref={caja}
