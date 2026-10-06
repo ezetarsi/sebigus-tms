@@ -126,9 +126,9 @@ describe('la subida de las fotos en la cabecera', () => {
     expect(html).toContain('data-indicador-fotos="subiendo"')
   })
 
-  it('sin señal: las que esperan, y que se suben solas', () => {
+  it('sin señal: las que esperan', () => {
     const html = indicador(cola({ items: [foto(11, 0, 3), foto(12, 1, 3), foto(13, 2, 3)], sinConexion: true }))
-    expect(html).toContain('Sin señal: 3 fotos esperando. Se suben solas.')
+    expect(html).toContain('Sin señal: 3 fotos esperando')
   })
 
   it('con logística cambiando la ruta: esperan', () => {

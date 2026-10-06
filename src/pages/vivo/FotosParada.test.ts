@@ -6,8 +6,8 @@ import { createElement } from 'react'
 import { renderToStaticMarkup } from 'react-dom/server'
 import { describe, expect, it } from 'vitest'
 import type { EntregaParada, FotoParada } from '@shared/chofer'
-import { LineaEntrega } from '../planificar/DetalleParada'
-import { FotosDeLaParada, FotosEnFila, paraElVisor } from './FotosParada'
+import { LineaEntrega } from '../planificar/Entregas'
+import { FotosDeLaParada, FotosEnFila, paraElVisor, SinFoto } from './FotosParada'
 
 const foto = (id: number, tipo: FotoParada['tipo'] = 'entrega', mini = true): FotoParada => ({
   id,
@@ -51,7 +51,10 @@ describe('las fotos de una parada para logística', () => {
 
   it('entregada sin foto del remito: se nota, con el motivo', () => {
     const p = entrega({ sinFoto: { motivo: 'sin_firma' } })
-    expect(html(FotosEnFila, { p, nombre: p.nombre })).toContain('sin foto del remito')
+    expect(html(SinFoto, { p })).toContain('sin foto del remito')
+    expect(html(SinFoto, { p, conMotivo: true })).toContain('Entregado sin foto del remito: No le firmaron el remito')
+    // Sin fotos, la fila no muestra miniaturas.
+    expect(html(FotosEnFila, { p, nombre: p.nombre })).toBe('')
     const detalle = html(FotosDeLaParada, { p, nombre: p.nombre })
     expect(detalle).toContain('Entregado sin foto del remito: <b>No le firmaron el remito</b>')
     // En la ruta de Planificar.
@@ -64,8 +67,8 @@ describe('las fotos de una parada para logística', () => {
     expect(h).toContain('Foto del lugar')
     expect(h).not.toContain('Fotos del remito firmado')
     expect(paraElVisor([foto(1), foto(2), foto(3, 'no_entrega')], 'Juguetería A').map((f) => [f.titulo, f.descargar])).toEqual([
-      ['Remito firmado 1 de 2', '/api/vivo/fotos/7/parada-3-op-1.jpg?descargar=1'],
-      ['Remito firmado 2 de 2', '/api/vivo/fotos/7/parada-3-op-2.jpg?descargar=1'],
+      ['Remito firmado', '/api/vivo/fotos/7/parada-3-op-1.jpg?descargar=1'],
+      ['Remito firmado', '/api/vivo/fotos/7/parada-3-op-2.jpg?descargar=1'],
       ['Foto del lugar (no se pudo entregar)', '/api/vivo/fotos/7/parada-3-op-3.jpg?descargar=1'],
     ])
   })

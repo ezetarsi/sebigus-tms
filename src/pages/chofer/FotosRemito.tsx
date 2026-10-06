@@ -113,7 +113,7 @@ export function CampoFotosRemito({
       <input ref={camara} type="file" accept="image/*" capture="environment" className="hidden" onChange={alElegir} data-campo="foto-remito" />
       <input ref={galeria} type="file" accept="image/*" multiple className="hidden" onChange={alElegir} data-campo="foto-galeria" />
       <div className="mb-1.5 flex items-baseline justify-between gap-3">
-        <div className="text-sm font-semibold tracking-wide text-suave uppercase">Fotos del remito firmado</div>
+        <div className="text-sm font-semibold tracking-wide text-suave uppercase">Fotos del remito</div>
         <div className={cn('numeros shrink-0 text-base font-bold', fotos.length ? 'text-verde' : 'text-suave')} data-conteo-fotos>
           {conteo}
         </div>
@@ -396,7 +396,7 @@ export function IndicadorFotos({ c, jornadaId, alTocar }: { c: EstadoCola; jorna
   return (
     <button onClick={alTocar} className={cn(base, c.sinConexion ? 'bg-naranja/15 text-naranja' : 'bg-celeste/15 text-celeste')} data-indicador-fotos={c.sinConexion ? 'sin-senal' : 'pendientes'} role="status">
       {c.sinConexion ? <CloudOff className="size-5 shrink-0" /> : <CloudUpload className="size-5 shrink-0" />}
-      <span className="numeros">{c.sinConexion ? `Sin señal: ${fotos(p.pendientes)} esperando. Se suben solas.` : `${fotos(p.pendientes)} por subir`}</span>
+      <span className="numeros">{c.sinConexion ? `Sin señal: ${fotos(p.pendientes)} esperando` : `${fotos(p.pendientes)} por subir`}</span>
     </button>
   )
 }

@@ -13,14 +13,15 @@ import { horaCorta } from './ChipCamion'
 
 type ParadaConFotos = Pick<ParadaDetalle, 'estado' | 'fotos' | 'fotosEsperadas' | 'sinFoto'>
 
-/** Las fotos como las muestra el visor: de qué son, de dónde y a qué hora. */
+/** Las fotos como las muestra el visor: de qué son, de dónde y a qué hora (el visor dice cuál de cuántas es). */
 export function paraElVisor(fotos: FotoParada[], nombre: string): FotoVisor[] {
-  const remitos = fotos.filter((f) => f.tipo === 'entrega').length
-  let n = 0
-  return fotos.map((f) => {
-    const titulo = f.tipo === 'entrega' ? (remitos > 1 ? `Remito firmado ${++n} de ${remitos}` : 'Remito firmado') : 'Foto del lugar (no se pudo entregar)'
-    return { url: f.url, mini: f.mini, titulo, detalle: `${nombre} · ${horaCorta(Date.parse(f.ts))}`, descargar: `${f.url}?descargar=1` }
-  })
+  return fotos.map((f) => ({
+    url: f.url,
+    mini: f.mini,
+    titulo: f.tipo === 'entrega' ? 'Remito firmado' : 'Foto del lugar (no se pudo entregar)',
+    detalle: `${nombre} · ${horaCorta(Date.parse(f.ts))}`,
+    descargar: `${f.url}?descargar=1`,
+  }))
 }
 
 /** ¿Se entregó sin la foto del remito? (Sólo cuenta si se entregó.) */
@@ -37,14 +38,14 @@ export function SinFoto({ p, conMotivo = false }: { p: Pick<ParadaDetalle, 'esta
   )
 }
 
-/** En una fila de una tabla: unas pocas miniaturas, las que faltan llegar y el "sin foto". */
-export function FotosEnFila({ p, nombre }: { p: ParadaConFotos; nombre: string }) {
+/** En una fila de una tabla: unas pocas miniaturas y las que faltan llegar (el "sin foto" va aparte: SinFoto). */
+export function FotosEnFila({ p, nombre, className }: { p: ParadaConFotos; nombre: string; className?: string }) {
   const [viendo, setViendo] = useState<number | null>(null)
   const fotos = paraElVisor(p.fotos, nombre)
   const faltan = fotosQueFaltan(p)
-  if (!fotos.length && !faltan) return <SinFoto p={p} />
+  if (!fotos.length && !faltan) return null
   return (
-    <span className="inline-flex items-center gap-1.5">
+    <span className={cn('inline-flex items-center gap-1.5', className)}>
       {fotos.length > 0 && <Miniaturas fotos={fotos} alAbrir={setViendo} />}
       {faltan > 0 && (
         <span className="inline-flex items-center gap-0.5 text-[10px] text-celeste" title="El teléfono las está subiendo (o se quedó sin señal)">
