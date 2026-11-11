@@ -7,6 +7,8 @@
  * en el teléfono y las manda en lotes a /api/chofer/posiciones con el token del dispositivo, aunque
  * la pantalla esté apagada o la app en segundo plano. Arranca con "Iniciar" y deja de medir con
  * "Terminé", al salir de la jornada, cuando vence el código o cuando pasó el día del plan.
+ *
+ * Escaner: plugin propio (EscanerPlugin.kt) para leer el QR de la hoja de ruta al entrar.
  */
 import { Capacitor, registerPlugin, type PluginListenerHandle } from '@capacitor/core'
 import type { PosicionChofer } from '@shared/chofer'
@@ -62,3 +64,13 @@ export interface RastreoPlugin {
 }
 
 export const Rastreo = registerPlugin<RastreoPlugin>('Rastreo')
+
+/**
+ * Escáner del QR de la hoja de ruta (EscanerPlugin.kt): el de Google (ML Kit), que abre su propia cámara.
+ * Rechaza si el teléfono no tiene Google Play Services o el módulo todavía se está bajando.
+ */
+export interface EscanerPlugin {
+  escanear(): Promise<{ texto?: string; cancelado?: boolean }>
+}
+
+export const Escaner = registerPlugin<EscanerPlugin>('Escaner')

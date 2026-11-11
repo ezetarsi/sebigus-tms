@@ -1,13 +1,16 @@
 /**
  * Entrada del chofer: el código de 6 dígitos de su jornada (se lo da logística, o viene en el QR
- * como ?codigo=). Teclado numérico propio y enorme: no aparece el teclado del teléfono.
+ * como ?codigo=). Teclado numérico propio y enorme: no aparece el teclado del teléfono. El QR de la hoja de
+ * ruta también se escanea desde acá (Escaner.tsx): carga el código y entra solo.
  */
-import { CloudUpload, Delete, Loader2, Server, TriangleAlert, WifiOff } from 'lucide-react'
+import { CloudUpload, Delete, Loader2, ScanQrCode, Server, TriangleAlert, WifiOff } from 'lucide-react'
 import { motion } from 'motion/react'
 import { useEffect, useRef, useState } from 'react'
 import { cn } from '@/lib/cn'
 import { configurarServidor, esSinConexion, ingresar, servidorConfigurado, type Sesion } from './conexion'
+import { CamaraQr, escanearNativo, hayEscaner } from './Escaner'
 import { esNativo } from './nativo'
+import { codigoDelQr } from './qr'
 import { BotonGrande, CampoGrande, Hoja, vibrar } from './ui'
 
 const CLAVE_NOMBRE = 'tms:chofer:nombre'
@@ -39,6 +42,9 @@ export function PantallaCodigo({
   const [enviando, setEnviando] = useState(false)
   const [sacudir, setSacudir] = useState(0)
   const [servidor, setServidor] = useState(false)
+  const [camara, setCamara] = useState(false)
+  const [escaneando, setEscaneando] = useState(false)
+  const conEscaner = useState(hayEscaner)[0]
   const intentado = useRef<string | null>(null)
 
   const entrar = async (c: string) => {
@@ -83,6 +89,39 @@ export function PantallaCodigo({
     return () => window.removeEventListener('keydown', tecla)
   }, [])
 
+  // Lo que leyó el escáner: si es el QR de una hoja, el código se carga y entra solo (el efecto de los seis dígitos).
+  const usarLeido = (texto: string) => {
+    setCamara(false)
+    const c = codigoDelQr(texto)
+    if (!c) {
+      setError('Ese QR no es el de una hoja de ruta. Escaneá el de la hoja, o escribí el código.')
+      setSacudir((n) => n + 1)
+      vibrar(120)
+      return
+    }
+    vibrar(40)
+    setError(null)
+    setCodigo(c)
+  }
+
+  const escanear = async () => {
+    if (enviando || escaneando) return
+    setError(null)
+    if (!esNativo()) {
+      setCamara(true)
+      return
+    }
+    setEscaneando(true)
+    try {
+      const texto = await escanearNativo()
+      if (texto != null) usarLeido(texto)
+    } catch (e) {
+      setError((e as Error).message)
+    } finally {
+      setEscaneando(false)
+    }
+  }
+
   const tocar = (d: string) => {
     vibrar(15)
     setError(null)
@@ -106,8 +145,19 @@ export function PantallaCodigo({
 
       <div className="mt-8 [@media(max-height:760px)]:mt-4">
         <h1 className="font-display text-[1.75rem] leading-tight font-bold">Ingresá el código de tu jornada</h1>
-        <p className="mt-1 text-lg text-suave">Son 6 números. Te los pasa logística (o escaneá el QR).</p>
+        <p className="mt-1 text-lg text-suave">{conEscaner ? 'Son 6 números: te los pasa logística, o escaneá el QR de la hoja de ruta.' : 'Son 6 números. Te los pasa logística (o escaneá el QR).'}</p>
       </div>
+
+      {conEscaner && (
+        <button
+          onClick={() => void escanear()}
+          disabled={enviando || escaneando}
+          className="mt-4 flex h-14 w-full items-center justify-center gap-2.5 rounded-2xl border-2 border-celeste/50 bg-celeste/10 font-display text-lg font-semibold text-celeste transition-transform active:scale-[0.98] disabled:opacity-60 [@media(max-height:760px)]:mt-3 [@media(max-height:760px)]:h-12"
+        >
+          {escaneando ? <Loader2 className="size-6 animate-spin" /> : <ScanQrCode className="size-6" />}
+          Escanear el QR de la hoja
+        </button>
+      )}
 
       <motion.div key={sacudir} animate={sacudir ? { x: [0, -14, 12, -8, 6, 0] } : {}} transition={{ duration: 0.4 }} className="mt-6 grid grid-cols-6 gap-2" aria-live="polite" aria-label={`Código: ${codigo.split('').join(' ')}`}>
         {Array.from({ length: 6 }, (_, i) => (
@@ -181,6 +231,7 @@ export function PantallaCodigo({
       </div>
 
       <ServidorDialogo abierto={servidor} alCerrar={() => setServidor(false)} />
+      {conEscaner && !esNativo() && <CamaraQr abierta={camara} alCerrar={() => setCamara(false)} alLeer={usarLeido} />}
     </div>
   )
 }

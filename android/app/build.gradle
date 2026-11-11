@@ -77,6 +77,8 @@ dependencies {
     implementation "androidx.core:core:$androidxCoreVersion"
     // GPS del sistema (mejor precisión y menos batería que el LocationManager pelado).
     implementation "com.google.android.gms:play-services-location:21.3.0"
+    // Escáner del QR de la hoja de ruta (EscanerPlugin): el de Google, sin permiso de cámara.
+    implementation "com.google.android.gms:play-services-code-scanner:16.1.0"
     implementation project(':capacitor-android')
     testImplementation "junit:junit:$junitVersion"
     androidTestImplementation "androidx.test.ext:junit:$androidxJunitVersion"
