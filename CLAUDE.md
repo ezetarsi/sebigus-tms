@@ -30,6 +30,14 @@ El módulo de Odoo `tms_service` **no vive acá**: está en el repo `ettt`, y ah
 código pasa por el circuito de revisiones del tablero (lo aprueba Ezequiel, lo
 despliega el host solo).
 
+**`-u`, reinicios e instalaciones: en testing sí, en producción nunca.** Lo que
+está prohibido es tocar producción, no actualizar. Para `tms_service` en el Odoo
+de testing (`sebigus-sv@192.168.30.85`, base `odoo_test`, puerto 8079) se
+instala, se corre el `-u` y se reinicia con `bash
+/home/sebigus-sv/reiniciar_odoo.sh` sin pedir permiso. El reinicio **no es
+opcional** después de un `-u`, y el `-u` no escribe en pantalla: se verifica en
+`/var/log/odoo/odoo19.log`.
+
 ## Reglas duras
 
 - **A Odoo nunca se le escribe directo**: se usa `server/odoo/escribir.ts`, que
